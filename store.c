@@ -15,6 +15,15 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+void
+model_usage_free (ModelUsage *usage)
+{
+  if (usage == NULL)
+    return;
+  g_free (usage->model);
+  g_free (usage);
+}
+
 Chat *
 chat_new (const gchar *id,
           const gchar *title)
@@ -236,6 +245,35 @@ upgrade_v2 (sqlite3 *db,
 }
 
 static gboolean
+upgrade_v3 (sqlite3 *db,
+            GError **error)
+{
+  return db_exec (db,
+                  "CREATE TABLE usage_events ("
+                  " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                  " created INTEGER NOT NULL CHECK (created >= 0),"
+                  " chat_id TEXT,"
+                  " model TEXT NOT NULL CHECK (model <> ''),"
+                  " kind TEXT NOT NULL CHECK (kind IN ('chat', 'summary')),"
+                  " prompt_tokens INTEGER NOT NULL"
+                  " CHECK (prompt_tokens >= 0),"
+                  " cache_hit_tokens INTEGER NOT NULL"
+                  " CHECK (cache_hit_tokens >= 0),"
+                  " cache_miss_tokens INTEGER NOT NULL"
+                  " CHECK (cache_miss_tokens >= 0),"
+                  " completion_tokens INTEGER NOT NULL"
+                  " CHECK (completion_tokens >= 0),"
+                  " reasoning_tokens INTEGER NOT NULL"
+                  " CHECK (reasoning_tokens >= 0)"
+                  ") STRICT;"
+                  "CREATE INDEX usage_events_created"
+                  " ON usage_events (created);"
+                  "CREATE INDEX usage_events_chat_id"
+                  " ON usage_events (chat_id);",
+                  error);
+}
+
+static gboolean
 upgrade_schema (sqlite3 *db,
                 GError **error)
 {
@@ -243,6 +281,7 @@ upgrade_schema (sqlite3 *db,
   static gboolean (*const upgrades[]) (sqlite3 *, GError **) = {
     create_v1,
     upgrade_v2,
+    upgrade_v3,
   };
   const gint latest = G_N_ELEMENTS (upgrades);
   gint version;
@@ -342,6 +381,29 @@ number_member_valid (JsonObject  *obj,
 }
 
 static gboolean
+nonneg_int_member_valid (JsonObject  *obj,
+                         const gchar *name)
+{
+  JsonNode *node = json_object_get_member (obj, name);
+  return node != NULL && JSON_NODE_HOLDS_VALUE (node) &&
+         json_node_get_value_type (node) == G_TYPE_INT64 &&
+         json_node_get_int (node) >= 0;
+}
+
+static gboolean
+usage_object_valid (JsonObject *usage)
+{
+  if (!string_member_valid (usage, "model") ||
+      !*json_object_get_string_member (usage, "model"))
+    return FALSE;
+  return nonneg_int_member_valid (usage, "prompt_tokens") &&
+         nonneg_int_member_valid (usage, "cache_hit_tokens") &&
+         nonneg_int_member_valid (usage, "cache_miss_tokens") &&
+         nonneg_int_member_valid (usage, "completion_tokens") &&
+         nonneg_int_member_valid (usage, "reasoning_tokens");
+}
+
+static gboolean
 images_valid (JsonArray *images)
 {
   guint count = json_array_get_length (images);
@@ -378,6 +440,11 @@ messages_valid (JsonArray *messages)
       if (images != NULL &&
           (!user || !JSON_NODE_HOLDS_ARRAY (images) ||
            !images_valid (json_node_get_array (images))))
+        return FALSE;
+      JsonNode *usage = json_object_get_member (msg, "usage");
+      if (usage != NULL &&
+          (user || !JSON_NODE_HOLDS_OBJECT (usage) ||
+           !usage_object_valid (json_node_get_object (usage))))
         return FALSE;
     }
   return TRUE;
@@ -730,6 +797,169 @@ store_save (sqlite3     *db,
     }
   g_ptr_array_set_size (deleted_ids, 0);
   return TRUE;
+}
+
+static void
+read_usage_summary (sqlite3_stmt *stmt,
+                    gint          first_column,
+                    UsageSummary *summary)
+{
+  summary->requests = sqlite3_column_int64 (stmt, first_column);
+  summary->chat_requests = sqlite3_column_int64 (stmt, first_column + 1);
+  summary->summary_requests = sqlite3_column_int64 (stmt, first_column + 2);
+  summary->prompt_tokens = sqlite3_column_int64 (stmt, first_column + 3);
+  summary->cache_hit_tokens = sqlite3_column_int64 (stmt, first_column + 4);
+  summary->cache_miss_tokens = sqlite3_column_int64 (stmt, first_column + 5);
+  summary->completion_tokens = sqlite3_column_int64 (stmt, first_column + 6);
+  summary->reasoning_tokens = sqlite3_column_int64 (stmt, first_column + 7);
+}
+
+gboolean
+store_record_usage (sqlite3            *db,
+                    const UsageRecord  *record,
+                    GError            **error)
+{
+  if (db == NULL || record == NULL || record->created < 0 ||
+      record->model == NULL || !*record->model ||
+      !g_utf8_validate (record->model, -1, NULL) ||
+      (g_strcmp0 (record->kind, "chat") != 0 &&
+       g_strcmp0 (record->kind, "summary") != 0) ||
+      record->prompt_tokens < 0 || record->cache_hit_tokens < 0 ||
+      record->cache_miss_tokens < 0 || record->completion_tokens < 0 ||
+      record->reasoning_tokens < 0)
+    {
+      return invalid_data (error);
+    }
+
+  const gchar *chat_id =
+      record->chat_id != NULL && *record->chat_id ? record->chat_id : NULL;
+  if (chat_id != NULL && !g_utf8_validate (chat_id, -1, NULL))
+    return invalid_data (error);
+
+  g_autoptr (sqlite3_stmt) stmt = db_prepare (
+      db, "INSERT INTO usage_events (created, chat_id, model, kind,"
+          " prompt_tokens, cache_hit_tokens, cache_miss_tokens,"
+          " completion_tokens, reasoning_tokens)"
+          " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      error);
+  if (stmt == NULL)
+    return FALSE;
+  gint rc;
+  if ((rc = sqlite3_bind_int64 (stmt, 1, record->created)) != SQLITE_OK ||
+      (rc = bind_text (stmt, 2, chat_id)) != SQLITE_OK ||
+      (rc = bind_text (stmt, 3, record->model)) != SQLITE_OK ||
+      (rc = bind_text (stmt, 4, record->kind)) != SQLITE_OK ||
+      (rc = sqlite3_bind_int64 (stmt, 5, record->prompt_tokens)) != SQLITE_OK ||
+      (rc = sqlite3_bind_int64 (stmt, 6, record->cache_hit_tokens)) !=
+          SQLITE_OK ||
+      (rc = sqlite3_bind_int64 (stmt, 7, record->cache_miss_tokens)) !=
+          SQLITE_OK ||
+      (rc = sqlite3_bind_int64 (stmt, 8, record->completion_tokens)) !=
+          SQLITE_OK ||
+      (rc = sqlite3_bind_int64 (stmt, 9, record->reasoning_tokens)) !=
+          SQLITE_OK)
+    {
+      return db_error (db, rc, error);
+    }
+  return write_row (stmt, error);
+}
+
+gboolean
+store_query_usage (sqlite3      *db,
+                   gint64        since,
+                   const gchar  *chat_id,
+                   UsageSummary *totals,
+                   GPtrArray   **by_model,
+                   GError      **error)
+{
+  if (by_model != NULL)
+    *by_model = NULL;
+  if (totals != NULL)
+    *totals = (UsageSummary){ 0 };
+  if (db == NULL || since < 0)
+    return invalid_data (error);
+
+  const gchar *filter_chat =
+      chat_id != NULL && *chat_id ? chat_id : NULL;
+  if (totals != NULL)
+    {
+      g_autoptr (sqlite3_stmt) stmt = db_prepare (
+          db, "SELECT COUNT(*),"
+              " COALESCE(SUM(CASE WHEN kind = 'chat' THEN 1 ELSE 0 END), 0),"
+              " COALESCE(SUM(CASE WHEN kind = 'summary' THEN 1 ELSE 0 END), 0),"
+              " COALESCE(SUM(prompt_tokens), 0),"
+              " COALESCE(SUM(cache_hit_tokens), 0),"
+              " COALESCE(SUM(cache_miss_tokens), 0),"
+              " COALESCE(SUM(completion_tokens), 0),"
+              " COALESCE(SUM(reasoning_tokens), 0)"
+              " FROM usage_events"
+              " WHERE (?1 <= 0 OR created >= ?1)"
+              " AND (?2 IS NULL OR chat_id = ?2)",
+          error);
+      if (stmt == NULL)
+        return FALSE;
+      gint rc;
+      if ((rc = sqlite3_bind_int64 (stmt, 1, since)) != SQLITE_OK ||
+          (rc = bind_text (stmt, 2, filter_chat)) != SQLITE_OK)
+        return db_error (db, rc, error);
+      rc = sqlite3_step (stmt);
+      if (rc != SQLITE_ROW)
+        return db_error (db, rc, error);
+      read_usage_summary (stmt, 0, totals);
+    }
+
+  if (by_model == NULL)
+    return TRUE;
+
+  g_autoptr (sqlite3_stmt) rows = db_prepare (
+      db, "SELECT model, COUNT(*),"
+          " COALESCE(SUM(CASE WHEN kind = 'chat' THEN 1 ELSE 0 END), 0),"
+          " COALESCE(SUM(CASE WHEN kind = 'summary' THEN 1 ELSE 0 END), 0),"
+          " COALESCE(SUM(prompt_tokens), 0),"
+          " COALESCE(SUM(cache_hit_tokens), 0),"
+          " COALESCE(SUM(cache_miss_tokens), 0),"
+          " COALESCE(SUM(completion_tokens), 0),"
+          " COALESCE(SUM(reasoning_tokens), 0)"
+          " FROM usage_events"
+          " WHERE (?1 <= 0 OR created >= ?1)"
+          " AND (?2 IS NULL OR chat_id = ?2)"
+          " GROUP BY model"
+          " ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens)) DESC,"
+          " model ASC",
+      error);
+  if (rows == NULL)
+    return FALSE;
+  gint rc;
+  if ((rc = sqlite3_bind_int64 (rows, 1, since)) != SQLITE_OK ||
+      (rc = bind_text (rows, 2, filter_chat)) != SQLITE_OK)
+    return db_error (db, rc, error);
+
+  g_autoptr (GPtrArray) models =
+      g_ptr_array_new_with_free_func ((GDestroyNotify) model_usage_free);
+  while ((rc = sqlite3_step (rows)) == SQLITE_ROW)
+    {
+      const gchar *model = column_text (rows, 0);
+      if (model == NULL || !*model)
+        return invalid_data (error);
+      g_autoptr (ModelUsage) entry = g_new0 (ModelUsage, 1);
+      entry->model = g_strdup (model);
+      read_usage_summary (rows, 1, &entry->totals);
+      g_ptr_array_add (models, g_steal_pointer (&entry));
+    }
+  if (rc != SQLITE_DONE)
+    return db_error (db, rc, error);
+
+  *by_model = g_steal_pointer (&models);
+  return TRUE;
+}
+
+gboolean
+store_clear_usage (sqlite3  *db,
+                   GError  **error)
+{
+  if (db == NULL)
+    return invalid_data (error);
+  return db_exec (db, "DELETE FROM usage_events", error);
 }
 
 static void

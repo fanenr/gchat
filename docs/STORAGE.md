@@ -8,7 +8,7 @@
 
 | File | Default location | Contents |
 | --- | --- | --- |
-| `session.db` | `~/.local/share/gchat/` | Sessions, messages, drafts, per-session prompts and summaries, active session, model, and reasoning level |
+| `session.db` | `~/.local/share/gchat/` | Sessions, messages, drafts, per-session prompts and summaries, active session, model, reasoning level, and usage history |
 | `attachments/` | `~/.local/share/gchat/attachments/` | Image files named by UUID |
 | `session.db.lock` | `~/.local/share/gchat/session.db.lock` | Single-instance process lock |
 | `config.json` | `~/.config/gchat/` | API key and preferences |
@@ -37,9 +37,9 @@
 | `message_font`, `code_font` | Font family name; empty or absent uses the default family |
 | `message_font_size`, `code_font_size` | Decimal size in logical pixels (`6`–`72`; defaults: `14` for prose, `13` for code) |
 
-## Database schema (version 2)
+## Database schema (version 3)
 
-[`store.c`](../store.c) defines two SQLite `STRICT` tables.
+[`store.c`](../store.c) defines three SQLite `STRICT` tables.
 
 ### `chats`
 
@@ -56,12 +56,24 @@
 
 - When not editing a message, `edit_from` and `edit_images` are `NULL` and `edit_text` is `""`. When a draft has no images, `draft_images` is `NULL`.
 - Each element in `messages` must include `role` (`"user"` or `"assistant"`) and string `content`.
-- Assistant messages can include `reasoning` (text), `duration` (nonnegative seconds), `annotations` (citations), and `server_tool_calls`.
+- Assistant messages can include `reasoning` (text), `duration` (nonnegative seconds), `annotations` (citations), `server_tool_calls`, and `usage` (object with nonempty `model` and nonnegative integer `prompt_tokens`, `cache_hit_tokens`, `cache_miss_tokens`, `completion_tokens`, and `reasoning_tokens`).
 - User messages can include `images` (a nonempty array of attachment UUID strings) and `latest_reminder` (a metadata string).
 
 ### `session_state`
 
 This table holds one row (`id = 1`) with `current_id` (foreign key to `chats.id`, or `NULL` only when no sessions exist), `model`, and `effort`.
+
+### `usage_events`
+
+Each row records one API request independently of `chats` so deleting a session preserves historical totals.
+
+| Column | Data |
+| --- | --- |
+| `id` | Auto-incrementing integer primary key |
+| `created` | Nonnegative Unix timestamp in milliseconds (indexed) |
+| `chat_id` | Optional session ID without a foreign key (indexed) |
+| `model`, `kind` | Nonempty model ID; `"chat"` or `"summary"` |
+| `prompt_tokens`, `cache_hit_tokens`, `cache_miss_tokens`, `completion_tokens`, `reasoning_tokens` | Nonnegative integer token counts |
 
 ## Lifecycle and transactions
 
@@ -73,7 +85,7 @@ This table holds one row (`id = 1`) with `current_id` (foreign key to `chats.id`
 
 ## Schema migrations
 
-`PRAGMA user_version` tracks the schema version (currently `2`). `store_open` accepts version `0` only on an empty database and rejects any `user_version` newer than supported without downgrading. Upgrading from version `1` preserves all sessions with no summary and an inherited system prompt.
+`PRAGMA user_version` tracks the schema version (currently `3`). `store_open` accepts version `0` only on an empty database and rejects any `user_version` newer than supported without downgrading. Upgrading from version `1` preserves all sessions with no summary and an inherited system prompt; upgrading from version `2` adds `usage_events` without altering existing sessions.
 
 To add a schema migration:
 

@@ -33,6 +33,43 @@ typedef struct
   gint64     estimated_tokens;
 } Chat;
 
+typedef struct
+{
+  gint64       created; /* Store Unix milliseconds. */
+  const gchar *chat_id; /* Borrowed conversation ID, or NULL. */
+  const gchar *model;   /* Borrowed non-empty model ID. */
+  const gchar *kind;    /* Borrowed request kind: "chat" or "summary". */
+
+  gint64       prompt_tokens;
+  gint64       cache_hit_tokens;
+  gint64       cache_miss_tokens;
+  gint64       completion_tokens;
+  gint64       reasoning_tokens;
+} UsageRecord;
+
+typedef struct
+{
+  gint64 requests;
+  gint64 chat_requests;
+  gint64 summary_requests;
+
+  gint64 prompt_tokens;
+  gint64 cache_hit_tokens;
+  gint64 cache_miss_tokens;
+  gint64 completion_tokens;
+  gint64 reasoning_tokens;
+} UsageSummary;
+
+typedef struct
+{
+  gchar        *model;
+  UsageSummary  totals;
+} ModelUsage;
+
+void       model_usage_free     (ModelUsage        *usage);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (ModelUsage, model_usage_free)
+
 Chat      *chat_new             (const gchar *id,
                                  const gchar *title);
 Chat      *chat_new_empty       (void);
@@ -66,6 +103,25 @@ gboolean   store_save           (sqlite3     *db,
                                  const gchar *model,
                                  const gchar *effort,
                                  GError     **error);
+
+/* Persist one usage event independently of chat rows. */
+gboolean   store_record_usage   (sqlite3            *db,
+                                 const UsageRecord  *record,
+                                 GError            **error);
+
+/* Aggregate usage events from since (>= 0 Unix ms; 0 for all time) and
+   optional chat_id. When by_model is non-NULL, return an owned array of
+   ModelUsage sorted by total tokens descending. */
+gboolean   store_query_usage    (sqlite3      *db,
+                                 gint64        since,
+                                 const gchar  *chat_id,
+                                 UsageSummary *totals,
+                                 GPtrArray   **by_model,
+                                 GError      **error);
+
+/* Remove all recorded usage events without modifying conversations. */
+gboolean   store_clear_usage    (sqlite3  *db,
+                                 GError  **error);
 
 /* Return newly allocated paths; the caller frees them. */
 gchar     *store_session_path   (void);

@@ -11,6 +11,7 @@
 - **Native Markdown**: Renders headings, lists, blockquotes, tables, syntax-highlighted code blocks, and HTTPS images as GTK widgets without a WebView.
 - **Sessions**: Search, pin, rename, duplicate, and delete sessions. Copy, edit and resend, regenerate, or fork messages into a new session. Supports automatic titles and per-session drafts.
 - **Context management**: Set a default or per-session system prompt. Compress older history into a summary manually or automatically without deleting original messages.
+- **Usage statistics**: Inspect per-reply token breakdowns (input, cache hit/miss, output, and reasoning), cumulative per-session totals in **Conversation context**, and global statistics by time range and model in **Settings → Usage**, plus live DeepSeek account balance lookup.
 - **User metadata**: Optionally send the local date, weekday, app platform, and interface language to DeepSeek. This option is off by default and excludes location.
 - **Message navigation**: Open the numbered list in the header to search your messages, jump to an earlier turn, or return to the latest message.
 - **Appearance and language**: Choose system, light, or dark theme, plus separate fonts and sizes for prose and code blocks. Supports English and Simplified Chinese; restart `gchat` after changing the language.

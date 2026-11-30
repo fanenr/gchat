@@ -87,6 +87,7 @@ teardown (void)
   g_free (app->api_key);
   g_free (app->default_system_prompt);
   g_free (app->kill_text);
+  g_free (app->reply_usage_model);
   g_queue_clear_full (&app->pending_toasts, g_object_unref);
   g_free (app);
   app = NULL;
@@ -1025,14 +1026,36 @@ summary_response (void)
     {
       g_autoptr (GBytes) bytes = g_bytes_new_static (invalid[i],
                                                      strlen (invalid[i]));
-      g_assert_null (parse_summary (bytes));
+      g_assert_null (parse_summary_response (bytes, NULL, NULL));
     }
   static const gchar valid[] =
       "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{"
-      "\"content\":\" \\n摘要 \\t\"}}]}";
+      "\"content\":\" \\n摘要 \\t\"}}],"
+      "\"usage\":{\"prompt_tokens\":900,\"prompt_cache_hit_tokens\":300,"
+      "\"prompt_cache_miss_tokens\":600,\"completion_tokens\":120}}";
   g_autoptr (GBytes) bytes = g_bytes_new_static (valid, sizeof valid - 1);
-  g_autofree gchar *parsed = parse_summary (bytes);
+  UsageRecord usage = { 0 };
+  gboolean has_usage = FALSE;
+  g_autofree gchar *parsed = parse_summary_response (bytes, &usage, &has_usage);
   g_assert_cmpstr (parsed, ==, "摘要");
+  g_assert_true (has_usage);
+  g_assert_cmpint (usage.prompt_tokens, ==, 900);
+  g_assert_cmpint (usage.cache_hit_tokens, ==, 300);
+  g_assert_cmpint (usage.cache_miss_tokens, ==, 600);
+  g_assert_cmpint (usage.completion_tokens, ==, 120);
+
+  /* Truncated summary still extracts billed usage. */
+  static const gchar truncated[] =
+      "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{"
+      "\"content\":\"partial\"}}],"
+      "\"usage\":{\"prompt_tokens\":400,\"completion_tokens\":80}}";
+  g_autoptr (GBytes) trunc_bytes =
+      g_bytes_new_static (truncated, sizeof truncated - 1);
+  has_usage = FALSE;
+  g_assert_null (parse_summary_response (trunc_bytes, &usage, &has_usage));
+  g_assert_true (has_usage);
+  g_assert_cmpint (usage.prompt_tokens, ==, 400);
+  g_assert_cmpint (usage.completion_tokens, ==, 80);
 }
 
 static void
@@ -2518,6 +2541,208 @@ config_and_font_helpers (void)
 }
 
 static void
+usage_parse_and_format (void)
+{
+  g_autofree gchar *g0 = format_int64_grouped (0);
+  g_autofree gchar *g1 = format_int64_grouped (999);
+  g_autofree gchar *g2 = format_int64_grouped (12500);
+  g_autofree gchar *g3 = format_int64_grouped (1234567);
+  g_assert_cmpstr (g0, ==, "0");
+  g_assert_cmpstr (g1, ==, "999");
+  g_assert_cmpstr (g2, ==, "12,500");
+  g_assert_cmpstr (g3, ==, "1,234,567");
+
+  g_autofree gchar *c0 = format_tokens_compact (250);
+  g_autofree gchar *c1 = format_tokens_compact (12000);
+  g_autofree gchar *c2 = format_tokens_compact (12500);
+  g_autofree gchar *c3 = format_tokens_compact (125400);
+  g_autofree gchar *c4 = format_tokens_compact (1250000);
+  g_assert_cmpstr (c0, ==, "250");
+  g_assert_cmpstr (c1, ==, "12K");
+  g_assert_cmpstr (c2, ==, "12.5K");
+  g_assert_cmpstr (c3, ==, "125K");
+  g_assert_cmpstr (c4, ==, "1.2M");
+
+  g_assert_cmpuint (usage_percent (0, 100), ==, 0);
+  g_assert_cmpuint (usage_percent (88, 100), ==, 88);
+  g_assert_cmpuint (usage_percent (150, 100), ==, 100);
+
+  g_autoptr (GTimeZone) utc = g_time_zone_new_utc ();
+  g_autoptr (GDateTime) now = g_date_time_new (utc, 2026, 11, 30, 15, 30, 0);
+  g_autoptr (GDateTime) start_day =
+      g_date_time_new (utc, 2026, 11, 30, 0, 0, 0);
+  g_autoptr (GDateTime) start_7d = g_date_time_new (utc, 2026, 11, 24, 0, 0, 0);
+  g_autoptr (GDateTime) start_30d = g_date_time_new (utc, 2026, 11, 1, 0, 0, 0);
+  g_assert_cmpint (usage_range_since ("all", now), ==, 0);
+  g_assert_cmpint (usage_range_since ("today", now), ==,
+                   g_date_time_to_unix (start_day) * 1000);
+  g_assert_cmpint (usage_range_since ("7d", now), ==,
+                   g_date_time_to_unix (start_7d) * 1000);
+  g_assert_cmpint (usage_range_since ("30d", now), ==,
+                   g_date_time_to_unix (start_30d) * 1000);
+
+  UsageRecord usage = { 0 };
+  g_autoptr (JsonObject) deepseek = parse_response (
+      "{\"usage\":{\"prompt_tokens\":12500,\"prompt_cache_hit_tokens\":11000,"
+      "\"prompt_cache_miss_tokens\":1500,\"completion_tokens\":250,"
+      "\"completion_tokens_details\":{\"reasoning_tokens\":80}}}",
+      -1);
+  g_assert_true (parse_usage_object (deepseek, &usage));
+  g_assert_cmpint (usage.prompt_tokens, ==, 12500);
+  g_assert_cmpint (usage.cache_hit_tokens, ==, 11000);
+  g_assert_cmpint (usage.cache_miss_tokens, ==, 1500);
+  g_assert_cmpint (usage.completion_tokens, ==, 250);
+  g_assert_cmpint (usage.reasoning_tokens, ==, 80);
+
+  g_autoptr (JsonObject) openai = parse_response (
+      "{\"usage\":{\"prompt_tokens\":1000,"
+      "\"prompt_tokens_details\":{\"cached_tokens\":700},"
+      "\"completion_tokens\":100}}",
+      -1);
+  g_assert_true (parse_usage_object (openai, &usage));
+  g_assert_cmpint (usage.cache_hit_tokens, ==, 700);
+  g_assert_cmpint (usage.cache_miss_tokens, ==, 300);
+  g_assert_cmpint (usage.reasoning_tokens, ==, 0);
+
+  g_autoptr (JsonObject) zero =
+      parse_response ("{\"usage\":{\"prompt_tokens\":0}}", -1);
+  g_assert_false (parse_usage_object (zero, &usage));
+
+  static const gchar cny_json[] =
+      "{\"is_available\":true,\"balance_infos\":[{\"currency\":\"CNY\","
+      "\"total_balance\":\"110.00\",\"granted_balance\":\"10.00\","
+      "\"topped_up_balance\":\"100.00\"}]}";
+  g_autoptr (GBytes) cny = g_bytes_new_static (cny_json, sizeof cny_json - 1);
+  g_autofree gchar *cny_text = parse_balance_response (cny);
+  g_assert_cmpstr (cny_text, ==,
+                   "¥110.00 (Topped up ¥100.00 · Granted ¥10.00)");
+
+  static const gchar usd_json[] =
+      "{\"is_available\":false,\"balance_infos\":[{\"currency\":\"USD\","
+      "\"total_balance\":\"0.00\",\"granted_balance\":\"0.00\","
+      "\"topped_up_balance\":\"0.00\"}]}";
+  g_autoptr (GBytes) usd = g_bytes_new_static (usd_json, sizeof usd_json - 1);
+  g_autofree gchar *usd_text = parse_balance_response (usd);
+  g_assert_cmpstr (usd_text, ==,
+                   "$0.00 (Topped up $0.00 · Granted $0.00) · Unavailable");
+
+  static const gchar empty_json[] =
+      "{\"is_available\":false,\"balance_infos\":[]}";
+  g_autoptr (GBytes) empty_bal =
+      g_bytes_new_static (empty_json, sizeof empty_json - 1);
+  g_autofree gchar *empty_text = parse_balance_response (empty_bal);
+  g_assert_cmpstr (empty_text, ==, "No balance data · Unavailable");
+
+  static const gchar bad_json[] = "{\"balance_infos\":[]}";
+  g_autoptr (GBytes) bad = g_bytes_new_static (bad_json, sizeof bad_json - 1);
+  g_assert_null (parse_balance_response (bad));
+}
+
+static void
+usage_stream_and_ui (void)
+{
+  if (!setup_ui ())
+    return;
+  begin_reply (FALSE);
+  g_free (app->reply_usage_model);
+  app->reply_usage_model = g_strdup ("deepseek-flash");
+
+  process_sse_event (
+      "{\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}");
+  process_sse_event (
+      "{\"choices\":[],\"usage\":{\"prompt_tokens\":12500,"
+      "\"prompt_cache_hit_tokens\":10000,\"prompt_cache_miss_tokens\":2500,"
+      "\"completion_tokens\":250,"
+      "\"completion_tokens_details\":{\"reasoning_tokens\":80}}}");
+  end_stream ();
+
+  JsonObject *saved_reply =
+      json_array_get_object_element (app->chat->messages, 2);
+  UsageRecord msg_usage = { 0 };
+  const gchar *msg_model = NULL;
+  g_assert_true (usage_from_message (saved_reply, &msg_usage, &msg_model));
+  g_assert_cmpstr (msg_model, ==, "deepseek-flash");
+  g_assert_cmpint (msg_usage.prompt_tokens, ==, 12500);
+  g_assert_cmpint (msg_usage.reasoning_tokens, ==, 80);
+
+  GtkWidget *last = last_message_bubble (app->messages);
+  GtkWidget *usage_btn = g_object_get_data (G_OBJECT (last), "usage-button");
+  g_assert_nonnull (usage_btn);
+  GtkWidget *btn_label =
+      gtk_menu_button_get_child (GTK_MENU_BUTTON (usage_btn));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (btn_label)), ==,
+                   "↑12.5K ↓250");
+  GtkPopover *msg_pop =
+      gtk_menu_button_get_popover (GTK_MENU_BUTTON (usage_btn));
+  g_assert_nonnull (msg_pop);
+  g_assert_true (widget_contains_label (gtk_popover_get_child (msg_pop),
+                                        "10,000 (80%)"));
+
+  /* Re-rendering preserves the per-message usage indicator. */
+  render_chat ();
+  last = last_message_bubble (app->messages);
+  g_assert_nonnull (g_object_get_data (G_OBJECT (last), "usage-button"));
+
+  /* Record an earlier compression event in the same chat and an older event
+     for another model. */
+  g_autoptr (GError) error = NULL;
+  gint64 now_ms = g_get_real_time () / 1000;
+  UsageRecord comp = { now_ms, app->chat->id, "deepseek-flash", "summary",
+                       1500, 0, 1500, 200, 0 };
+  g_assert_true (store_record_usage (app->db, &comp, &error));
+  g_assert_no_error (error);
+  UsageRecord old_pro = { now_ms - (gint64) 40 * 86400 * 1000, "other-chat",
+                          "deepseek-v4-pro", "chat", 20000, 16000, 4000, 1000,
+                          400 };
+  g_assert_true (store_record_usage (app->db, &old_pro, &error));
+  g_assert_no_error (error);
+
+  /* Context popover displays conversation cumulative usage. */
+  on_context_popover_show (NULL, NULL);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->context_usage_requests)),
+                   ==, "2 requests · 1 compression");
+  g_assert_true (gtk_widget_get_visible (app->context_usage_tokens_row));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->context_usage_tokens)),
+                   ==, "↑14K · ↓450");
+  g_assert_true (gtk_widget_get_visible (app->context_usage_cache_row));
+  g_assert_true (gtk_widget_get_visible (app->context_usage_reasoning_row));
+
+  /* Settings Usage page displays global totals, range filter, and clear. */
+  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
+      "/cc/arthur63/gchat/settings.ui");
+  AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG (
+      gtk_builder_get_object (builder, "settings_dialog"));
+  UsagePageState *page = setup_usage_page (builder, dialog);
+  adw_dialog_present (ADW_DIALOG (dialog), app->window);
+  g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "3");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_input_value), ==, "34,000");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_output_value), ==, "1,450");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_total_value), ==, "35,450");
+  g_assert_cmpuint (page->model_rows->len, ==, 2);
+  g_assert_true (gtk_widget_get_sensitive (page->clear_usage));
+
+  /* Switch range to Today: excludes the 40-day-old deepseek-v4-pro event. */
+  adw_combo_row_set_selected (page->usage_range, 1);
+  g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "2");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_input_value), ==, "14,000");
+  g_assert_cmpuint (page->model_rows->len, ==, 1);
+
+  /* Clear usage history and verify both Settings and context update. */
+  on_clear_usage_response (NULL, "clear", dialog);
+  g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "0");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_total_value), ==, "0");
+  g_assert_false (gtk_widget_get_sensitive (page->clear_usage));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->context_usage_requests)),
+                   ==, "No usage yet");
+  g_assert_false (gtk_widget_get_visible (app->context_usage_tokens_row));
+  g_assert_true (widget_contains_label (GTK_WIDGET (dialog),
+                                        "Usage history cleared"));
+  adw_dialog_close (ADW_DIALOG (dialog));
+  g_clear_object (&builder);
+  teardown ();
+}
+
+static void
 corrupt_startup (void)
 {
   g_autofree gchar *path = store_session_path ();
@@ -2632,6 +2857,8 @@ main (int    argc,
   g_test_add_data_func ("/app/settings/empty-key", GINT_TO_POINTER (8),
                         settings_feedback);
   g_test_add_func ("/app/config-and-font-helpers", config_and_font_helpers);
+  g_test_add_func ("/app/usage/parse-and-format", usage_parse_and_format);
+  g_test_add_func ("/app/usage/stream-and-ui", usage_stream_and_ui);
   g_test_add_func ("/app/corrupt-startup", corrupt_startup);
   g_test_add_func ("/app/locked-startup", locked_startup);
   int status = g_test_run ();

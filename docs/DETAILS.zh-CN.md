@@ -28,6 +28,7 @@
 - **用户元信息**：该开关默认关闭。开启时，`gchat` 为每条新用户消息保存 `latest_reminder` 并在该消息前发送。其内容包含本地日期、星期、`App` 和当前界面语言，位置为空。关闭时，`gchat` 不发送任何 `latest_reminder`。没有该字段的旧消息保持为空，重新生成时也不补填。
 - **联网搜索与网页阅读**：仅支持 `deepseek-flash`。开启时，DeepSeek 服务端可以调用搜索与网页读取工具。流式输出期间，`gchat` 显示工具进度，并在回复下方以默认折叠的来源面板渲染去重后的 HTTP/HTTPS 引用来源。后续 `deepseek-flash` 请求回传 `server_tool_calls`，保留已读网页上下文。
 - **自动标题**：未命名的 `deepseek-flash` 会话首次发送时，`gchat` 取用户首行文本作为临时标题。流式响应结束并返回服务端标题时，`gchat` 替换该临时标题。
+- **用量统计与余额查询**：流式聊天请求（`stream_options.include_usage`）和非流式上下文压缩请求均解析 DeepSeek 返回的 `usage` 字段（`prompt_tokens`、`prompt_cache_hit_tokens` / `prompt_tokens_details.cached_tokens`、`prompt_cache_miss_tokens`、`completion_tokens` 与 `completion_tokens_details.reasoning_tokens`）。`gchat` 将单次回复用量保存在助手消息对象中以展示单条回复明细，同时将每次请求（含压缩请求）独立写入 `usage_events`，用于「会话上下文」中的单会话累计统计以及「设置 → 用量」中按时间范围（全部时间、今天、最近 7 天、最近 30 天）与模型分组的全局统计。打开「设置 → 用量」或点击刷新时，`gchat` 使用当前 API 密钥异步请求 `GET /user/balance` 显示账户余额。清空用量记录仅删除 `usage_events`，不修改会话内容。
 
 ### 上下文管理
 

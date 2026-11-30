@@ -8,7 +8,7 @@
 
 | 文件 | 默认位置 | 内容 |
 | --- | --- | --- |
-| `session.db` | `~/.local/share/gchat/` | 会话、消息、草稿、单会话提示词与摘要、当前会话、模型与推理级别 |
+| `session.db` | `~/.local/share/gchat/` | 会话、消息、草稿、单会话提示词与摘要、当前会话、模型、推理级别与用量记录 |
 | `attachments/` | `~/.local/share/gchat/attachments/` | 以 UUID 命名的图片文件 |
 | `session.db.lock` | `~/.local/share/gchat/session.db.lock` | 单实例进程锁 |
 | `config.json` | `~/.config/gchat/` | API 密钥与偏好设置 |
@@ -37,9 +37,9 @@
 | `message_font`、`code_font` | 字体族名称；为空或缺失时使用默认字体 |
 | `message_font_size`、`code_font_size` | 逻辑像素十进制字号（`6`–`72`；正文默认 `14`，代码默认 `13`） |
 
-## 数据库结构（版本 2）
+## 数据库结构（版本 3）
 
-[`store.c`](../store.c) 定义了两张 SQLite `STRICT` 表。
+[`store.c`](../store.c) 定义了三张 SQLite `STRICT` 表。
 
 ### `chats`
 
@@ -56,12 +56,24 @@
 
 - 未处于编辑状态时，`edit_from` 与 `edit_images` 为 `NULL`，`edit_text` 为 `""`。普通草稿无图片时，`draft_images` 为 `NULL`。
 - `messages` 中的每条记录必须包含 `role`（`"user"` 或 `"assistant"`）与字符串 `content`。
-- 助手消息可以包含 `reasoning`（推理内容）、`duration`（非负秒数）、`annotations`（引用来源）和 `server_tool_calls`（联网工具记录）。
+- 助手消息可以包含 `reasoning`（推理内容）、`duration`（非负秒数）、`annotations`（引用来源）、`server_tool_calls`（联网工具记录）和 `usage`（包含非空 `model` 及非负整数 `prompt_tokens`、`cache_hit_tokens`、`cache_miss_tokens`、`completion_tokens`、`reasoning_tokens` 的对象）。
 - 用户消息可以包含非空的 `images` 数组（附件 UUID 字符串列表）和 `latest_reminder`（元信息字符串）。
 
 ### `session_state`
 
 该表只存一行（`id = 1`），记录 `current_id`（引用 `chats.id` 的外键，仅无会话时为 `NULL`）、`model` 和 `effort`。
+
+### `usage_events`
+
+每行记录一次 API 请求的用量，与 `chats` 解耦，删除会话后历史统计仍然保留。
+
+| 列 | 数据 |
+| --- | --- |
+| `id` | 自增整数主键 |
+| `created` | 非负 Unix 毫秒时间戳（建有索引） |
+| `chat_id` | 可选的会话 ID，不设外键约束（建有索引） |
+| `model`、`kind` | 非空模型 ID；`"chat"` 或 `"summary"` |
+| `prompt_tokens`、`cache_hit_tokens`、`cache_miss_tokens`、`completion_tokens`、`reasoning_tokens` | 非负整数 token 计数 |
 
 ## 生命周期与事务
 
@@ -73,7 +85,7 @@
 
 ## 格式升级
 
-`PRAGMA user_version` 记录数据库结构版本（当前为 `2`）。`store_open` 仅在空数据库上接受版本 `0`，并拒绝高于当前支持版本的数据库，不做降级读取。从版本 `1` 升级后，原有会话保持完整，新字段默认为无摘要和继承系统提示词。
+`PRAGMA user_version` 记录数据库结构版本（当前为 `3`）。`store_open` 仅在空数据库上接受版本 `0`，并拒绝高于当前支持版本的数据库，不做降级读取。从版本 `1` 升级后，原有会话保持完整，新字段默认为无摘要和继承系统提示词；从版本 `2` 升级会新增 `usage_events` 表且不影响已有会话。
 
 新增格式升级步骤：
 

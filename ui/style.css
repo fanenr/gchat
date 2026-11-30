@@ -11,6 +11,17 @@
 .msg-actions-row { margin-top: 6px; }
 .compact-action { min-width: 16px; min-height: 16px; padding: 2px 3px; }
 .msg-actions-row button { color: alpha(@window_fg_color, .6); }
+.msg-usage > button {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: alpha(@window_fg_color, .6);
+}
+.msg-usage > button:hover, .msg-usage > button:focus-visible,
+.msg-usage > button:checked {
+  color: @window_fg_color;
+}
 .code-bar {
   color: alpha(@window_fg_color, .7);
   background: alpha(@window_fg_color, .075);

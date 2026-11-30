@@ -139,7 +139,7 @@ roundtrip (Fixture      *f,
            gconstpointer data G_GNUC_UNUSED)
 {
   g_autoptr (sqlite3) db = open_db (f);
-  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 2);
+  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 3);
   g_autoptr (GPtrArray) empty = load (db, NULL);
   g_assert_cmpuint (empty->len, ==, 0);
   struct stat st;
@@ -157,6 +157,14 @@ roundtrip (Fixture      *f,
   JsonObject *reply = add_message (chat, "assistant", "答案");
   json_object_set_string_member (reply, "reasoning", "已收到的推理");
   json_object_set_double_member (reply, "duration", 1.5);
+  g_autoptr (JsonObject) msg_usage = json_object_new ();
+  json_object_set_string_member (msg_usage, "model", "deepseek-flash");
+  json_object_set_int_member (msg_usage, "prompt_tokens", 1200);
+  json_object_set_int_member (msg_usage, "cache_hit_tokens", 800);
+  json_object_set_int_member (msg_usage, "cache_miss_tokens", 400);
+  json_object_set_int_member (msg_usage, "completion_tokens", 300);
+  json_object_set_int_member (msg_usage, "reasoning_tokens", 100);
+  json_object_set_object_member (reply, "usage", g_steal_pointer (&msg_usage));
   add_message (chat, "user", "再问一个问题");
   chat->system_prompt = g_strdup ("自定义\n提示词");
   chat->summary = g_strdup ("Earlier context");
@@ -194,6 +202,14 @@ roundtrip (Fixture      *f,
                    "已收到的推理");
   g_assert_cmpfloat (json_object_get_double_member (reply, "duration"), ==,
                      1.5);
+  JsonObject *saved_usage = json_object_get_object_member (reply, "usage");
+  g_assert_nonnull (saved_usage);
+  g_assert_cmpstr (json_object_get_string_member (saved_usage, "model"), ==,
+                   "deepseek-flash");
+  g_assert_cmpint (json_object_get_int_member (saved_usage, "prompt_tokens"),
+                   ==, 1200);
+  g_assert_cmpint (json_object_get_int_member (saved_usage, "reasoning_tokens"),
+                   ==, 100);
 }
 
 static void
@@ -268,7 +284,7 @@ upgrade_rollback (Fixture      *f,
   g_assert_cmpint (scalar_int (reader, "SELECT count(*) FROM sqlite_schema"),
                    ==, 0);
   g_autoptr (sqlite3) opened = open_db (f);
-  g_assert_cmpint (scalar_int (opened, "PRAGMA user_version"), ==, 2);
+  g_assert_cmpint (scalar_int (opened, "PRAGMA user_version"), ==, 3);
 }
 
 static void
@@ -295,7 +311,7 @@ upgrade_v1 (Fixture      *f,
             "PRAGMA user_version = 1;");
   g_clear_pointer (&db, sqlite3_close);
   db = open_db (f);
-  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 2);
+  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 3);
   g_ptr_array_unref (f->chats);
   f->chats = load (db, "42");
   g_assert_cmpuint (f->chats->len, ==, 1);
@@ -316,6 +332,167 @@ upgrade_v1 (Fixture      *f,
   g_autoptr (GPtrArray) restored = load (db, "42");
   const Chat *saved = g_ptr_array_index (restored, 0);
   g_assert_cmpstr (saved->system_prompt, ==, "");
+
+  UsageRecord rec = { .created = 1000,
+                      .chat_id = "42",
+                      .model = "deepseek-flash",
+                      .kind = "chat",
+                      .prompt_tokens = 100,
+                      .cache_hit_tokens = 40,
+                      .cache_miss_tokens = 60,
+                      .completion_tokens = 25,
+                      .reasoning_tokens = 10 };
+  g_autoptr (GError) error = NULL;
+  g_assert_true (store_record_usage (db, &rec, &error));
+  g_assert_no_error (error);
+}
+
+static void
+upgrade_v2 (Fixture      *f,
+            gconstpointer data G_GNUC_UNUSED)
+{
+  g_autoptr (sqlite3) db = open_raw (f);
+  exec_sql (db,
+            "CREATE TABLE chats ("
+            " id TEXT PRIMARY KEY NOT NULL CHECK (id <> ''),"
+            " title TEXT NOT NULL,"
+            " created INTEGER NOT NULL CHECK (created >= 0),"
+            " pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),"
+            " draft TEXT NOT NULL, draft_images TEXT,"
+            " edit_from INTEGER, edit_text TEXT NOT NULL,"
+            " edit_images TEXT, messages TEXT NOT NULL,"
+            " system_prompt TEXT, summary TEXT,"
+            " summary_until INTEGER NOT NULL DEFAULT 0,"
+            " summary_position INTEGER"
+            ") STRICT;"
+            "CREATE TABLE session_state ("
+            " id INTEGER PRIMARY KEY CHECK (id = 1),"
+            " current_id TEXT REFERENCES chats(id),"
+            " model TEXT NOT NULL, effort TEXT NOT NULL"
+            ") STRICT;"
+            "INSERT INTO chats VALUES ("
+            " '99', 'v2 chat', 50, 0, '', NULL, NULL, '', NULL,"
+            " '[{\"role\":\"user\",\"content\":\"hi\"}]',"
+            " 'sys', 'sum', 1, 1);"
+            "INSERT INTO session_state VALUES (1, '99', 'deepseek-v4-pro',"
+            " 'max');"
+            "PRAGMA user_version = 2;");
+  g_clear_pointer (&db, sqlite3_close);
+  db = open_db (f);
+  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 3);
+  g_autofree gchar *current = NULL;
+  g_autofree gchar *model = NULL;
+  g_autofree gchar *effort = NULL;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GPtrArray) restored =
+      store_load (db, &current, &model, &effort, &error);
+  g_assert_no_error (error);
+  g_assert_nonnull (restored);
+  g_assert_cmpstr (current, ==, "99");
+  g_assert_cmpstr (model, ==, "deepseek-v4-pro");
+  g_assert_cmpstr (effort, ==, "max");
+  const Chat *chat = g_ptr_array_index (restored, 0);
+  g_assert_cmpstr (chat->system_prompt, ==, "sys");
+  g_assert_cmpstr (chat->summary, ==, "sum");
+
+  UsageSummary totals = { 0 };
+  g_assert_true (store_query_usage (db, 0, NULL, &totals, NULL, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (totals.requests, ==, 0);
+}
+
+static void
+usage_events (Fixture      *f,
+              gconstpointer data G_GNUC_UNUSED)
+{
+  g_autoptr (sqlite3) db = open_db (f);
+  Chat *first = add_chat (f, "c1");
+  add_chat (f, "c2");
+  save (f, db, first->id);
+
+  const UsageRecord records[] = {
+    { 1000, "c1", "deepseek-flash", "chat", 1000, 600, 400, 200, 50 },
+    { 2000, "c1", "deepseek-flash", "summary", 500, 0, 500, 100, 0 },
+    { 3000, "c2", "deepseek-v4-pro", "chat", 2000, 1500, 500, 400, 250 },
+    { 4000, NULL, "deepseek-flash", "chat", 300, 100, 200, 50, 0 },
+  };
+  g_autoptr (GError) error = NULL;
+  for (guint i = 0; i < G_N_ELEMENTS (records); i++)
+    {
+      g_assert_true (store_record_usage (db, &records[i], &error));
+      g_assert_no_error (error);
+    }
+
+  /* Reject invalid usage records. */
+  UsageRecord bad_kind = records[0];
+  bad_kind.kind = "other";
+  g_assert_false (store_record_usage (db, &bad_kind, &error));
+  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+  g_clear_error (&error);
+
+  UsageRecord bad_tokens = records[0];
+  bad_tokens.prompt_tokens = -1;
+  g_assert_false (store_record_usage (db, &bad_tokens, &error));
+  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+  g_clear_error (&error);
+
+  /* Global all-time query with model breakdown. */
+  UsageSummary totals = { 0 };
+  g_autoptr (GPtrArray) models = NULL;
+  g_assert_true (store_query_usage (db, 0, NULL, &totals, &models, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (totals.requests, ==, 4);
+  g_assert_cmpint (totals.chat_requests, ==, 3);
+  g_assert_cmpint (totals.summary_requests, ==, 1);
+  g_assert_cmpint (totals.prompt_tokens, ==, 3800);
+  g_assert_cmpint (totals.cache_hit_tokens, ==, 2200);
+  g_assert_cmpint (totals.cache_miss_tokens, ==, 1600);
+  g_assert_cmpint (totals.completion_tokens, ==, 750);
+  g_assert_cmpint (totals.reasoning_tokens, ==, 300);
+  g_assert_nonnull (models);
+  g_assert_cmpuint (models->len, ==, 2);
+  const ModelUsage *top = g_ptr_array_index (models, 0);
+  const ModelUsage *second = g_ptr_array_index (models, 1);
+  g_assert_cmpstr (top->model, ==, "deepseek-v4-pro");
+  g_assert_cmpint (top->totals.prompt_tokens + top->totals.completion_tokens,
+                   ==, 2400);
+  g_assert_cmpstr (second->model, ==, "deepseek-flash");
+  g_assert_cmpint (second->totals.requests, ==, 3);
+  g_assert_cmpint (second->totals.summary_requests, ==, 1);
+
+  /* Time-range query. */
+  g_clear_pointer (&models, g_ptr_array_unref);
+  g_assert_true (store_query_usage (db, 2500, NULL, &totals, &models, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (totals.requests, ==, 2);
+  g_assert_cmpint (totals.prompt_tokens, ==, 2300);
+  g_assert_cmpint (totals.completion_tokens, ==, 450);
+
+  /* Per-conversation query includes both chat and summary events. */
+  g_assert_true (store_query_usage (db, 0, "c1", &totals, NULL, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (totals.requests, ==, 2);
+  g_assert_cmpint (totals.chat_requests, ==, 1);
+  g_assert_cmpint (totals.summary_requests, ==, 1);
+  g_assert_cmpint (totals.prompt_tokens, ==, 1500);
+  g_assert_cmpint (totals.completion_tokens, ==, 300);
+
+  /* Deleting a conversation preserves its historical usage events. */
+  g_ptr_array_add (f->deleted_ids, g_strdup ("c1"));
+  g_ptr_array_remove_index (f->chats, 0);
+  save (f, db, "c2");
+  g_assert_true (store_query_usage (db, 0, NULL, &totals, NULL, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (totals.requests, ==, 4);
+
+  /* Clearing usage removes all events while keeping conversations intact. */
+  g_assert_true (store_clear_usage (db, &error));
+  g_assert_no_error (error);
+  g_assert_true (store_query_usage (db, 0, NULL, &totals, NULL, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (totals.requests, ==, 0);
+  g_autoptr (GPtrArray) restored = load (db, "c2");
+  g_assert_cmpuint (restored->len, ==, 1);
 }
 
 static void
@@ -327,13 +504,13 @@ unsupported_schema (Fixture      *f,
   exec_sql (raw, "CREATE TABLE contents (value INTEGER);"
                  " INSERT INTO contents VALUES (98)");
   if (newer)
-    exec_sql (raw, "PRAGMA user_version = 3");
+    exec_sql (raw, "PRAGMA user_version = 4");
   g_autoptr (GError) error = NULL;
   g_autoptr (sqlite3) db = store_open (f->path, &error);
   g_assert_null (db);
   gint code = newer ? G_IO_ERROR_NOT_SUPPORTED : G_IO_ERROR_INVALID_DATA;
   g_assert_error (error, G_IO_ERROR, code);
-  g_assert_cmpint (scalar_int (raw, "PRAGMA user_version"), ==, newer ? 3 : 0);
+  g_assert_cmpint (scalar_int (raw, "PRAGMA user_version"), ==, newer ? 4 : 0);
   g_assert_cmpint (scalar_int (raw, "SELECT value FROM contents"), ==, 98);
   g_assert_cmpint (scalar_int (raw, "SELECT count(*) FROM sqlite_schema"),
                    ==, 1);
@@ -573,6 +750,9 @@ main (int    argc,
   g_test_add ("/store/upgrade-rollback", Fixture, NULL, setup, upgrade_rollback,
               teardown);
   g_test_add ("/store/upgrade-v1", Fixture, NULL, setup, upgrade_v1, teardown);
+  g_test_add ("/store/upgrade-v2", Fixture, NULL, setup, upgrade_v2, teardown);
+  g_test_add ("/store/usage-events", Fixture, NULL, setup, usage_events,
+              teardown);
   g_test_add ("/store/images", Fixture, NULL, setup, image_storage,
               teardown);
   g_test_add ("/store/lock", Fixture, NULL, setup, session_lock,
@@ -585,6 +765,18 @@ main (int    argc,
     "UPDATE chats SET messages = '{ broken'",
     "UPDATE chats SET messages = '[null]'",
     "UPDATE chats SET messages = '[{\"role\":\"system\",\"content\":\"x\"}]'",
+    "UPDATE chats SET messages = '[{\"role\":\"user\",\"content\":\"x\","
+    "\"usage\":{\"model\":\"m\",\"prompt_tokens\":1,\"cache_hit_tokens\":0,"
+    "\"cache_miss_tokens\":1,\"completion_tokens\":1,"
+    "\"reasoning_tokens\":0}}]'",
+    "UPDATE chats SET messages = '[{\"role\":\"assistant\",\"content\":\"x\","
+    "\"usage\":{\"model\":\"\",\"prompt_tokens\":1,\"cache_hit_tokens\":0,"
+    "\"cache_miss_tokens\":1,\"completion_tokens\":1,"
+    "\"reasoning_tokens\":0}}]'",
+    "UPDATE chats SET messages = '[{\"role\":\"assistant\",\"content\":\"x\","
+    "\"usage\":{\"model\":\"m\",\"prompt_tokens\":-1,\"cache_hit_tokens\":0,"
+    "\"cache_miss_tokens\":1,\"completion_tokens\":1,"
+    "\"reasoning_tokens\":0}}]'",
     "UPDATE chats SET draft_images = '[\"../outside\"]'",
     "UPDATE chats SET edit_from = 1",
     "UPDATE chats SET edit_images = '[1]'",

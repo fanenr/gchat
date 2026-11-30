@@ -369,6 +369,86 @@ Adw.ToolbarView content {
                     }
 
                     Gtk.Box {
+                      spacing: 12;
+                      margin-top: 4;
+
+                      Gtk.Label {
+                        label: _("Conversation usage");
+                        xalign: 0;
+                        valign: start;
+                        styles [ "dimmed" ]
+                      }
+
+                      Gtk.Label context_usage_requests {
+                        xalign: 1;
+                        justify: right;
+                        hexpand: true;
+                        wrap: true;
+                        styles [ "numeric" ]
+                      }
+                    }
+
+                    Gtk.Box context_usage_tokens_row {
+                      spacing: 12;
+                      visible: false;
+
+                      Gtk.Label {
+                        label: _("Tokens");
+                        xalign: 0;
+                        valign: start;
+                        styles [ "dimmed" ]
+                      }
+
+                      Gtk.Label context_usage_tokens {
+                        xalign: 1;
+                        justify: right;
+                        hexpand: true;
+                        wrap: true;
+                        styles [ "numeric" ]
+                      }
+                    }
+
+                    Gtk.Box context_usage_cache_row {
+                      spacing: 12;
+                      visible: false;
+
+                      Gtk.Label {
+                        label: _("Cache hit");
+                        xalign: 0;
+                        valign: start;
+                        styles [ "dimmed" ]
+                      }
+
+                      Gtk.Label context_usage_cache {
+                        xalign: 1;
+                        justify: right;
+                        hexpand: true;
+                        wrap: true;
+                        styles [ "numeric" ]
+                      }
+                    }
+
+                    Gtk.Box context_usage_reasoning_row {
+                      spacing: 12;
+                      visible: false;
+
+                      Gtk.Label {
+                        label: _("Reasoning");
+                        xalign: 0;
+                        valign: start;
+                        styles [ "dimmed" ]
+                      }
+
+                      Gtk.Label context_usage_reasoning {
+                        xalign: 1;
+                        justify: right;
+                        hexpand: true;
+                        wrap: true;
+                        styles [ "numeric" ]
+                      }
+                    }
+
+                    Gtk.Box {
                       orientation: horizontal;
                       homogeneous: true;
                       spacing: 8;

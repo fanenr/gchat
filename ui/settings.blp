@@ -196,6 +196,109 @@ Adw.PreferencesDialog settings_dialog {
   }
 
   Adw.PreferencesPage {
+    name: "usage";
+    title: _("Usage");
+    icon-name: "document-open-recent-symbolic";
+
+    Adw.PreferencesGroup {
+      title: _("Account");
+
+      Adw.ActionRow balance_row {
+        title: _("DeepSeek balance");
+        use-markup: false;
+
+        [suffix]
+        Gtk.Spinner balance_spinner {
+          visible: false;
+          valign: center;
+        }
+
+        [suffix]
+        Gtk.Button balance_refresh {
+          valign: center;
+          icon-name: "view-refresh-symbolic";
+          tooltip-text: _("Refresh balance");
+          styles [ "flat" ]
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Overview");
+
+      Adw.ComboRow usage_range {
+        title: _("Time range");
+      }
+
+      Adw.ActionRow usage_requests {
+        title: _("Requests");
+        use-markup: false;
+
+        [suffix]
+        Gtk.Label usage_requests_value {
+          valign: center;
+          styles [ "numeric" ]
+        }
+      }
+
+      Adw.ActionRow usage_input {
+        title: _("Input tokens");
+        use-markup: false;
+
+        [suffix]
+        Gtk.Label usage_input_value {
+          valign: center;
+          styles [ "numeric" ]
+        }
+      }
+
+      Adw.ActionRow usage_output {
+        title: _("Output tokens");
+        use-markup: false;
+
+        [suffix]
+        Gtk.Label usage_output_value {
+          valign: center;
+          styles [ "numeric" ]
+        }
+      }
+
+      Adw.ActionRow usage_total {
+        title: _("Total tokens");
+        use-markup: false;
+
+        [suffix]
+        Gtk.Label usage_total_value {
+          valign: center;
+          styles [ "numeric", "heading" ]
+        }
+      }
+    }
+
+    Adw.PreferencesGroup usage_models_group {
+      title: _("By model");
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Data");
+
+      Adw.ActionRow clear_usage_row {
+        title: _("Clear usage history");
+        subtitle: _("Remove recorded statistics without deleting conversations");
+        use-markup: false;
+        activatable-widget: clear_usage;
+
+        [suffix]
+        Gtk.Button clear_usage {
+          label: _("Clear");
+          valign: center;
+          styles [ "destructive-action" ]
+        }
+      }
+    }
+  }
+
+  Adw.PreferencesPage {
     name: "other";
     title: _("Other");
     icon-name: "dialog-information-symbolic";
