@@ -277,29 +277,167 @@ stream_frame_batch (void)
   process_sse_event ("{\"choices\":[{\"delta\":{\"content\":\"one\"}}]}");
   tick = app->stream_tick;
   g_assert_cmpuint (tick, !=, 0);
-  process_sse_event ("{\"choices\":[{\"delta\":{\"content\":\" two\"}}]}");
+  process_sse_event ("{\"choices\":[{\"delta\":{\"content\":\" **two\"}}]}");
   g_assert_cmpuint (app->stream_tick, ==, tick);
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
                    _ ("Thinking…"));
   gtk_widget_remove_tick_callback (app->window, app->stream_tick);
   update_stream_frame (app->window, NULL, NULL);
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
-                   "one two▍");
+  g_assert_null (app->reply_label);
+  g_assert_nonnull (app->reply_stream);
+  GtkWidget *reply_view = gtk_widget_get_last_child (app->reply_body);
+  g_assert_true (GTK_IS_TEXT_VIEW (reply_view));
+  GtkTextBuffer *reply_buf =
+      gtk_text_view_get_buffer (GTK_TEXT_VIEW (reply_view));
+  GtkTextIter rstart, rend;
+  gtk_text_buffer_get_bounds (reply_buf, &rstart, &rend);
+  g_autofree gchar *live =
+      gtk_text_buffer_get_text (reply_buf, &rstart, &rend, FALSE);
+  g_assert_cmpstr (live, ==, "one two");
 
   /* An end event can arrive before the frame that would display the tail. */
   process_sse_event ("{\"choices\":[{\"delta\":{\"reasoning_content\":\"丙\","
-                     "\"content\":\" three\"}}]}");
+                     "\"content\":\"** three\"}}]}");
   g_assert_cmpuint (app->stream_tick, !=, 0);
   end_stream ();
   g_assert_cmpuint (app->stream_tick, ==, 0);
+  g_assert_null (app->reply_stream);
   JsonObject *reply = json_array_get_object_element (app->chat->messages, 2);
-  g_assert_cmpstr (member_string (reply, "content"), ==, "one two three");
+  g_assert_cmpstr (member_string (reply, "content"), ==, "one **two** three");
   g_assert_cmpstr (member_string (reply, "reasoning"), ==, "甲乙丙");
   GtkTextIter start, end;
   gtk_text_buffer_get_bounds (reason, &start, &end);
   g_autofree gchar *shown = gtk_text_buffer_get_text (reason, &start, &end,
                                                       FALSE);
   g_assert_cmpstr (shown, ==, "甲乙丙");
+  teardown ();
+}
+
+static void
+stream_pacing (void)
+{
+  g_autoptr (GString) text = g_string_new ("你好世界，这是一段测试流式平滑吐字的文本");
+  gdouble carry = 0.0;
+  gsize shown = 0;
+
+  /* A large burst advances smoothly along UTF-8 boundaries across frames. */
+  gsize step1 = advance_utf8_paced (text, shown, &carry, 1.0 / 60.0);
+  g_assert_cmpuint (step1, >, 0);
+  g_assert_cmpuint (step1, <, text->len);
+  g_assert_true (g_utf8_validate (text->str, (gssize) step1, NULL));
+
+  guint frames = 1;
+  shown = step1;
+  while (shown < text->len && frames < 120)
+    {
+      gsize next = advance_utf8_paced (text, shown, &carry, 1.0 / 60.0);
+      g_assert_cmpuint (next, >=, shown);
+      g_assert_true (g_utf8_validate (text->str, (gssize) next, NULL));
+      shown = next;
+      frames++;
+    }
+  g_assert_cmpuint (shown, ==, text->len);
+  g_assert_cmpuint (frames, >, 2);
+
+  /* Very small dt still reveals the first character immediately. */
+  carry = 0.0;
+  gsize first = advance_utf8_paced (text, 0, &carry, 1.0 / 240.0);
+  g_assert_cmpuint (first, >, 0);
+  g_assert_true (g_utf8_validate (text->str, (gssize) first, NULL));
+
+  /* Zero dt flushes immediately for deterministic test ticks. */
+  g_assert_cmpuint (advance_utf8_paced (text, first, &carry, 0.0), ==,
+                    text->len);
+}
+
+static void
+stream_smooth_scroll (void)
+{
+  if (!setup_ui ())
+    return;
+
+  gtk_adjustment_configure (chat_stick.adj, 100.0, 0.0, 400.0, 10.0, 100.0,
+                            200.0);
+  chat_stick.follow = TRUE;
+  chat_stick.smooth_time = 1000000;
+
+  /* Exponential damping eases toward the bottom (upper - page_size = 200). */
+  g_assert_true (stick_smooth_step (&chat_stick, 1016667));
+  gdouble mid = gtk_adjustment_get_value (chat_stick.adj);
+  g_assert_cmpfloat (mid, >, 100.0);
+  g_assert_cmpfloat (mid, <, 200.0);
+  g_assert_true (chat_stick.follow);
+
+  /* Keep stepping until it snaps cleanly to the bottom. */
+  gint64 now = 1016667;
+  gboolean more = TRUE;
+  for (guint i = 0; i < 60 && more; i++)
+    {
+      now += 16667;
+      more = stick_smooth_step (&chat_stick, now);
+    }
+  g_assert_false (more);
+  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (chat_stick.adj),
+                                  200.0, 1e-6);
+
+  /* Streaming auto-follow must not reveal a faded scrollbar. */
+  app->busy = TRUE;
+  gtk_widget_add_css_class (app->chat_bar, "faded");
+  gtk_adjustment_set_upper (chat_stick.adj, 500.0);
+  g_assert_true (gtk_widget_has_css_class (app->chat_bar, "faded"));
+
+  /* A user scroll immediately cancels follow and reveals the scrollbar. */
+  gtk_adjustment_set_value (chat_stick.adj, 150.0);
+  g_assert_false (chat_stick.follow);
+  g_assert_false (gtk_widget_has_css_class (app->chat_bar, "faded"));
+  app->busy = FALSE;
+  teardown ();
+}
+
+static void
+stream_append_preserves_history (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+
+  GtkWidget *first = gtk_widget_get_first_child (app->messages);
+  GtkWidget *second = gtk_widget_get_next_sibling (first);
+  g_assert_nonnull (first);
+  g_assert_nonnull (second);
+
+  g_autoptr (JsonObject) extra = json_object_new ();
+  json_object_set_string_member (extra, "role", "user");
+  json_object_set_string_member (extra, "content", "follow-up question");
+  g_assert_true (commit_message (extra));
+  g_autoptr (JsonObject) assistant_msg = json_object_new ();
+  json_object_set_string_member (assistant_msg, "role", "assistant");
+  json_object_set_string_member (assistant_msg, "content", "");
+  JsonObject *reply_msg = assistant_msg;
+  json_array_add_object_element (app->chat->messages,
+                                 g_steal_pointer (&assistant_msg));
+  prepare_reply_ui (reply_msg, FALSE);
+  set_busy (TRUE);
+
+  /* Existing bubbles must remain the exact same widgets without rebuilding. */
+  g_assert_true (gtk_widget_get_first_child (app->messages) == first);
+  g_assert_true (gtk_widget_get_next_sibling (first) == second);
+  GtkWidget *third = gtk_widget_get_next_sibling (second);
+  g_assert_nonnull (third);
+  g_assert_cmpuint (bubble_index (third), ==, 2);
+  g_assert_true (gtk_widget_get_next_sibling (third) == app->reply_bubble);
+
+  /* The prior assistant bubble must no longer have a regenerate button. */
+  GtkWidget *actions = g_object_get_data (G_OBJECT (second), "actions");
+  for (GtkWidget *btn = gtk_widget_get_first_child (actions); btn != NULL;
+       btn = gtk_widget_get_next_sibling (btn))
+    {
+      gint change = GPOINTER_TO_INT (
+          g_object_get_data (G_OBJECT (btn), "message-change"));
+      g_assert_cmpint (change, !=, REGENERATE_MESSAGE);
+    }
+
+  drop_reply ();
   teardown ();
 }
 
@@ -347,11 +485,12 @@ reasoning_lifecycle (void)
   (void) g_steal_pointer (&lines);
   while (app->reason_box == NULL)
     g_main_context_iteration (NULL, TRUE);
-  GtkWidget *content = gtk_widget_get_last_child (app->reason_box);
-  g_assert_true (gtk_widget_get_visible (content));
+  GtkWidget *revealer = gtk_widget_get_last_child (app->reason_box);
+  g_assert_true (GTK_IS_REVEALER (revealer));
+  g_assert_true (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
   while (app->busy)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_false (gtk_widget_get_visible (content));
+  g_assert_false (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
   teardown ();
 
   if (!setup_ui ())
@@ -372,13 +511,50 @@ reasoning_lifecycle (void)
 static void
 assert_web_citations (GtkWidget *body)
 {
-  GtkWidget *label = gtk_widget_get_last_child (body);
-  g_assert_true (GTK_IS_LABEL (label));
-  g_autofree gchar *expected = g_strdup_printf (
-      "%s\nA < B & C\nhttp://example.org/", _ ("Sources"));
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (label)), ==, expected);
-  g_assert_nonnull (strstr (gtk_label_get_label (GTK_LABEL (label)),
+  GtkWidget *root = gtk_widget_get_last_child (body);
+  g_assert_true (GTK_IS_BOX (root));
+  g_assert_true (gtk_widget_has_css_class (root, "citations-box"));
+
+  GtkWidget *toggle = gtk_widget_get_first_child (root);
+  GtkWidget *revealer = gtk_widget_get_last_child (root);
+  g_assert_true (GTK_IS_BUTTON (toggle));
+  g_assert_true (GTK_IS_REVEALER (revealer));
+  g_assert_false (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
+
+  GtkWidget *header = gtk_button_get_child (GTK_BUTTON (toggle));
+  GtkWidget *title = gtk_widget_get_first_child (header);
+  GtkWidget *chevron = gtk_widget_get_last_child (header);
+  g_autofree gchar *expected_title = g_strdup_printf (_ ("Sources (%u)"), 2u);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (title)), ==, expected_title);
+  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
+                   "pan-end-symbolic");
+
+  /* Clicking the disclosure header expands and collapses the source list. */
+  g_signal_emit_by_name (toggle, "clicked");
+  g_assert_true (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
+  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
+                   "pan-down-symbolic");
+
+  GtkWidget *content = gtk_revealer_get_child (GTK_REVEALER (revealer));
+  GtkWidget *list = gtk_widget_get_last_child (content);
+  GtkWidget *first = gtk_widget_get_first_child (list);
+  GtkWidget *second = gtk_widget_get_next_sibling (first);
+  g_assert_true (GTK_IS_LABEL (first));
+  g_assert_true (GTK_IS_LABEL (second));
+  g_assert_null (gtk_widget_get_next_sibling (second));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (first)), ==,
+                   "A < B & C example.com");
+  g_assert_nonnull (strstr (gtk_label_get_label (GTK_LABEL (first)),
                             "href=\"https://example.com/?a=1&amp;b=2\""));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (second)), ==,
+                   "http://example.org/");
+  g_assert_nonnull (strstr (gtk_label_get_label (GTK_LABEL (second)),
+                            "href=\"http://example.org/\""));
+
+  g_signal_emit_by_name (toggle, "clicked");
+  g_assert_false (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
+  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
+                   "pan-end-symbolic");
 }
 
 static void
@@ -483,6 +659,51 @@ web_stop (void)
   if (!setup_ui ())
     return;
   begin_reply (FALSE);
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
+      "\"call\":{\"type\":\"deepseek_web_search\","
+      "\"action\":{\"type\":\"search\",\"queries\":[\"gchat\"]}}}}]}");
+  g_assert_cmpuint (app->web_searches, ==, 1);
+  g_assert_cmpuint (app->web_reads, ==, 0);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+                   _ ("Searching the web…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"status\":\"completed\","
+      "\"action\":{\"type\":\"search\",\"queries\":[\"gchat\"]}}}}]}");
+  g_assert_cmpuint (app->web_searches, ==, 0);
+
+  /* Deep thinking search opens and scans pages under deepseek_web_search. */
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
+      "\"call\":{\"type\":\"deepseek_web_search\","
+      "\"action\":{\"type\":\"open_page\","
+      "\"url\":\"https://example.com\"}}}}]}");
+  g_assert_cmpuint (app->web_searches, ==, 0);
+  g_assert_cmpuint (app->web_reads, ==, 1);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+                   _ ("Reading links…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
+      "\"call\":{\"type\":\"deepseek_web_search\","
+      "\"action\":{\"type\":\"find_in_page\",\"url\":\"https://example.com\","
+      "\"pattern\":\"gtk\"}}}}]}");
+  g_assert_cmpuint (app->web_reads, ==, 2);
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"status\":\"completed\","
+      "\"action\":{\"type\":\"open_page\","
+      "\"url\":\"https://example.com\"}}}}]}");
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"status\":\"completed\","
+      "\"action\":{\"type\":\"find_in_page\",\"url\":\"https://example.com\","
+      "\"pattern\":\"gtk\"}}}}]}");
+  g_assert_cmpuint (app->web_reads, ==, 0);
+
   process_sse_event (
       "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
       "\"call\":{\"type\":\"deepseek_read_url\"}},"
@@ -2357,6 +2578,10 @@ main (int    argc,
                         sse_stream);
   g_test_add_func ("/app/sse-stream/cancel-pending", sse_cancel_pending);
   g_test_add_func ("/app/stream/frame-batch", stream_frame_batch);
+  g_test_add_func ("/app/stream/pacing", stream_pacing);
+  g_test_add_func ("/app/stream/smooth-scroll", stream_smooth_scroll);
+  g_test_add_func ("/app/stream/append-preserves-history",
+                   stream_append_preserves_history);
   g_test_add_func ("/app/reasoning-lifecycle", reasoning_lifecycle);
   g_test_add_func ("/app/web/stream", web_stream);
   g_test_add_func ("/app/web/stop", web_stop);

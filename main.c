@@ -26,6 +26,9 @@
 #define API_URL "https://api.deepseek.com/chat/completions"
 
 #define CHAT_BAR_FADE_MS 1200
+#define STREAM_MIN_CHARS_PER_SEC 45.0
+#define STREAM_CATCHUP_TAU 0.09
+#define STICK_SMOOTH_RATE 18.0
 #define SURFACE_SCROLL_SCALE 1.5
 #define SURFACE_SCROLL_FRICTION 4.8
 #define SURFACE_SCROLL_STOP_VELOCITY 60.0
@@ -179,6 +182,7 @@ typedef struct
   GtkWidget    *reason_box, *reason_view, *reason_title;
 
   JsonObject   *reply_msg;
+  MdStream     *reply_stream;
   GString      *answer, *reasoning;
   GQueue        pending_toasts;
   gchar        *reply_title;
@@ -204,7 +208,11 @@ typedef struct
 
   guint         draft_save_source;
   guint         stream_tick;
+  gint64        stream_last_frame;
+  gsize         answer_shown;
   gsize         reasoning_shown;
+  gdouble       answer_carry;
+  gdouble       reasoning_carry;
   guint         web_searches, web_reads;
   gint64        request_token_estimate;
   gint64        request_started;
@@ -553,6 +561,8 @@ typedef struct
   gboolean       setting; /* Do not treat our own value change as a user
                              scroll. */
   guint          scroll_source;
+  guint          smooth_tick;
+  gint64         smooth_time;
 } Stick;
 
 static Stick chat_stick, input_stick;
@@ -562,6 +572,15 @@ stick_bottom (Stick *stick)
 {
   return gtk_adjustment_get_upper (stick->adj) -
          gtk_adjustment_get_page_size (stick->adj);
+}
+
+static void
+stick_stop_smooth (Stick *stick)
+{
+  if (stick->smooth_tick != 0 && app != NULL && app->scroller != NULL)
+    gtk_widget_remove_tick_callback (app->scroller, stick->smooth_tick);
+  stick->smooth_tick = 0;
+  stick->smooth_time = 0;
 }
 
 static void
@@ -575,12 +594,77 @@ stick_scroll (Stick *stick)
   stick->setting = FALSE;
 }
 
+static gboolean
+stick_smooth_step (Stick  *stick,
+                   gint64  now)
+{
+  if (!stick->follow)
+    return FALSE;
+  gdouble target = stick_bottom (stick);
+  gdouble current = gtk_adjustment_get_value (stick->adj);
+  gdouble diff = target - current;
+  if (diff <= 0.5)
+    {
+      stick_scroll (stick);
+      return FALSE;
+    }
+
+  gdouble dt = stick->smooth_time > 0
+                   ? CLAMP ((now - stick->smooth_time) /
+                                (gdouble) G_USEC_PER_SEC,
+                            1.0 / 240.0, 0.05)
+                   : 1.0 / 60.0;
+  stick->smooth_time = now;
+
+  gdouble next = current + diff * (1.0 - exp (-STICK_SMOOTH_RATE * dt));
+  gboolean done = target - next < 0.5;
+  if (done)
+    next = target;
+
+  stick->setting = TRUE;
+  gtk_adjustment_set_value (stick->adj, next);
+  stick->setting = FALSE;
+  return !done;
+}
+
+static gboolean
+stick_smooth_tick (GtkWidget     *widget G_GNUC_UNUSED,
+                   GdkFrameClock *clock,
+                   gpointer       data)
+{
+  Stick *stick = data;
+  if (stick_smooth_step (stick, gdk_frame_clock_get_frame_time (clock)))
+    return G_SOURCE_CONTINUE;
+  stick->smooth_tick = 0;
+  stick->smooth_time = 0;
+  return G_SOURCE_REMOVE;
+}
+
+static void
+stick_queue_smooth (Stick *stick)
+{
+  if (app == NULL || app->scroller == NULL ||
+      !gtk_widget_get_mapped (app->scroller))
+    {
+      stick_scroll (stick);
+      return;
+    }
+  if (stick->smooth_tick != 0)
+    return;
+  GdkFrameClock *clock = gtk_widget_get_frame_clock (app->scroller);
+  stick->smooth_time = clock != NULL ? gdk_frame_clock_get_frame_time (clock)
+                                     : 0;
+  stick->smooth_tick = gtk_widget_add_tick_callback (
+      app->scroller, stick_smooth_tick, stick, NULL);
+}
+
 /* Resume following after the user scrolls them back to the bottom. */
 static void
 stick_on_value_changed (Stick *stick)
 {
   if (stick->setting)
     return;
+  stick_stop_smooth (stick);
   gdouble bottom = stick_bottom (stick);
   stick->follow = bottom - gtk_adjustment_get_value (stick->adj) < 2;
 }
@@ -600,7 +684,10 @@ stick_scroll_cb (gpointer data)
   Stick *stick = data;
   stick->scroll_source = 0;
   if (stick->follow)
-    stick_scroll (stick);
+    {
+      stick_stop_smooth (stick);
+      stick_scroll (stick);
+    }
   return G_SOURCE_REMOVE;
 }
 
@@ -617,6 +704,7 @@ static void
 scroll_bottom (void)
 {
   chat_stick.follow = TRUE;
+  stick_stop_smooth (&chat_stick);
   stick_queue_scroll (&chat_stick);
 }
 
@@ -653,13 +741,15 @@ chat_bar_show (void)
 }
 
 static void
-update_chat_bar (GtkAdjustment *adj)
+update_chat_bar (GtkAdjustment *adj,
+                 gboolean       reveal)
 {
   if (app->chat_bar == NULL)
     return;
   if (gtk_adjustment_get_upper (adj) - gtk_adjustment_get_page_size (adj) > 1)
     {
-      chat_bar_show ();
+      if (reveal)
+        chat_bar_show ();
       return;
     }
   if (chat_bar_timer)
@@ -683,17 +773,30 @@ on_chat_bar_enter (GtkEventControllerMotion *motion G_GNUC_UNUSED,
 static void
 on_content_changed (GtkAdjustment *adj)
 {
-  /* GtkViewport updates the range before positioning its child. Pin the
-     value now so the child is positioned at the bottom in the same layout. */
+  gboolean streaming = app != NULL && app->busy && !app->compacting;
   if (chat_stick.follow)
-    stick_scroll (&chat_stick);
-  update_chat_bar (adj);
+    {
+      /* Ease downward growth during streaming; snap immediately on initial
+         layout or when collapsing content shrinks the range. */
+      if (streaming && app->scroller != NULL &&
+          gtk_widget_get_mapped (app->scroller) &&
+          stick_bottom (&chat_stick) > gtk_adjustment_get_value (adj))
+        {
+          stick_queue_smooth (&chat_stick);
+        }
+      else
+        {
+          stick_stop_smooth (&chat_stick);
+          stick_scroll (&chat_stick);
+        }
+    }
+  update_chat_bar (adj, !(streaming && chat_stick.follow));
 }
 
 static void
 on_value_changed (GtkAdjustment *adj)
 {
-  update_chat_bar (adj);
+  update_chat_bar (adj, !chat_stick.setting);
   stick_on_value_changed (&chat_stick);
 }
 
@@ -2234,6 +2337,7 @@ jump_to_chat_widget (GtkWidget *widget)
     return;
 
   /* A history jump must suspend following even when the value is clamped. */
+  stick_stop_smooth (&chat_stick);
   chat_stick.follow = FALSE;
   chat_stick.setting = TRUE;
   gtk_adjustment_set_value (chat_stick.adj, bounds.origin.y - 12);
@@ -2427,19 +2531,31 @@ refresh_images (void)
   refresh_context ();
 }
 
+static gboolean
+disclosure_is_open (GtkWidget *content)
+{
+  return GTK_IS_REVEALER (content)
+             ? gtk_revealer_get_reveal_child (GTK_REVEALER (content))
+             : gtk_widget_get_visible (content);
+}
+
 static void
 on_disclosure_toggle (GtkButton *button,
                       gpointer   content)
 {
-  gboolean open = !gtk_widget_get_visible (GTK_WIDGET (content));
-  gtk_widget_set_visible (GTK_WIDGET (content), open);
+  GtkWidget *target = GTK_WIDGET (content);
+  gboolean open = !disclosure_is_open (target);
+  if (GTK_IS_REVEALER (target))
+    gtk_revealer_set_reveal_child (GTK_REVEALER (target), open);
+  else
+    gtk_widget_set_visible (target, open);
   GtkWidget *chevron = g_object_get_data (G_OBJECT (button), "chevron");
   if (chevron != NULL)
     gtk_image_set_from_icon_name (
         GTK_IMAGE (chevron), open ? "pan-down-symbolic" : "pan-end-symbolic");
   gtk_accessible_update_state (GTK_ACCESSIBLE (button),
                                GTK_ACCESSIBLE_STATE_EXPANDED, open, -1);
-  gtk_widget_queue_resize (GTK_WIDGET (content));
+  gtk_widget_queue_resize (target);
 }
 
 static void
@@ -2452,7 +2568,7 @@ bind_disclosure (GtkWidget *toggle,
                            content, 0);
   gtk_accessible_update_state (GTK_ACCESSIBLE (toggle),
                                GTK_ACCESSIBLE_STATE_EXPANDED,
-                               gtk_widget_get_visible (content), -1);
+                               disclosure_is_open (content), -1);
 }
 
 static void
@@ -2462,8 +2578,15 @@ set_disclosure_expanded (GtkWidget *root,
   GtkWidget *toggle = gtk_widget_get_first_child (root);
   GtkWidget *content = gtk_widget_get_last_child (root);
 
-  if (gtk_widget_get_visible (content) != expanded)
+  if (disclosure_is_open (content) != expanded)
     on_disclosure_toggle (GTK_BUTTON (toggle), content);
+}
+
+static void
+defer_widget_resize (GtkWidget *widget)
+{
+  g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, kick_reflow_cb,
+                   g_object_ref (widget), g_object_unref);
 }
 
 static gchar *
@@ -2487,7 +2610,8 @@ thought_widget (const gchar *reasoning,
       "/cc/arthur63/gchat/thought.ui");
   GtkWidget *root = GTK_WIDGET (gtk_builder_get_object (builder, "thought"));
   GtkWidget *toggle = GTK_WIDGET (gtk_builder_get_object (builder, "toggle"));
-  GtkWidget *content = GTK_WIDGET (gtk_builder_get_object (builder, "content"));
+  GtkWidget *revealer =
+      GTK_WIDGET (gtk_builder_get_object (builder, "revealer"));
   GtkWidget *view = GTK_WIDGET (gtk_builder_get_object (builder, "text"));
   GtkWidget *title_label =
       GTK_WIDGET (gtk_builder_get_object (builder, "title"));
@@ -2499,7 +2623,10 @@ thought_widget (const gchar *reasoning,
   /* GtkTextView avoids gaps in selection at fractional line heights. */
   gtk_text_buffer_set_text (
       gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), reasoning, -1);
-  bind_disclosure (toggle, chevron, content);
+  g_signal_connect_object (
+      gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
+      G_CALLBACK (defer_widget_resize), view, G_CONNECT_SWAPPED);
+  bind_disclosure (toggle, chevron, revealer);
 
   if (view_out != NULL)
     *view_out = view;
@@ -2524,6 +2651,18 @@ citation_url_allowed (const gchar *url)
          host != NULL && *host != '\0' && g_uri_get_userinfo (uri) == NULL;
 }
 
+static gchar *
+citation_host (const gchar *url)
+{
+  g_autoptr (GUri) uri = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
+  const gchar *host = uri != NULL ? g_uri_get_host (uri) : NULL;
+  if (host == NULL || *host == '\0')
+    return NULL;
+  if (g_ascii_strncasecmp (host, "www.", 4) == 0 && host[4] != '\0')
+    host += 4;
+  return g_strdup (host);
+}
+
 static void
 render_citations (GtkBox     *body,
                   JsonObject *msg)
@@ -2533,7 +2672,7 @@ render_citations (GtkBox     *body,
     return;
 
   g_autoptr (GHashTable) seen = g_hash_table_new (g_str_hash, g_str_equal);
-  g_autoptr (GString) markup = g_string_new (NULL);
+  g_autoptr (GPtrArray) items = g_ptr_array_new_with_free_func (g_free);
   for (guint i = 0; i < json_array_get_length (annotations); i++)
     {
       JsonNode *node = json_array_get_element (annotations, i);
@@ -2548,26 +2687,74 @@ render_citations (GtkBox     *body,
           !g_hash_table_add (seen, (gpointer) url))
         continue;
       const gchar *title = member_string (citation, "title");
-      g_autofree gchar *link = g_markup_printf_escaped (
-          "\n<a href=\"%s\">%s</a>", url,
-          title != NULL && *title ? title : url);
-      if (markup->len == 0)
-        {
-          g_autofree gchar *heading = g_markup_escape_text (_ ("Sources"), -1);
-          g_string_append_printf (markup, "<b>%s</b>", heading);
-        }
-      g_string_append (markup, link);
+      gboolean has_title = title != NULL && *title != '\0';
+      g_autofree gchar *host = has_title ? citation_host (url) : NULL;
+      gchar *markup =
+          host != NULL
+              ? g_markup_printf_escaped (
+                    "<a href=\"%s\">%s</a> "
+                    "<span alpha=\"55%%\" size=\"smaller\">%s</span>",
+                    url, title, host)
+              : g_markup_printf_escaped ("<a href=\"%s\">%s</a>", url,
+                                         has_title ? title : url);
+      g_ptr_array_add (items, markup);
     }
 
-  if (markup->len == 0)
+  if (items->len == 0)
     return;
-  GtkWidget *label = gtk_label_new (NULL);
-  gtk_label_set_markup (GTK_LABEL (label), markup->str);
-  gtk_label_set_wrap (GTK_LABEL (label), TRUE);
-  gtk_label_set_wrap_mode (GTK_LABEL (label), PANGO_WRAP_WORD_CHAR);
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_widget_add_css_class (label, "msg-text");
-  gtk_box_append (body, label);
+
+  GtkWidget *root = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  gtk_widget_add_css_class (root, "citations-box");
+
+  GtkWidget *toggle = gtk_button_new ();
+  gtk_widget_set_halign (toggle, GTK_ALIGN_START);
+  gtk_widget_add_css_class (toggle, "disclosure-toggle");
+  GtkWidget *header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  g_autofree gchar *heading = g_strdup_printf (_ ("Sources (%u)"), items->len);
+  GtkWidget *title = gtk_label_new (heading);
+  gtk_widget_add_css_class (title, "caption");
+  gtk_widget_add_css_class (title, "dimmed");
+  GtkWidget *chevron = gtk_image_new_from_icon_name ("pan-end-symbolic");
+  gtk_image_set_pixel_size (GTK_IMAGE (chevron), 13);
+  gtk_widget_add_css_class (chevron, "dimmed");
+  gtk_box_append (GTK_BOX (header), title);
+  gtk_box_append (GTK_BOX (header), chevron);
+  gtk_button_set_child (GTK_BUTTON (toggle), header);
+  gtk_box_append (GTK_BOX (root), toggle);
+
+  GtkWidget *revealer = gtk_revealer_new ();
+  gtk_revealer_set_transition_type (GTK_REVEALER (revealer),
+                                    GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+  gtk_revealer_set_transition_duration (GTK_REVEALER (revealer), 180);
+  gtk_revealer_set_reveal_child (GTK_REVEALER (revealer), FALSE);
+
+  GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  gtk_widget_set_margin_top (content, 4);
+  gtk_widget_set_margin_bottom (content, 2);
+
+  GtkWidget *bar = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_size_request (bar, 3, -1);
+  gtk_widget_add_css_class (bar, "quote-bar");
+  gtk_box_append (GTK_BOX (content), bar);
+
+  GtkWidget *list = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_hexpand (list, TRUE);
+  for (guint i = 0; i < items->len; i++)
+    {
+      GtkWidget *label = gtk_label_new (NULL);
+      gtk_label_set_markup (GTK_LABEL (label), g_ptr_array_index (items, i));
+      gtk_label_set_wrap (GTK_LABEL (label), TRUE);
+      gtk_label_set_wrap_mode (GTK_LABEL (label), PANGO_WRAP_WORD_CHAR);
+      gtk_label_set_xalign (GTK_LABEL (label), 0);
+      gtk_widget_add_css_class (label, "msg-text");
+      gtk_box_append (GTK_BOX (list), label);
+    }
+  gtk_box_append (GTK_BOX (content), list);
+  gtk_revealer_set_child (GTK_REVEALER (revealer), content);
+  gtk_box_append (GTK_BOX (root), revealer);
+
+  bind_disclosure (toggle, chevron, revealer);
+  gtk_box_append (body, root);
 }
 
 /* Message actions. The bubble holds the index from render time and reads it on
@@ -2946,65 +3133,89 @@ refresh_summary_marker (void)
 }
 
 static void
+remove_regenerate_actions (GtkWidget *bubble)
+{
+  if (bubble == NULL)
+    return;
+  GtkWidget *actions = g_object_get_data (G_OBJECT (bubble), "actions");
+  if (actions == NULL)
+    return;
+  for (GtkWidget *button = gtk_widget_get_first_child (actions);
+       button != NULL;)
+    {
+      GtkWidget *next = gtk_widget_get_next_sibling (button);
+      gint change = GPOINTER_TO_INT (
+          g_object_get_data (G_OBJECT (button), "message-change"));
+      if (change == REGENERATE_MESSAGE)
+        gtk_box_remove (GTK_BOX (actions), button);
+      button = next;
+    }
+}
+
+static void
+render_message_bubble (guint  index,
+                       guint  count,
+                       guint *turn)
+{
+  JsonObject *msg = json_array_get_object_element (app->chat->messages, index);
+  const gchar *role = json_object_get_string_member (msg, "role");
+  const gchar *content = json_object_get_string_member (msg, "content");
+  GtkWidget *bubble = bubble_new (role);
+  g_object_set_data (G_OBJECT (bubble), "index", GUINT_TO_POINTER (index));
+  GtkBox *body = GTK_BOX (g_object_get_data (G_OBJECT (bubble), "body"));
+  if (g_str_equal (role, "user"))
+    {
+      add_message_nav_row (bubble, content, ++(*turn));
+      JsonArray *images = image_array_member (msg, "images");
+      if (images != NULL)
+        {
+          for (guint j = 0; j < json_array_get_length (images); j++)
+            {
+              const gchar *id = json_array_get_string_element (images, j);
+              gtk_box_append (body, image_widget (id, FALSE));
+            }
+        }
+      /* User messages and replies share the same Markdown rendering. */
+      md_render (body, content);
+      layout_user_bubble (GTK_WIDGET (body), content);
+      add_bubble_change_action (bubble, "document-edit-symbolic",
+                                _ ("Edit and resend"),
+                                G_CALLBACK (on_edit_message), CHANGE_MESSAGE);
+    }
+  else
+    {
+      const gchar *reasoning =
+          json_object_get_string_member_with_default (msg, "reasoning", "");
+      gdouble duration =
+          json_object_has_member (msg, "duration")
+              ? json_object_get_double_member (msg, "duration")
+              : 0;
+      if (*reasoning)
+        gtk_box_append (body, thought_widget (reasoning, duration, NULL, NULL));
+      md_render (body, content);
+      render_citations (body, msg);
+      if (!*content)
+        content = reasoning;
+      /* Only the last message is worth regenerating. */
+      if (index + 1 == count && app->chat->edit_from == G_MAXUINT)
+        add_bubble_change_action (bubble, "view-refresh-symbolic",
+                                  _ ("Regenerate"),
+                                  G_CALLBACK (on_regenerate_message),
+                                  REGENERATE_MESSAGE);
+    }
+  add_fork_action (bubble);
+  add_bubble_change_action (bubble, "user-trash-symbolic",
+                            _ ("Delete message"),
+                            G_CALLBACK (on_delete_message), CHANGE_MESSAGE);
+  set_copy_text (bubble, content);
+}
+
+static void
 render_history (guint count)
 {
   guint turn = 0;
   for (guint i = 0; i < count; i++)
-    {
-      JsonObject *msg = json_array_get_object_element (app->chat->messages, i);
-      const gchar *role = json_object_get_string_member (msg, "role");
-      const gchar *content = json_object_get_string_member (msg, "content");
-      GtkWidget *bubble = bubble_new (role);
-      g_object_set_data (G_OBJECT (bubble), "index", GUINT_TO_POINTER (i));
-      GtkBox *body = GTK_BOX (g_object_get_data (G_OBJECT (bubble), "body"));
-      if (g_str_equal (role, "user"))
-        {
-          add_message_nav_row (bubble, content, ++turn);
-          JsonArray *images = image_array_member (msg, "images");
-          if (images != NULL)
-            {
-              for (guint j = 0; j < json_array_get_length (images); j++)
-                {
-                  const gchar *id = json_array_get_string_element (images, j);
-                  gtk_box_append (body, image_widget (id, FALSE));
-                }
-            }
-          /* User messages and replies share the same Markdown rendering. */
-          md_render (body, content);
-          layout_user_bubble (GTK_WIDGET (body), content);
-          add_bubble_change_action (bubble, "document-edit-symbolic",
-                                    _ ("Edit and resend"),
-                                    G_CALLBACK (on_edit_message),
-                                    CHANGE_MESSAGE);
-        }
-      else
-        {
-          const gchar *reasoning =
-              json_object_get_string_member_with_default (msg, "reasoning", "");
-          gdouble duration =
-              json_object_has_member (msg, "duration")
-                  ? json_object_get_double_member (msg, "duration")
-                  : 0;
-          if (*reasoning)
-            gtk_box_append (body,
-                            thought_widget (reasoning, duration, NULL, NULL));
-          md_render (body, content);
-          render_citations (body, msg);
-          if (!*content)
-            content = reasoning;
-          /* Only the last message is worth regenerating. */
-          if (i + 1 == count && app->chat->edit_from == G_MAXUINT)
-            add_bubble_change_action (bubble, "view-refresh-symbolic",
-                                      _ ("Regenerate"),
-                                      G_CALLBACK (on_regenerate_message),
-                                      REGENERATE_MESSAGE);
-        }
-      add_fork_action (bubble);
-      add_bubble_change_action (bubble, "user-trash-symbolic",
-                                _ ("Delete message"),
-                                G_CALLBACK (on_delete_message), CHANGE_MESSAGE);
-      set_copy_text (bubble, content);
-    }
+    render_message_bubble (i, count, &turn);
   refresh_summary_marker ();
   gtk_widget_set_visible (app->message_nav_empty, turn == 0);
   gtk_widget_set_visible (app->message_nav, turn > 0);
@@ -3760,6 +3971,7 @@ short_title (const gchar *text)
 static void
 cancel_stream_update (void)
 {
+  app->stream_last_frame = 0;
   if (app->stream_tick == 0)
     return;
   gtk_widget_remove_tick_callback (app->window, app->stream_tick);
@@ -3770,6 +3982,7 @@ static void
 clear_stream_state (void)
 {
   cancel_stream_update ();
+  g_clear_pointer (&app->reply_stream, md_stream_free);
   g_clear_object (&app->cancel);
   g_clear_pointer (&app->reply_title, g_free);
   app->request_title = FALSE;
@@ -3781,7 +3994,10 @@ clear_stream_state (void)
   app->reason_box = NULL;
   app->reason_view = NULL;
   app->reason_title = NULL;
+  app->answer_shown = 0;
   app->reasoning_shown = 0;
+  app->answer_carry = 0.0;
+  app->reasoning_carry = 0.0;
   app->web_searches = 0;
   app->web_reads = 0;
   g_string_truncate (app->answer, 0);
@@ -3846,10 +4062,64 @@ save_session (void)
   return ok;
 }
 
-static void
-append_pending_reasoning (void)
+/* Advance a byte offset along UTF-8 boundaries at an adaptive rate so bursty
+   SSE chunks flow smoothly without building large display lag. */
+static gsize
+advance_utf8_paced (const GString *text,
+                    gsize          shown,
+                    gdouble       *carry,
+                    gdouble        dt)
 {
-  if (app->reason_view == NULL || app->reasoning_shown == app->reasoning->len)
+  if (shown >= text->len)
+    {
+      *carry = 0.0;
+      return text->len;
+    }
+  if (dt <= 0.0)
+    {
+      *carry = 0.0;
+      return text->len;
+    }
+
+  const gchar *pending = text->str + shown;
+  gsize remaining_bytes = text->len - shown;
+  gsize backlog = (gsize) g_utf8_strlen (pending, (gssize) remaining_bytes);
+  if (backlog == 0)
+    {
+      *carry = 0.0;
+      return text->len;
+    }
+
+  gdouble rate = MAX (STREAM_MIN_CHARS_PER_SEC, backlog / STREAM_CATCHUP_TAU);
+  gdouble advance = rate * dt + *carry;
+  gsize chars = (gsize) floor (advance);
+  /* Reveal the very first character immediately to avoid first-token delay. */
+  if (shown == 0 && chars == 0)
+    {
+      chars = 1;
+      *carry = 0.0;
+    }
+  else
+    {
+      *carry = advance - (gdouble) chars;
+    }
+
+  if (chars >= backlog)
+    {
+      *carry = 0.0;
+      return text->len;
+    }
+  if (chars == 0)
+    return shown;
+
+  const gchar *p = g_utf8_offset_to_pointer (pending, (glong) chars);
+  return (gsize) (p - text->str);
+}
+
+static void
+append_reasoning_to (gsize target)
+{
+  if (app->reason_view == NULL || target <= app->reasoning_shown)
     return;
 
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (
@@ -3857,23 +4127,70 @@ append_pending_reasoning (void)
   GtkTextIter end;
   gtk_text_buffer_get_end_iter (buffer, &end);
   gtk_text_buffer_insert (buffer, &end,
-                          app->reasoning->str + app->reasoning_shown, -1);
-  app->reasoning_shown = app->reasoning->len;
+                          app->reasoning->str + app->reasoning_shown,
+                          (gint) (target - app->reasoning_shown));
+  app->reasoning_shown = target;
 }
 
-/* Apply all text received since the last frame before GTK lays out the chat. */
+static void
+append_pending_reasoning (void)
+{
+  append_reasoning_to (app->reasoning->len);
+}
+
+/* Advance paced reasoning and Markdown output once per GTK frame. */
 static gboolean
 update_stream_frame (GtkWidget     *widget G_GNUC_UNUSED,
-                     GdkFrameClock *clock G_GNUC_UNUSED,
+                     GdkFrameClock *clock,
                      gpointer       data G_GNUC_UNUSED)
 {
-  app->stream_tick = 0;
-  append_pending_reasoning ();
-  if (app->answer->len > 0)
+  gdouble dt = 0.0;
+  if (clock != NULL)
     {
-      g_autofree gchar *shown = g_strconcat (app->answer->str, "▍", NULL);
-      gtk_label_set_text (GTK_LABEL (app->reply_label), shown);
+      gint64 now = gdk_frame_clock_get_frame_time (clock);
+      dt = app->stream_last_frame > 0
+               ? CLAMP ((now - app->stream_last_frame) /
+                            (gdouble) G_USEC_PER_SEC,
+                        1.0 / 240.0, 0.05)
+               : 1.0 / 60.0;
+      app->stream_last_frame = now;
     }
+
+  if (app->reason_view != NULL && app->reasoning_shown < app->reasoning->len)
+    {
+      gsize next = advance_utf8_paced (app->reasoning, app->reasoning_shown,
+                                       &app->reasoning_carry, dt);
+      append_reasoning_to (next);
+    }
+
+  if (app->answer->len > 0 && app->answer_shown < app->answer->len)
+    {
+      gsize next = advance_utf8_paced (app->answer, app->answer_shown,
+                                       &app->answer_carry, dt);
+      if (next > app->answer_shown)
+        {
+          if (app->reply_label != NULL)
+            {
+              gtk_box_remove (GTK_BOX (app->reply_body), app->reply_label);
+              app->reply_label = NULL;
+            }
+          if (app->reply_stream == NULL)
+            app->reply_stream = md_stream_new (GTK_BOX (app->reply_body));
+          app->answer_shown = next;
+          md_stream_update (app->reply_stream, app->answer->str,
+                            app->answer_shown, TRUE);
+        }
+    }
+
+  gboolean pending =
+      (app->reason_view != NULL &&
+       app->reasoning_shown < app->reasoning->len) ||
+      app->answer_shown < app->answer->len;
+  if (pending && clock != NULL)
+    return G_SOURCE_CONTINUE;
+
+  app->stream_tick = 0;
+  app->stream_last_frame = 0;
   return G_SOURCE_REMOVE;
 }
 
@@ -3897,6 +4214,7 @@ end_stream (void)
       app_toast (_ ("No response received"));
       return;
     }
+  cancel_stream_update ();
   if (app->reply_label != NULL)
     {
       gtk_box_remove (GTK_BOX (app->reply_body), app->reply_label);
@@ -3910,7 +4228,10 @@ end_stream (void)
       if (app->answer->len == 0)
         set_disclosure_expanded (app->reason_box, FALSE);
     }
-  md_render (GTK_BOX (app->reply_body), app->answer->str);
+  if (app->reply_stream != NULL)
+    md_stream_finish (g_steal_pointer (&app->reply_stream), app->answer->str);
+  else if (app->answer->len > 0)
+    md_render (GTK_BOX (app->reply_body), app->answer->str);
   render_citations (GTK_BOX (app->reply_body), app->reply_msg);
   set_copy_text (app->reply_bubble,
                  app->answer->len ? app->answer->str : app->reasoning->str);
@@ -3957,13 +4278,31 @@ update_web_progress (JsonObject *event)
   const gchar *phase = member_string (event, "type");
   JsonObject *call = member_object (event, "call");
   const gchar *type = member_string (call, "type");
+  JsonObject *action = member_object (call, "action");
+  const gchar *action_type = member_string (action, "type");
   guint *count;
-  if (g_strcmp0 (type, "deepseek_web_search") == 0)
-    count = &app->web_searches;
+  if (g_strcmp0 (action_type, "open_page") == 0 ||
+      g_strcmp0 (action_type, "find_in_page") == 0 ||
+      g_strcmp0 (action_type, "read_link") == 0)
+    {
+      count = &app->web_reads;
+    }
+  else if (g_strcmp0 (action_type, "search") == 0)
+    {
+      count = &app->web_searches;
+    }
+  else if (g_strcmp0 (type, "deepseek_web_search") == 0)
+    {
+      count = &app->web_searches;
+    }
   else if (g_strcmp0 (type, "deepseek_read_url") == 0)
-    count = &app->web_reads;
+    {
+      count = &app->web_reads;
+    }
   else
-    return FALSE;
+    {
+      return FALSE;
+    }
 
   if (g_strcmp0 (phase, "call_started") == 0)
     (*count)++;
@@ -4949,12 +5288,64 @@ new_completion_request (gchar *body,
   return g_steal_pointer (&request);
 }
 
+static guint
+count_user_turns (guint count)
+{
+  guint turns = 0;
+  for (guint i = 0; i < count; i++)
+    {
+      JsonObject *msg = json_array_get_object_element (app->chat->messages, i);
+      if (g_str_equal (member_string (msg, "role"), "user"))
+        turns++;
+    }
+  return turns;
+}
+
+static void
+prepare_reply_ui (JsonObject *reply_msg,
+                  gboolean    rebuild)
+{
+  guint turns = json_array_get_length (app->chat->messages) - 1;
+  GtkWidget *last = last_message_bubble (app->messages);
+  gboolean can_append =
+      !rebuild && turns > 0 &&
+      (turns == 1 ? last == NULL
+                  : (last != NULL && bubble_index (last) + 1 == turns - 1));
+  if (!can_append)
+    {
+      clear_messages ();
+      render_history (turns);
+    }
+  else
+    {
+      remove_regenerate_actions (last);
+      guint user_turn = count_user_turns (turns - 1);
+      render_message_bubble (turns - 1, turns, &user_turn);
+      refresh_summary_marker ();
+      gtk_widget_set_visible (app->message_nav_empty, user_turn == 0);
+      gtk_widget_set_visible (app->message_nav, user_turn > 0);
+    }
+  gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "chat");
+
+  app->reply_bubble = bubble_new ("assistant");
+  app->reply_body = g_object_get_data (G_OBJECT (app->reply_bubble), "body");
+  app->reply_msg = reply_msg;
+  app->reply_label = gtk_label_new ("…");
+  gtk_label_set_wrap (GTK_LABEL (app->reply_label), TRUE);
+  gtk_label_set_wrap_mode (GTK_LABEL (app->reply_label), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_xalign (GTK_LABEL (app->reply_label), 0);
+  gtk_label_set_selectable (GTK_LABEL (app->reply_label), TRUE);
+  gtk_widget_add_css_class (app->reply_label, "msg-text");
+  gtk_box_append (GTK_BOX (app->reply_body), app->reply_label);
+}
+
 /* Consume the request body and add a placeholder bubble for the reply. */
 static void
 start_request (gchar    *body,
                gsize     len,
                gboolean  request_title,
-               gint64    estimate)
+               gint64    estimate,
+               gboolean  rebuild)
 {
   if (app->busy)
     {
@@ -4969,22 +5360,8 @@ start_request (gchar    *body,
   json_array_add_object_element (app->chat->messages,
                                  g_steal_pointer (&assistant_msg));
   app->chat->dirty = TRUE;
-  guint turns = json_array_get_length (app->chat->messages) - 1;
 
-  clear_messages ();
-  render_history (turns);
-  gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "chat");
-
-  app->reply_bubble = bubble_new ("assistant");
-  app->reply_body = g_object_get_data (G_OBJECT (app->reply_bubble), "body");
-  app->reply_msg = reply_msg;
-  app->reply_label = gtk_label_new ("…");
-  gtk_label_set_wrap (GTK_LABEL (app->reply_label), TRUE);
-  gtk_label_set_wrap_mode (GTK_LABEL (app->reply_label), PANGO_WRAP_WORD_CHAR);
-  gtk_label_set_xalign (GTK_LABEL (app->reply_label), 0);
-  gtk_label_set_selectable (GTK_LABEL (app->reply_label), TRUE);
-  gtk_widget_add_css_class (app->reply_label, "msg-text");
-  gtk_box_append (GTK_BOX (app->reply_body), app->reply_label);
+  prepare_reply_ui (reply_msg, rebuild);
 
   app->cancel = g_cancellable_new ();
   app->request_title = request_title;
@@ -5006,6 +5383,7 @@ submit_message (JsonObject *extra,
                 gint64      estimate)
 {
   g_autofree gchar *payload = body;
+  gboolean editing = app->chat->edit_from != G_MAXUINT;
   if (!commit_message (extra))
     {
       read_only_notice ();
@@ -5023,7 +5401,8 @@ submit_message (JsonObject *extra,
     }
   restore_input ();
   rebuild_sidebar ();
-  start_request (g_steal_pointer (&payload), len, request_title, estimate);
+  start_request (g_steal_pointer (&payload), len, request_title, estimate,
+                 editing);
   save_session ();
 }
 
@@ -5273,7 +5652,7 @@ regenerate (void)
   while (json_array_get_length (app->chat->messages) > keep)
     json_array_remove_element (app->chat->messages, keep);
   gint64 estimate = estimate_prompt (prefix, keep, NULL);
-  start_request (g_steal_pointer (&body), len, FALSE, estimate);
+  start_request (g_steal_pointer (&body), len, FALSE, estimate, TRUE);
 }
 
 static gboolean
@@ -6297,6 +6676,7 @@ cancel_ui_updates (void)
 {
   cancel_stream_update ();
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
+  stick_stop_smooth (&chat_stick);
   g_clear_handle_id (&chat_stick.scroll_source, g_source_remove);
   g_clear_handle_id (&input_stick.scroll_source, g_source_remove);
   g_clear_handle_id (&chat_bar_timer, g_source_remove);

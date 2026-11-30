@@ -6,13 +6,34 @@
 
 #include <gtk/gtk.h>
 
+typedef struct _MdStream MdStream;
+
 /* Render Markdown into box: the body goes into one read-only text
    view, while code blocks and tables become separate widgets. */
-void md_render        (GtkBox      *box,
-                       const gchar *markdown);
+void      md_render        (GtkBox      *box,
+                            const gchar *markdown);
+
+/* Create an incremental Markdown renderer targeting box (borrowed). */
+MdStream *md_stream_new    (GtkBox      *box);
+
+/* Update box to show markdown[0..len), freezing committed blocks and updating
+   only the active tail. When show_cursor is TRUE, draw a trailing caret. */
+void      md_stream_update (MdStream    *stream,
+                            const gchar *markdown,
+                            gsize        len,
+                            gboolean     show_cursor);
+
+/* Finalize markdown in box and consume stream. */
+void      md_stream_finish (MdStream    *stream,
+                            const gchar *markdown);
+
+/* Free stream state without removing rendered widgets from box. */
+void      md_stream_free   (MdStream    *stream);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (MdStream, md_stream_free)
 
 /* Recalculate list margins after a font change without replacing widgets. */
-void md_refresh_fonts (GtkBox      *box);
+void      md_refresh_fonts (GtkBox      *box);
 
 /* The app implements this to report copy results and similar notices. */
-void app_toast        (const gchar *msg);
+void      app_toast        (const gchar *msg);

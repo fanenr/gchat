@@ -35,34 +35,39 @@ Gtk.Box thought {
     };
   }
 
-  Gtk.Box content {
-    orientation: horizontal;
-    spacing: 10;
-    margin-top: 4;
-    margin-bottom: 6;
-    visible: false;
+  Gtk.Revealer revealer {
+    transition-type: slide_down;
+    transition-duration: 180;
+    reveal-child: false;
 
-    Gtk.Box {
-      orientation: vertical;
-      width-request: 3;
+    child: Gtk.Box content {
+      orientation: horizontal;
+      spacing: 10;
+      margin-top: 4;
+      margin-bottom: 6;
 
-      styles [
-        "quote-bar",
-      ]
-    }
+      Gtk.Box {
+        orientation: vertical;
+        width-request: 3;
 
-    // Blueprint lint checks only the direct parent for a scroll container.
-    // The outer chat scroller scrolls this text together with the message.
-    Gtk.TextView text {
-      wrap-mode: word_char;
-      editable: false;
-      cursor-visible: false;
-      hexpand: true;
+        styles [
+          "quote-bar",
+        ]
+      }
 
-      styles [
-        "thought-text",
-        "dimmed",
-      ]
-    }
+      // Blueprint lint checks only the direct parent for a scroll container.
+      // The outer chat scroller scrolls this text together with the message.
+      Gtk.TextView text {
+        wrap-mode: word_char;
+        editable: false;
+        cursor-visible: false;
+        hexpand: true;
+
+        styles [
+          "thought-text",
+          "dimmed",
+        ]
+      }
+    };
   }
 }

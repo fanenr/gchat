@@ -416,13 +416,198 @@ static void
 image_cancel_on_destroy (void)
 {
   GtkWidget *widget = g_object_ref_sink (
-      image_widget ("file:///not-loaded", "alt"));
+      image_widget ("file:///not-loaded", "alt", TRUE));
   start_image_request (widget, "http://127.0.0.1:1/image.png");
   GCancellable *cancel = g_object_ref (
       g_object_get_data (G_OBJECT (widget), "image-cancel"));
   g_object_unref (widget);
   g_assert_true (g_cancellable_is_cancelled (cancel));
   g_object_unref (cancel);
+}
+
+static gchar *
+text_view_content (GtkWidget *view)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds (buffer, &start, &end);
+  return gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+}
+
+static GtkWidget *
+code_card_source_view (GtkWidget *card)
+{
+  GtkWidget *area = gtk_widget_get_last_child (card);
+  GtkWidget *scroller = gtk_widget_get_first_child (area);
+  return gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (scroller));
+}
+
+static GtkWidget *
+code_card_copy_button (GtkWidget *card)
+{
+  GtkWidget *bar = gtk_widget_get_first_child (card);
+  return gtk_widget_get_last_child (bar);
+}
+
+static void
+stream_incremental (void)
+{
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+
+  /* Phase 1: heading and unclosed inline formatting in the active tail. */
+  const gchar *p1 = "# Heading\n\nSecond with **bold";
+  md_stream_update (stream, p1, strlen (p1), TRUE);
+  GtkWidget *prose = gtk_widget_get_first_child (box);
+  g_assert_true (GTK_IS_TEXT_VIEW (prose));
+  g_assert_null (gtk_widget_get_next_sibling (prose));
+
+  GtkTextBuffer *prose_buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (prose));
+  g_autofree gchar *t1 = text_view_content (prose);
+  g_assert_cmpstr (t1, ==, "Heading\nSecond with bold");
+  GtkTextTag *bold = gtk_text_tag_table_lookup (
+      gtk_text_buffer_get_tag_table (prose_buf), "bold");
+  g_assert_nonnull (bold);
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_offset (prose_buf, &iter, 20);
+  g_assert_true (gtk_text_iter_has_tag (&iter, bold));
+  MdTextViewPrivate *priv =
+      md_text_view_get_instance_private ((MdTextView *) prose);
+  g_assert_true (priv->streaming_cursor);
+
+  /* Select inside the committed heading and verify tail updates keep it. */
+  GtkTextIter s1, s2;
+  gtk_text_buffer_get_iter_at_offset (prose_buf, &s1, 0);
+  gtk_text_buffer_get_iter_at_offset (prose_buf, &s2, 7);
+  gtk_text_buffer_select_range (prose_buf, &s1, &s2);
+
+  /* Phase 2: grow active tail with unclosed inline code and link. */
+  const gchar *p2 = "# Heading\n\nSecond with **bold** and `code";
+  md_stream_update (stream, p2, strlen (p2), TRUE);
+  g_assert_true (gtk_widget_get_first_child (box) == prose);
+  g_assert_true (gtk_text_buffer_get_selection_bounds (prose_buf, &s1, &s2));
+  g_assert_cmpint (gtk_text_iter_get_offset (&s1), ==, 0);
+  g_assert_cmpint (gtk_text_iter_get_offset (&s2), ==, 7);
+  g_autofree gchar *t2 = text_view_content (prose);
+  g_assert_cmpstr (t2, ==, "Heading\nSecond with bold and code");
+
+  /* Phase 3: fenced code block starts and streams into one live code card. */
+  const gchar *p3 =
+      "# Heading\n\nSecond with **bold** and `code`\n\n```python\nprint(1)\n";
+  md_stream_update (stream, p3, strlen (p3), TRUE);
+  g_assert_true (gtk_widget_get_first_child (box) == prose);
+  GtkWidget *card = gtk_widget_get_next_sibling (prose);
+  g_assert_nonnull (card);
+  g_assert_true (gtk_widget_has_css_class (card, "code-card"));
+  GtkWidget *code_widget = code_card_source_view (card);
+  g_autofree gchar *c3 = text_view_content (code_widget);
+  g_assert_cmpstr (c3, ==, "print(1)");
+  g_assert_false (priv->streaming_cursor);
+
+  /* Phase 4: append code plus a partial closing fence that stays hidden. */
+  const gchar *p4 =
+      "# Heading\n\nSecond with **bold** and `code`\n\n"
+      "```python\nprint(1)\nprint(2)\n``";
+  md_stream_update (stream, p4, strlen (p4), TRUE);
+  g_assert_true (gtk_widget_get_next_sibling (prose) == card);
+  g_autofree gchar *c4 = text_view_content (code_widget);
+  g_assert_cmpstr (c4, ==, "print(1)\nprint(2)");
+
+  /* Phase 5: close the fence and stream a trailing paragraph. */
+  const gchar *final_md =
+      "# Heading\n\nSecond with **bold** and `code`\n\n"
+      "```python\nprint(1)\nprint(2)\n```\n\nAfter code.";
+  md_stream_finish (stream, final_md);
+  g_assert_true (gtk_widget_get_first_child (box) == prose);
+  g_assert_true (gtk_widget_get_next_sibling (prose) == card);
+  GtkWidget *after = gtk_widget_get_next_sibling (card);
+  g_assert_true (GTK_IS_TEXT_VIEW (after));
+  g_assert_null (gtk_widget_get_next_sibling (after));
+
+  g_autofree gchar *c_final = text_view_content (code_widget);
+  g_assert_cmpstr (c_final, ==, "print(1)\nprint(2)");
+  const gchar *copied = g_object_get_data (
+      G_OBJECT (code_card_copy_button (card)), "code");
+  g_assert_cmpstr (copied, ==, "print(1)\nprint(2)\n");
+  g_autofree gchar *after_text = text_view_content (after);
+  g_assert_cmpstr (after_text, ==, "After code.");
+  MdTextViewPrivate *after_priv =
+      md_text_view_get_instance_private ((MdTextView *) after);
+  g_assert_false (after_priv->streaming_cursor);
+
+  /* Compare against a fresh full md_render of the same document. */
+  g_autoptr (GtkWidget) ref_box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (ref_box), final_md);
+  GtkWidget *ref_prose = gtk_widget_get_first_child (ref_box);
+  GtkWidget *ref_card = gtk_widget_get_next_sibling (ref_prose);
+  GtkWidget *ref_after = gtk_widget_get_next_sibling (ref_card);
+  g_autofree gchar *prose_final = text_view_content (prose);
+  g_autofree gchar *ref_prose_text = text_view_content (ref_prose);
+  g_assert_cmpstr (prose_final, ==, ref_prose_text);
+  g_autofree gchar *ref_after_text = text_view_content (ref_after);
+  g_assert_cmpstr (after_text, ==, ref_after_text);
+
+  clear_box (box);
+  clear_box (ref_box);
+  g_assert_cmpuint (code_buffers != NULL ? code_buffers->len : 0, ==, 0);
+}
+
+static void
+stream_reference_links (void)
+{
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  /* A pre-existing child such as the reasoning disclosure must be preserved. */
+  GtkWidget *anchor = gtk_label_new ("reasoning");
+  gtk_box_append (GTK_BOX (box), anchor);
+
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  const gchar *part = "Visit [site][ref].\n\nNext paragraph";
+  md_stream_update (stream, part, strlen (part), TRUE);
+  const gchar *full =
+      "Visit [site][ref].\n\nNext paragraph\n\n[ref]: https://example.com\n";
+  md_stream_finish (stream, full);
+
+  g_assert_true (gtk_widget_get_first_child (box) == anchor);
+  GtkWidget *view = gtk_widget_get_next_sibling (anchor);
+  g_assert_true (GTK_IS_TEXT_VIEW (view));
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 7);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
+  const gchar *href = NULL;
+  for (GSList *l = tags; l != NULL; l = l->next)
+    {
+      const gchar *candidate = g_object_get_data (G_OBJECT (l->data), "href");
+      if (candidate != NULL)
+        href = candidate;
+    }
+  g_assert_cmpstr (href, ==, "https://example.com");
+  clear_box (box);
+}
+
+static void
+stream_unclosed_code_finish (void)
+{
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  const gchar *partial = "```c\nint x = 1;\n```";
+  md_stream_update (stream, partial, 14, TRUE);
+  md_stream_finish (stream, partial);
+
+  GtkWidget *card = gtk_widget_get_first_child (box);
+  g_assert_nonnull (card);
+  g_assert_true (gtk_widget_has_css_class (card, "code-card"));
+  g_autofree gchar *shown = text_view_content (code_card_source_view (card));
+  g_assert_cmpstr (shown, ==, "int x = 1;");
+  const gchar *copied = g_object_get_data (
+      G_OBJECT (code_card_copy_button (card)), "code");
+  g_assert_cmpstr (copied, ==, "int x = 1;\n");
+  clear_box (box);
+  g_assert_cmpuint (code_buffers != NULL ? code_buffers->len : 0, ==, 0);
 }
 
 static void
@@ -616,5 +801,9 @@ main (int    argc,
   g_test_add_func ("/markdown/language-aliases", language_aliases);
   g_test_add_func ("/markdown/code-buffers-released", code_buffers_released);
   g_test_add_func ("/markdown/open-scopes-released", open_scopes_released);
+  g_test_add_func ("/markdown/stream/incremental", stream_incremental);
+  g_test_add_func ("/markdown/stream/reference-links", stream_reference_links);
+  g_test_add_func ("/markdown/stream/unclosed-code-finish",
+                   stream_unclosed_code_finish);
   return g_test_run ();
 }

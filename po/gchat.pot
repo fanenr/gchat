@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 17:53+0800\n"
+"POT-Creation-Date: 2026-11-30 14:36+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,526 +18,527 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
-#: main.c:151 main.c:3863
+#: main.c:159 main.c:5205
 msgid "Off"
 msgstr ""
 
-#: main.c:152
+#: main.c:160
 msgid "Low"
 msgstr ""
 
-#: main.c:153
+#: main.c:161
 msgid "High"
 msgstr ""
 
-#: main.c:154
+#: main.c:162
 msgid "Max"
 msgstr ""
 
-#: main.c:339 main.c:4878
+#: main.c:359 main.c:6261
 msgid "Image exceeds the 8 MiB limit"
 msgstr ""
 
-#: main.c:419 main.c:450
+#: main.c:439 main.c:470
 msgid "Unsupported image format"
 msgstr ""
 
-#: main.c:439 main.c:5087
+#: main.c:459 main.c:6470
 msgid "Image dimensions are too large"
 msgstr ""
 
-#: main.c:509
+#: main.c:529
 msgid "Context compressed. Original messages were kept"
 msgstr ""
 
-#: main.c:523
+#: main.c:543
 msgid "Retry"
 msgstr ""
 
-#: main.c:1012
+#: main.c:2118
 msgid "Copied"
 msgstr ""
 
-#: main.c:1132
+#: main.c:2238
 msgid "Copy message"
 msgstr ""
 
-#: main.c:1132
+#: main.c:2238
 msgid "Copy reply"
 msgstr ""
 
-#: main.c:1167
+#: main.c:2273
 msgid "No text"
 msgstr ""
 
-#: main.c:1332 main.c:1337
+#: main.c:2439 main.c:2444
 msgid "Image unavailable"
 msgstr ""
 
-#: main.c:1361
+#: main.c:2468
 msgid "Attached image"
 msgstr ""
 
-#: main.c:1408
+#: main.c:2515
 #, c-format
 msgid "Remove image %u"
 msgstr ""
 
-#: main.c:1470
+#: main.c:2596
 msgid "Thought"
 msgstr ""
 
-#: main.c:1471
+#: main.c:2597
 #, c-format
 msgid "Thought (%.0f s)"
 msgstr ""
 
-#: main.c:1472
+#: main.c:2598
 #, c-format
 msgid "Thought (%.1f s)"
 msgstr ""
 
-#: main.c:1553
-msgid "Sources"
+#: main.c:2713
+#, c-format
+msgid "Sources (%u)"
 msgstr ""
 
-#: main.c:1588
+#: main.c:2778
 msgid "Messages before compression are read-only"
 msgstr ""
 
-#: main.c:1795
+#: main.c:2985
 #, c-format
 msgid "%s (Fork)"
 msgstr ""
 
-#: main.c:1796
+#: main.c:2986
 msgid "Fork"
 msgstr ""
 
-#: main.c:1840
+#: main.c:3030
 msgid "Fork conversation"
 msgstr ""
 
-#: main.c:1910
+#: main.c:3100
 #, c-format
 msgid "Context compressed · %u message"
 msgid_plural "Context compressed · %u messages"
 msgstr[0] ""
 msgstr[1] ""
 
-#: main.c:1935
+#: main.c:3125
 msgid "Context summary"
 msgstr ""
 
-#: main.c:1973
+#: main.c:3182
 msgid "Edit and resend"
 msgstr ""
 
-#: main.c:1995 main.c:2921
+#: main.c:3202 main.c:4245
 msgid "Regenerate"
 msgstr ""
 
-#: main.c:2001 main.c:2926
+#: main.c:3208 main.c:4250
 msgid "Delete message"
 msgstr ""
 
-#: main.c:2059
+#: main.c:3273
 #, c-format
 msgid "Stop compressing (%s+.)"
 msgstr ""
 
-#: main.c:2060
+#: main.c:3274
 #, c-format
 msgid "Stop generating (%s+.)"
 msgstr ""
 
-#: main.c:2064 ui/content.blp:449
+#: main.c:3278 ui/content.blp:449
 msgid "Send"
 msgstr ""
 
-#: main.c:2093
+#: main.c:3307
 msgid "Earlier"
 msgstr ""
 
-#: main.c:2097
+#: main.c:3311
 msgid "Today"
 msgstr ""
 
-#: main.c:2099
+#: main.c:3313
 msgid "Yesterday"
 msgstr ""
 
-#: main.c:2136 main.c:2396 main.c:2421 ui/sidebar.blp:45
+#: main.c:3350 main.c:3610 main.c:3635 ui/sidebar.blp:45
 msgid "New chat"
 msgstr ""
 
-#: main.c:2253
+#: main.c:3467
 msgid "Rename conversation"
 msgstr ""
 
-#: main.c:2261 main.c:2399 main.c:4520 ui/content.blp:176
+#: main.c:3475 main.c:3613 main.c:5903 ui/content.blp:176
 msgid "Cancel"
 msgstr ""
 
-#: main.c:2261 main.c:2719 main.c:4521
+#: main.c:3475 main.c:3933 main.c:5904
 msgid "Save"
 msgstr ""
 
-#: main.c:2293
+#: main.c:3507
 #, c-format
 msgid "%s (Copy)"
 msgstr ""
 
-#: main.c:2294 main.c:2329
+#: main.c:3508 main.c:3543
 msgid "Copy"
 msgstr ""
 
-#: main.c:2328
+#: main.c:3542
 msgid "Unpin"
 msgstr ""
 
-#: main.c:2328
+#: main.c:3542
 msgid "Pin"
 msgstr ""
 
-#: main.c:2329
+#: main.c:3543
 msgid "Rename"
 msgstr ""
 
-#: main.c:2395
+#: main.c:3609
 #, c-format
 msgid "Delete “%s” and all its messages and drafts? This cannot be undone"
 msgstr ""
 
-#: main.c:2398
+#: main.c:3612
 msgid "Delete conversation?"
 msgstr ""
 
-#: main.c:2400
+#: main.c:3614
 msgid "Delete"
 msgstr ""
 
-#: main.c:2427
+#: main.c:3641
 msgid "Delete conversation"
 msgstr ""
 
-#: main.c:2454
+#: main.c:3668
 msgid "Right-click for conversation menu"
 msgstr ""
 
-#: main.c:2508
+#: main.c:3722
 msgid "Pinned"
 msgstr ""
 
-#: main.c:2561 main.c:4469 main.c:4471 main.c:5633 main.c:5698
+#: main.c:3775 main.c:5852 main.c:5854 main.c:7017 main.c:7082
 msgid "Failed to save setting"
 msgstr ""
 
-#: main.c:2647
+#: main.c:3861
 msgid "Model"
 msgstr ""
 
-#: main.c:2658
+#: main.c:3872
 msgid "Reasoning level"
 msgstr ""
 
-#: main.c:2701 main.c:5728
+#: main.c:3915 main.c:7112
 msgid "API key saved"
 msgstr ""
 
-#: main.c:2703 main.c:5730
+#: main.c:3917 main.c:7114
 msgid "Failed to save API key"
 msgstr ""
 
-#: main.c:2711
+#: main.c:3925
 #, c-format
 msgid "Your key is saved in %s for future use"
 msgstr ""
 
-#: main.c:2713
+#: main.c:3927
 msgid "DeepSeek API key required"
 msgstr ""
 
-#: main.c:2719
+#: main.c:3933
 msgid "Later"
 msgstr ""
 
-#: main.c:2841 main.c:5336
+#: main.c:4060 main.c:6720
 msgid "Failed to save conversation"
 msgstr ""
 
-#: main.c:2894
+#: main.c:4214
 msgid "No response received"
 msgstr ""
 
-#: main.c:2979
+#: main.c:4321
 msgid "Reading links…"
 msgstr ""
 
-#: main.c:2981
+#: main.c:4323
 msgid "Searching the web…"
 msgstr ""
 
-#: main.c:2983 main.c:3037
+#: main.c:4325 main.c:4379
 msgid "Thinking…"
 msgstr ""
 
-#: main.c:3087
+#: main.c:4429
 msgid "Connection interrupted. The response may be incomplete"
 msgstr ""
 
-#: main.c:3195 main.c:4124
+#: main.c:4537 main.c:5506
 msgid "Request failed"
 msgstr ""
 
-#: main.c:3244 main.c:5001 main.c:5137
+#: main.c:4586 main.c:6384 main.c:6520
 msgid "A request can contain at most 600 images"
 msgstr ""
 
-#: main.c:3251
+#: main.c:4593
 msgid "Invalid image reference"
 msgstr ""
 
-#: main.c:3268
+#: main.c:4610
 msgid "With 15 or more images, each side must be at most 4096 pixels"
 msgstr ""
 
-#: main.c:3277 main.c:3371
+#: main.c:4619 main.c:4713
 msgid "The conversation is too large to send"
 msgstr ""
 
-#: main.c:3430
+#: main.c:4772
 msgid "Images require the DeepSeek-Flash model"
 msgstr ""
 
-#: main.c:3834
+#: main.c:5176
 #, c-format
 msgid "Approximately %s / %u tokens (compression threshold, not model limit)"
 msgstr ""
 
-#: main.c:3838
+#: main.c:5180
 #, c-format
 msgid "Conversation context: %s, %s. The threshold is not a model limit"
 msgstr ""
 
-#: main.c:3845 main.c:4527
+#: main.c:5187 main.c:5910
 msgid "Inherit default"
 msgstr ""
 
-#: main.c:3846 main.c:4527
+#: main.c:5188 main.c:5910
 msgid "Custom prompt"
 msgstr ""
 
-#: main.c:3847 main.c:4528
+#: main.c:5189 main.c:5911
 msgid "No system prompt"
 msgstr ""
 
-#: main.c:3851
+#: main.c:5193
 #, c-format
 msgid "%u message compressed"
 msgid_plural "%u messages compressed"
 msgstr[0] ""
 msgstr[1] ""
 
-#: main.c:3855
+#: main.c:5197
 msgid "None"
 msgstr ""
 
-#: main.c:3858
+#: main.c:5200
 #, c-format
 msgid "%u messages · %u user turns"
 msgstr ""
 
-#: main.c:3862
+#: main.c:5204
 #, c-format
 msgid "On · keep %u turns"
 msgstr ""
 
-#: main.c:3874
+#: main.c:5216
 msgid "Finish or cancel editing before compressing"
 msgstr ""
 
-#: main.c:3878
+#: main.c:5220
 msgid "No earlier messages to compress"
 msgstr ""
 
-#: main.c:3883
+#: main.c:5225
 #, c-format
 msgid "Needs more than %u active turn to compress"
 msgid_plural "Needs more than %u active turns to compress"
 msgstr[0] ""
 msgstr[1] ""
 
-#: main.c:4062
+#: main.c:5444
 #, c-format
 msgid "Could not compress context: %s"
 msgstr ""
 
-#: main.c:4119
+#: main.c:5501
 msgid "Context compression cancelled"
 msgstr ""
 
-#: main.c:4138
+#: main.c:5520
 msgid "DeepSeek did not return a complete summary"
 msgstr ""
 
-#: main.c:4192 main.c:4611 main.c:5055 main.c:5236
+#: main.c:5574 main.c:5994 main.c:6438 main.c:6619
 msgid "Wait for images to finish loading"
 msgstr ""
 
-#: main.c:4243
+#: main.c:5625
 msgid "Finish or cancel editing before regenerating"
 msgstr ""
 
-#: main.c:4373
+#: main.c:5756
 msgid "No system prompt will be sent for this chat"
 msgstr ""
 
-#: main.c:4374
+#: main.c:5757
 msgid "No default system prompt set"
 msgstr ""
 
-#: main.c:4392
+#: main.c:5775
 #, c-format
 msgid "Approximately %u token"
 msgid_plural "Approximately %u tokens"
 msgstr[0] ""
 msgstr[1] ""
 
-#: main.c:4395
+#: main.c:5778
 msgid "0 tokens"
 msgstr ""
 
-#: main.c:4430
+#: main.c:5813
 msgid "Not set"
 msgstr ""
 
-#: main.c:4497 ui/settings.blp:49
+#: main.c:5880 ui/settings.blp:49
 msgid "Default system prompt"
 msgstr ""
 
-#: main.c:4498
+#: main.c:5881
 msgid "Conversation system prompt"
 msgstr ""
 
-#: main.c:4499
+#: main.c:5882
 msgid "Leave blank to omit the default prompt"
 msgstr ""
 
-#: main.c:4500
+#: main.c:5883
 msgid "Applies to future replies in this chat"
 msgstr ""
 
-#: main.c:4553
+#: main.c:5936
 msgid "System prompt mode"
 msgstr ""
 
-#: main.c:4713
+#: main.c:6096
 msgid "Compressing context. Click ■ to stop"
 msgstr ""
 
-#: main.c:4714 main.c:5182 main.c:5231
+#: main.c:6097 main.c:6565 main.c:6614
 msgid "Generating. Click ■ to stop"
 msgstr ""
 
-#: main.c:5060
+#: main.c:6443
 msgid "Select images"
 msgstr ""
 
-#: main.c:5062
+#: main.c:6445
 msgid "Images"
 msgstr ""
 
-#: main.c:5099
+#: main.c:6482
 msgid "Unable to encode clipboard image"
 msgstr ""
 
-#: main.c:5212
+#: main.c:6595
 msgid "Only local image files can be pasted"
 msgstr ""
 
-#: main.c:5495
+#: main.c:6879
 msgid "System default"
 msgstr ""
 
-#: main.c:5496
+#: main.c:6880
 msgid "Light"
 msgstr ""
 
-#: main.c:5497
+#: main.c:6881
 msgid "Dark"
 msgstr ""
 
-#: main.c:5498
+#: main.c:6882
 msgid "System language"
 msgstr ""
 
-#: main.c:5562
+#: main.c:6946
 msgid "Failed to save theme"
 msgstr ""
 
-#: main.c:5575
+#: main.c:6959
 msgid "Failed to save language"
 msgstr ""
 
-#: main.c:5578
+#: main.c:6962
 msgid "Restart the app to apply language changes"
 msgstr ""
 
-#: main.c:5724
+#: main.c:7108
 msgid "API key cannot be empty"
 msgstr ""
 
-#: main.c:5830 main.c:5868
+#: main.c:7214 main.c:7252
 msgid "Failed to save font"
 msgstr ""
 
-#: main.c:5852
+#: main.c:7236
 msgid "Failed to save font size"
 msgstr ""
 
-#: main.c:5967
+#: main.c:7351
 msgid "DEEPSEEK_API_KEY environment variable (overrides this setting)"
 msgstr ""
 
-#: main.c:5969
+#: main.c:7353
 #, c-format
 msgid "Local configuration file: %s"
 msgstr ""
 
-#: main.c:6099
+#: main.c:7483
 #, c-format
 msgid "New chat (%s+N)"
 msgstr ""
 
-#: main.c:6100
+#: main.c:7484
 #, c-format
 msgid "Search conversations (%s+F)"
 msgstr ""
 
-#: main.c:6101
+#: main.c:7485
 #, c-format
 msgid "Settings (%s+,)"
 msgstr ""
 
-#: main.c:6108 ui/sidebar.blp:52
+#: main.c:7492 ui/sidebar.blp:52
 msgid "Search conversations"
 msgstr ""
 
-#: main.c:6114
+#: main.c:7498
 msgid "No conversations found"
 msgstr ""
 
-#: main.c:6197
+#: main.c:7585
 #, c-format
 msgid "Enter to send · Shift+Enter for a new line · %s+N for a new chat"
 msgstr ""
 
-#: main.c:6253
+#: main.c:7645
 msgid "Message DeepSeek. Enter to send, Shift+Enter for a new line"
 msgstr ""
 
-#: main.c:6527
+#: main.c:7919
 #, c-format
 msgid "Unable to open conversation database: %s\n"
 msgstr ""
@@ -738,15 +739,15 @@ msgstr ""
 msgid "Source code"
 msgstr ""
 
-#: md.c:314
+#: md.c:336
 msgid "Code copied"
 msgstr ""
 
-#: md.c:336
+#: md.c:360
 msgid "Copy code"
 msgstr ""
 
-#: md.c:557
+#: md.c:591
 msgid "Image"
 msgstr ""
 
