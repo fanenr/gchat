@@ -1167,6 +1167,7 @@ typedef struct
   GWeakRef         target;
 
   gboolean         active;
+  gboolean         dragged;
   gboolean         target_locked;
   gboolean         extending;
   graphene_point_t anchor;   /* Stored in viewport child coordinates. */
@@ -1319,6 +1320,24 @@ find_target_for_gap_drag (GtkWidget              *messages,
   return best;
 }
 
+static int
+text_view_line_gap (GtkTextView       *view,
+                    const GtkTextIter *line_start)
+{
+  int gap = gtk_text_view_get_pixels_below_lines (view);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (line_start);
+  for (GSList *it = tags; it != NULL; it = it->next)
+    {
+      gboolean set = FALSE;
+      int pixels = 0;
+      g_object_get (it->data, "pixels-below-lines-set", &set,
+                    "pixels-below-lines", &pixels, NULL);
+      if (set)
+        gap = pixels;
+    }
+  return gap;
+}
+
 static void
 text_view_iter_at_point (GtkTextView            *view,
                          GtkWidget              *content,
@@ -1357,6 +1376,23 @@ text_view_iter_at_point (GtkTextView            *view,
   gtk_text_view_window_to_buffer_coords (view, GTK_TEXT_WINDOW_WIDGET, local_x,
                                          (int) local.y, &bx, &by);
   gtk_text_view_get_iter_at_location (view, iter, bx, by);
+
+  /* In the left margin, GTK maps pixels-below-lines gaps to the line end;
+     advance to the next line start instead. */
+  if (local.x <= 0)
+    {
+      GtkTextIter line_start = *iter;
+      gtk_text_iter_set_line_offset (&line_start, 0);
+      int gap = text_view_line_gap (view, &line_start);
+      if (gap > 0)
+        {
+          int line_y = 0, line_height = 0;
+          gtk_text_view_get_line_yrange (view, &line_start, &line_y,
+                                         &line_height);
+          if (by >= line_y + line_height - gap)
+            gtk_text_iter_forward_line (iter);
+        }
+    }
 }
 
 static int
@@ -1463,6 +1499,7 @@ chat_selection_reset (ChatSelection *state)
 {
   chat_selection_stop_scroll (state);
   state->active = FALSE;
+  state->dragged = FALSE;
   state->target_locked = FALSE;
   state->extending = FALSE;
   g_weak_ref_set (&state->target, NULL);
@@ -1729,6 +1766,25 @@ on_chat_drag_begin (GtkGestureDrag *gesture,
 }
 
 static void
+chat_selection_drag_update (ChatSelection *state,
+                            double         start_x,
+                            double         start_y,
+                            double         offset_x,
+                            double         offset_y)
+{
+  if (!state->active)
+    return;
+  if (!state->dragged && !state->extending &&
+      !gtk_drag_check_threshold (state->viewport, 0, 0, (int) round (offset_x),
+                                 (int) round (offset_y)))
+    {
+      return;
+    }
+  state->dragged = TRUE;
+  chat_selection_update (state, start_x + offset_x, start_y + offset_y);
+}
+
+static void
 on_chat_drag_update (GtkGestureDrag *gesture,
                      double          offset_x,
                      double          offset_y,
@@ -1737,7 +1793,7 @@ on_chat_drag_update (GtkGestureDrag *gesture,
   double start_x = 0.0, start_y = 0.0;
   if (!gtk_gesture_drag_get_start_point (gesture, &start_x, &start_y))
     return;
-  chat_selection_update (state, start_x + offset_x, start_y + offset_y);
+  chat_selection_drag_update (state, start_x, start_y, offset_x, offset_y);
 }
 
 static void

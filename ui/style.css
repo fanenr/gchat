@@ -79,6 +79,7 @@
 }
 .quote-bar { background: alpha(@window_fg_color, .22); border-radius: 2px; }
 .table-card { background: transparent; }
+.table-head-sep { background: alpha(@window_fg_color, .22); }
 .table-sep { background: alpha(@window_fg_color, .1); }
 .source-code, .source-code text, .thought-text, .thought-text text {
   background: transparent;

@@ -128,16 +128,36 @@ link_href (const MD_ATTRIBUTE *attribute)
 
 /* ---------- code rendering ---------- */
 
-/* The style hook and weak callbacks keep this registry for process lifetime. */
+/* Style hook and weak callbacks keep these registries for process lifetime. */
 static GPtrArray *code_buffers;
+static GPtrArray *text_views;
+
+static gboolean
+current_dark (void)
+{
+  return adw_style_manager_get_dark (adw_style_manager_get_default ());
+}
+
+static GdkRGBA
+link_foreground (gboolean dark)
+{
+  if (dark)
+    return (GdkRGBA){ 0.471f, 0.682f, 0.929f, 1.0f };
+  return (GdkRGBA){ 0.110f, 0.443f, 0.847f, 1.0f };
+}
+
+static GdkRGBA
+inline_code_background (gboolean dark)
+{
+  if (dark)
+    return (GdkRGBA){ 1.0f, 1.0f, 1.0f, 0.11f };
+  return (GdkRGBA){ 0.0f, 0.0f, 0.0f, 0.065f };
+}
 
 static GtkSourceStyleScheme *
 current_scheme (void)
 {
-  const gchar *id =
-      adw_style_manager_get_dark (adw_style_manager_get_default ())
-          ? "Adwaita-dark"
-          : "Adwaita";
+  const gchar *id = current_dark () ? "Adwaita-dark" : "Adwaita";
   return gtk_source_style_scheme_manager_get_scheme (
       gtk_source_style_scheme_manager_get_default (), id);
 }
@@ -150,14 +170,50 @@ on_code_buffer_gone (gpointer data G_GNUC_UNUSED,
 }
 
 static void
+on_text_view_gone (gpointer data G_GNUC_UNUSED,
+                   GObject *view)
+{
+  g_ptr_array_remove_fast (text_views, view);
+}
+
+static void
+update_text_tag_theme (GtkTextTag *tag,
+                       gpointer    data)
+{
+  gboolean dark = GPOINTER_TO_INT (data);
+  if (g_object_get_data (G_OBJECT (tag), "href") != NULL)
+    {
+      GdkRGBA color = link_foreground (dark);
+      g_object_set (tag, "foreground-rgba", &color, NULL);
+      return;
+    }
+  g_autofree gchar *name = NULL;
+  g_object_get (tag, "name", &name, NULL);
+  if (name != NULL && g_str_equal (name, "code"))
+    {
+      GdkRGBA bg = inline_code_background (dark);
+      g_object_set (tag, "background-rgba", &bg, NULL);
+    }
+}
+
+static void
 on_dark_changed (GObject    *manager G_GNUC_UNUSED,
                  GParamSpec *pspec G_GNUC_UNUSED,
                  gpointer    data G_GNUC_UNUSED)
 {
+  gboolean dark = current_dark ();
   GtkSourceStyleScheme *scheme = current_scheme ();
   for (guint i = 0; i < code_buffers->len; i++)
     gtk_source_buffer_set_style_scheme (g_ptr_array_index (code_buffers, i),
                                         scheme);
+  for (guint i = 0; i < text_views->len; i++)
+    {
+      GtkTextView *view = g_ptr_array_index (text_views, i);
+      GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+      gtk_text_tag_table_foreach (gtk_text_buffer_get_tag_table (buffer),
+                                  update_text_tag_theme,
+                                  GINT_TO_POINTER (dark));
+    }
 }
 
 static void
@@ -168,8 +224,17 @@ ensure_style_hook (void)
     return;
   installed = TRUE;
   code_buffers = g_ptr_array_new ();
+  text_views = g_ptr_array_new ();
   g_signal_connect (adw_style_manager_get_default (), "notify::dark",
                     G_CALLBACK (on_dark_changed), NULL);
+}
+
+static void
+register_text_view (GtkTextView *view)
+{
+  ensure_style_hook ();
+  g_object_weak_ref (G_OBJECT (view), on_text_view_gone, NULL);
+  g_ptr_array_add (text_views, view);
 }
 
 /* The language name in a fence is not always a GtkSourceView id. */
@@ -177,10 +242,29 @@ static const gchar *
 language_id (const gchar *lang)
 {
   static const gchar *const ALIASES[][2] = {
-    { "py", "python" },     { "python3", "python" }, { "bash", "sh" },
-    { "shell", "sh" },      { "zsh", "sh" },         { "yml", "yaml" },
-    { "c++", "cpp" },       { "golang", "go" },      { "javascript", "js" },
-    { "ts", "typescript" }, { "csharp", "c-sharp" }, { "c#", "c-sharp" },
+    { "py", "python" },           { "python3", "python" },
+    { "bash", "sh" },             { "shell", "sh" },
+    { "zsh", "sh" },              { "yml", "yaml" },
+    { "c++", "cpp" },             { "cc", "cpp" },
+    { "cxx", "cpp" },             { "hpp", "cpp" },
+    { "golang", "go" },           { "javascript", "js" },
+    { "mjs", "js" },              { "cjs", "js" },
+    { "ts", "typescript" },       { "mts", "typescript" },
+    { "cts", "typescript" },      { "tsx", "typescript-jsx" },
+    { "csharp", "c-sharp" },      { "c#", "c-sharp" },
+    { "cs", "c-sharp" },          { "rs", "rust" },
+    { "rb", "ruby" },             { "kt", "kotlin" },
+    { "kts", "kotlin" },          { "md", "markdown" },
+    { "dockerfile", "docker" },   { "make", "makefile" },
+    { "mk", "makefile" },         { "objective-c", "objc" },
+    { "objectivec", "objc" },     { "ps1", "powershell" },
+    { "pwsh", "powershell" },     { "bat", "dosbatch" },
+    { "batch", "dosbatch" },      { "cmd", "dosbatch" },
+    { "protobuf", "proto" },      { "tf", "terraform" },
+    { "hcl", "terraform" },       { "hs", "haskell" },
+    { "ex", "elixir" },           { "exs", "elixir" },
+    { "fs", "fsharp" },           { "f#", "fsharp" },
+    { "ml", "ocaml" },            { "tex", "latex" },
   };
   for (guint i = 0; i < G_N_ELEMENTS (ALIASES); i++)
     if (g_str_equal (lang, ALIASES[i][0]))
@@ -195,10 +279,11 @@ lookup_language (const gchar *lang)
     return NULL;
   GtkSourceLanguageManager *manager =
       gtk_source_language_manager_get_default ();
+  g_autofree gchar *lower = g_ascii_strdown (lang, -1);
   GtkSourceLanguage *found =
-      gtk_source_language_manager_get_language (manager, language_id (lang));
+      gtk_source_language_manager_get_language (manager, language_id (lower));
   if (found == NULL)
-    found = gtk_source_language_manager_get_language (manager, lang);
+    found = gtk_source_language_manager_get_language (manager, lower);
   return found;
 }
 
@@ -611,13 +696,21 @@ cell_label (const gchar *markup,
              : g_strdup (markup);
   GtkWidget *label = gtk_label_new (NULL);
   gtk_label_set_markup (GTK_LABEL (label), text);
+  gtk_label_set_wrap (GTK_LABEL (label), TRUE);
+  gtk_label_set_wrap_mode (GTK_LABEL (label), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_max_width_chars (GTK_LABEL (label), 40);
   gtk_label_set_xalign (GTK_LABEL (label), align == MD_ALIGN_CENTER  ? 0.5
                                            : align == MD_ALIGN_RIGHT ? 1
                                                                      : 0);
+  gtk_label_set_justify (GTK_LABEL (label),
+                         align == MD_ALIGN_CENTER  ? GTK_JUSTIFY_CENTER
+                         : align == MD_ALIGN_RIGHT ? GTK_JUSTIFY_RIGHT
+                                                   : GTK_JUSTIFY_LEFT);
   gtk_label_set_selectable (GTK_LABEL (label), TRUE);
   gtk_widget_add_css_class (label, "msg-text");
   gtk_widget_set_hexpand (label, TRUE);
   gtk_widget_set_halign (label, GTK_ALIGN_FILL);
+  gtk_widget_set_valign (label, GTK_ALIGN_START);
   g_object_set (label, "margin-start", 12, "margin-end", 12, "margin-top", 7,
                 "margin-bottom", 7, NULL);
   return label;
@@ -634,6 +727,9 @@ typedef struct
 
 typedef GtkTextViewClass MdTextViewClass;
 
+#define QUOTE_INDENT 14
+#define MAX_QUOTE_BARS 8
+
 typedef struct
 {
   gboolean         selecting;
@@ -643,6 +739,14 @@ typedef struct
   gint64           scroll_time;
 
   gboolean         streaming_cursor;
+  gboolean         has_quotes;
+  gboolean         hover_link;
+  gchar           *hover_href;
+
+  gboolean         had_selection;
+  int              sel_start_line;
+  int              sel_end_line;
+  GtkTextTag      *invalidate_tag; /* Borrowed from the view's buffer. */
 } MdTextViewPrivate;
 
 static GType md_text_view_get_type (void);
@@ -830,11 +934,254 @@ on_extend_selection (GtkTextView            *view,
   return FALSE;
 }
 
+static const gchar *
+link_href_at_point (GtkTextView *view,
+                    double       x,
+                    double       y)
+{
+  int bx, by;
+  GtkTextIter iter;
+  gtk_text_view_window_to_buffer_coords (view, GTK_TEXT_WINDOW_WIDGET, (int) x,
+                                         (int) y, &bx, &by);
+  if (!gtk_text_view_get_iter_at_location (view, &iter, bx, by))
+    return NULL;
+
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
+  for (GSList *l = tags; l != NULL; l = l->next)
+    {
+      const gchar *href = g_object_get_data (G_OBJECT (l->data), "href");
+      if (href != NULL)
+        return href;
+    }
+  return NULL;
+}
+
+static void
+clear_link_hover (MdTextView *view)
+{
+  MdTextViewPrivate *priv = md_text_view_get_instance_private (view);
+  if (priv->hover_link)
+    {
+      priv->hover_link = FALSE;
+      gtk_widget_set_cursor_from_name (GTK_WIDGET (view), "text");
+    }
+  if (priv->hover_href != NULL)
+    {
+      g_clear_pointer (&priv->hover_href, g_free);
+      gtk_widget_set_tooltip_text (GTK_WIDGET (view), NULL);
+    }
+}
+
+static void
+on_link_motion (GtkEventControllerMotion *controller G_GNUC_UNUSED,
+                double                    x,
+                double                    y,
+                MdTextView               *view)
+{
+  MdTextViewPrivate *priv = md_text_view_get_instance_private (view);
+  const gchar *href = link_href_at_point (GTK_TEXT_VIEW (view), x, y);
+  if (href == NULL)
+    {
+      clear_link_hover (view);
+      return;
+    }
+  if (!priv->hover_link)
+    {
+      priv->hover_link = TRUE;
+      gtk_widget_set_cursor_from_name (GTK_WIDGET (view), "pointer");
+    }
+  if (g_strcmp0 (priv->hover_href, href) != 0)
+    {
+      g_free (priv->hover_href);
+      priv->hover_href = g_strdup (href);
+      gtk_widget_set_tooltip_text (GTK_WIDGET (view), href);
+    }
+}
+
+static void
+on_link_leave (GtkEventControllerMotion *controller G_GNUC_UNUSED,
+               MdTextView               *view)
+{
+  clear_link_hover (view);
+}
+
 static void
 md_text_view_unmap (GtkWidget *widget)
 {
   stop_selection_scroll ((MdTextView *) widget);
+  clear_link_hover ((MdTextView *) widget);
   GTK_WIDGET_CLASS (md_text_view_parent_class)->unmap (widget);
+}
+
+static void
+md_text_view_finalize (GObject *object)
+{
+  MdTextViewPrivate *priv =
+      md_text_view_get_instance_private ((MdTextView *) object);
+  g_clear_pointer (&priv->hover_href, g_free);
+  G_OBJECT_CLASS (md_text_view_parent_class)->finalize (object);
+}
+
+static gboolean
+parse_quote_tag (const gchar *name,
+                 int         *depth_out,
+                 int         *base_out)
+{
+  if (name == NULL || !g_str_has_prefix (name, "quote"))
+    return FALSE;
+  gchar *end = NULL;
+  int depth = (int) g_ascii_strtoll (name + 5, &end, 10);
+  if (depth <= 0)
+    return FALSE;
+  int base = 0;
+  if (end != NULL && *end == '-')
+    base = atoi (end + 1);
+  if (depth_out != NULL)
+    *depth_out = depth;
+  if (base_out != NULL)
+    *base_out = base;
+  return TRUE;
+}
+
+static int
+line_below_gap (GtkTextView       *view,
+                const GtkTextIter *line_start)
+{
+  int gap = gtk_text_view_get_pixels_below_lines (view);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (line_start);
+  for (GSList *it = tags; it != NULL; it = it->next)
+    {
+      gboolean set = FALSE;
+      int pixels = 0;
+      g_object_get (it->data, "pixels-below-lines-set", &set,
+                    "pixels-below-lines", &pixels, NULL);
+      if (set)
+        gap = pixels;
+    }
+  return gap;
+}
+
+static void
+line_quote_info (const GtkTextIter *line_start,
+                 int               *depth_out,
+                 int               *base_out)
+{
+  int depth = 0, base = 0;
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (line_start);
+  for (GSList *it = tags; it != NULL; it = it->next)
+    {
+      g_autofree gchar *name = NULL;
+      g_object_get (it->data, "name", &name, NULL);
+      int d = 0, b = 0;
+      if (parse_quote_tag (name, &d, &b) && d >= depth)
+        {
+          depth = d;
+          base = b;
+        }
+    }
+  *depth_out = depth;
+  *base_out = base;
+}
+
+static void
+draw_quote_bar (GtkSnapshot   *snapshot,
+                const GdkRGBA *color,
+                float          x,
+                float          top,
+                float          bottom)
+{
+  float bar_y = top + 2.0f;
+  float bar_h = bottom - top - 4.0f;
+  if (bar_h < 4.0f)
+    {
+      bar_y = top;
+      bar_h = MAX (2.0f, bottom - top);
+    }
+  graphene_rect_t bounds = GRAPHENE_RECT_INIT (x, bar_y, 3.0f, bar_h);
+  GskRoundedRect rounded;
+  gsk_rounded_rect_init_from_rect (&rounded, &bounds, 1.5f);
+  gtk_snapshot_push_rounded_clip (snapshot, &rounded);
+  gtk_snapshot_append_color (snapshot, color, &bounds);
+  gtk_snapshot_pop (snapshot);
+}
+
+static void
+flush_quote_bars (GtkSnapshot   *snapshot,
+                  const GdkRGBA *color,
+                  int            base,
+                  const int     *run_top,
+                  int            from_level,
+                  int            to_level,
+                  int            bottom)
+{
+  for (int l = from_level; l < to_level; l++)
+    draw_quote_bar (snapshot, color, (float) (base + QUOTE_INDENT * l + 1),
+                    (float) run_top[l], (float) bottom);
+}
+
+static void
+snapshot_quote_bars (GtkWidget   *widget,
+                     GtkSnapshot *snapshot)
+{
+  MdTextViewPrivate *priv =
+      md_text_view_get_instance_private ((MdTextView *) widget);
+  if (!priv->has_quotes)
+    return;
+
+  GtkTextView *view = GTK_TEXT_VIEW (widget);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+  if (gtk_text_buffer_get_char_count (buffer) == 0)
+    return;
+
+  GdkRGBA color;
+  gtk_widget_get_color (widget, &color);
+  color.alpha *= 0.22f;
+
+  int active_depth = 0;
+  int active_base = 0;
+  int run_top[MAX_QUOTE_BARS] = { 0 };
+  int prev_bottom = 0;
+
+  GtkTextIter iter;
+  gtk_text_buffer_get_start_iter (buffer, &iter);
+  do
+    {
+      int depth = 0, base = 0;
+      line_quote_info (&iter, &depth, &base);
+      depth = MIN (depth, MAX_QUOTE_BARS);
+
+      int y = 0, line_height = 0;
+      gtk_text_view_get_line_yrange (view, &iter, &y, &line_height);
+      gtk_text_view_buffer_to_window_coords (view, GTK_TEXT_WINDOW_WIDGET, 0, y,
+                                             NULL, &y);
+      int gap = line_below_gap (view, &iter);
+
+      if (active_depth > 0 && base != active_base)
+        {
+          flush_quote_bars (snapshot, &color, active_base, run_top, 0,
+                            active_depth, prev_bottom);
+          active_depth = 0;
+        }
+
+      if (depth < active_depth)
+        {
+          flush_quote_bars (snapshot, &color, active_base, run_top, depth,
+                            active_depth, prev_bottom);
+        }
+      else if (depth > active_depth)
+        {
+          for (int l = active_depth; l < depth; l++)
+            run_top[l] = y;
+        }
+
+      active_depth = depth;
+      active_base = base;
+      prev_bottom = y + line_height - gap;
+    }
+  while (gtk_text_iter_forward_line (&iter));
+
+  flush_quote_bars (snapshot, &color, active_base, run_top, 0, active_depth,
+                    prev_bottom);
 }
 
 static void
@@ -920,6 +1267,7 @@ md_text_view_snapshot (GtkWidget   *widget,
   if (!gtk_text_buffer_get_selection_bounds (buffer, &start, &end))
     {
       parent->snapshot (widget, snapshot);
+      snapshot_quote_bars (widget, snapshot);
       snapshot_streaming_cursor (widget, snapshot);
       return;
     }
@@ -937,17 +1285,7 @@ md_text_view_snapshot (GtkWidget   *widget,
   gtk_text_iter_set_line_offset (&start, 0);
   do
     {
-      int gap = gtk_text_view_get_pixels_below_lines (view);
-      g_autoptr (GSList) tags = gtk_text_iter_get_tags (&start);
-      for (GSList *it = tags; it != NULL; it = it->next)
-        {
-          gboolean set;
-          int pixels;
-          g_object_get (it->data, "pixels-below-lines-set", &set,
-                        "pixels-below-lines", &pixels, NULL);
-          if (set)
-            gap = pixels;
-        }
+      int gap = line_below_gap (view, &start);
       if (gap == 0)
         continue;
 
@@ -964,14 +1302,65 @@ md_text_view_snapshot (GtkWidget   *widget,
   while (gtk_text_iter_forward_line (&start) &&
          gtk_text_iter_get_line (&start) <= last_line);
   snapshot_slice (snapshot, node, width, top, height);
+  snapshot_quote_bars (widget, snapshot);
   snapshot_streaming_cursor (widget, snapshot);
 }
 
 static void
 md_text_view_class_init (MdTextViewClass *klass)
 {
+  G_OBJECT_CLASS (klass)->finalize = md_text_view_finalize;
   GTK_WIDGET_CLASS (klass)->snapshot = md_text_view_snapshot;
   GTK_WIDGET_CLASS (klass)->unmap = md_text_view_unmap;
+}
+
+static void
+on_selection_mark_set (GtkTextBuffer     *buffer,
+                       const GtkTextIter *location G_GNUC_UNUSED,
+                       GtkTextMark       *mark,
+                       MdTextView        *view)
+{
+  if (mark != gtk_text_buffer_get_insert (buffer) &&
+      mark != gtk_text_buffer_get_selection_bound (buffer))
+    {
+      return;
+    }
+
+  MdTextViewPrivate *priv = md_text_view_get_instance_private (view);
+  GtkTextIter start, end;
+  gboolean has_selection =
+      gtk_text_buffer_get_selection_bounds (buffer, &start, &end);
+  int cur_start = has_selection ? gtk_text_iter_get_line (&start) : 0;
+  int cur_end = has_selection ? gtk_text_iter_get_line (&end) : 0;
+
+  /* Invalidate deselected lines via a size-affecting tag because GTK's
+     y-range cache invalidation can stop early when a taller paragraph precedes
+     a shorter line, leaving stale selection render nodes on middle lines. */
+  if (priv->had_selection && priv->sel_end_line > priv->sel_start_line &&
+      (!has_selection || cur_start > priv->sel_start_line ||
+       cur_end < priv->sel_end_line))
+    {
+      int max_line = gtk_text_buffer_get_line_count (buffer) - 1;
+      int from_line = CLAMP (priv->sel_start_line, 0, max_line);
+      int to_line = CLAMP (priv->sel_end_line, 0, max_line);
+      GtkTextIter inv_start, inv_end;
+      gtk_text_buffer_get_iter_at_line (buffer, &inv_start, from_line);
+      gtk_text_buffer_get_iter_at_line (buffer, &inv_end, to_line);
+      if (!gtk_text_iter_ends_line (&inv_end))
+        gtk_text_iter_forward_to_line_end (&inv_end);
+      if (!gtk_text_iter_equal (&inv_start, &inv_end))
+        {
+          if (priv->invalidate_tag == NULL)
+            priv->invalidate_tag = gtk_text_buffer_create_tag (
+                buffer, NULL, "pixels-above-lines", 0, NULL);
+          gtk_text_buffer_remove_tag (buffer, priv->invalidate_tag, &inv_start,
+                                      &inv_end);
+        }
+    }
+
+  priv->had_selection = has_selection;
+  priv->sel_start_line = cur_start;
+  priv->sel_end_line = cur_end;
 }
 
 static void
@@ -982,6 +1371,16 @@ md_text_view_init (MdTextView *view)
   gtk_event_controller_set_propagation_phase (events, GTK_PHASE_CAPTURE);
   g_signal_connect (events, "event", G_CALLBACK (on_selection_event), view);
   gtk_widget_add_controller (GTK_WIDGET (view), events);
+
+  GtkEventController *motion = gtk_event_controller_motion_new ();
+  g_signal_connect (motion, "motion", G_CALLBACK (on_link_motion), view);
+  g_signal_connect (motion, "leave", G_CALLBACK (on_link_leave), view);
+  gtk_widget_add_controller (GTK_WIDGET (view), motion);
+
+  g_signal_connect_object (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)),
+                           "mark-set", G_CALLBACK (on_selection_mark_set), view,
+                           0);
+
   g_signal_connect (view, "extend-selection", G_CALLBACK (on_extend_selection),
                     NULL);
 }
@@ -994,6 +1393,12 @@ typedef struct
 
 typedef struct
 {
+  int      depth;
+  gboolean pushed_scope;
+} LiQuote;
+
+typedef struct
+{
   GtkBox         *box;
   GtkTextView    *view;
   GtkTextBuffer  *buffer;
@@ -1002,10 +1407,12 @@ typedef struct
   GArray         *scopes; /* Track open paragraph scopes for list items,
                              headings, and quotes. */
   GArray         *ol_numbers;
+  GArray         *li_quote_depths;
   int             list_depth;
   guint           item_number;
   int             quote_depth;
-  int             p_quote_depth;
+  gboolean        p_quoted;
+  gboolean        h_quoted;
   int             last_block;
 
   gboolean        in_cell;
@@ -1040,25 +1447,14 @@ on_link_clicked (GtkGestureClick *gesture G_GNUC_UNUSED,
      browser. */
   if (gtk_text_buffer_get_has_selection (gtk_text_view_get_buffer (view)))
     return;
-  int bx, by;
-  GtkTextIter iter;
-  gtk_text_view_window_to_buffer_coords (view, GTK_TEXT_WINDOW_WIDGET, (int) x,
-                                         (int) y, &bx, &by);
-  gtk_text_view_get_iter_at_location (view, &iter, bx, by);
-
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
-  for (GSList *l = tags; l != NULL; l = l->next)
-    {
-      const gchar *href = g_object_get_data (G_OBJECT (l->data), "href");
-      if (href == NULL)
-        continue;
-      GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (view));
-      g_autoptr (GtkUriLauncher) launcher = gtk_uri_launcher_new (href);
-      gtk_uri_launcher_launch (launcher,
-                               GTK_IS_WINDOW (root) ? GTK_WINDOW (root) : NULL,
-                               NULL, NULL, NULL);
-      break;
-    }
+  const gchar *href = link_href_at_point (view, x, y);
+  if (href == NULL)
+    return;
+  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (view));
+  g_autoptr (GtkUriLauncher) launcher = gtk_uri_launcher_new (href);
+  gtk_uri_launcher_launch (launcher,
+                           GTK_IS_WINDOW (root) ? GTK_WINDOW (root) : NULL,
+                           NULL, NULL, NULL);
 }
 
 static GtkTextTag *
@@ -1087,11 +1483,9 @@ get_tag (MdCtx       *ctx,
     }
   else if (g_str_equal (name, "code"))
     {
-      g_object_set (tag, "family", "monospace", "scale", 0.94, NULL);
-    }
-  else if (g_str_equal (name, "dim"))
-    {
-      g_object_set (tag, "foreground-rgba", &grey, NULL);
+      GdkRGBA bg = inline_code_background (current_dark ());
+      g_object_set (tag, "family", "monospace", "scale", 0.94,
+                    "background-rgba", &bg, NULL);
     }
   else if (g_str_has_prefix (name, "h"))
     {
@@ -1124,8 +1518,15 @@ get_tag (MdCtx       *ctx,
     }
   else if (g_str_has_prefix (name, "quote"))
     {
-      int depth = atoi (name + 5);
-      g_object_set (tag, "left-margin", 10 * depth, NULL);
+      int depth = 0, base = 0;
+      if (parse_quote_tag (name, &depth, &base))
+        g_object_set (tag, "left-margin", base + QUOTE_INDENT * depth, NULL);
+      if (ctx->view != NULL)
+        {
+          MdTextViewPrivate *priv =
+              md_text_view_get_instance_private ((MdTextView *) ctx->view);
+          priv->has_quotes = TRUE;
+        }
     }
   return tag;
 }
@@ -1162,6 +1563,7 @@ ensure_view (MdCtx *ctx)
     g_ptr_array_add (ctx->record_widgets, view);
   ctx->view = GTK_TEXT_VIEW (view);
   ctx->buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  register_text_view (ctx->view);
   GtkTextIter start;
   gtk_text_buffer_get_start_iter (ctx->buffer, &start);
   for (guint i = 0; i < ctx->scopes->len; i++)
@@ -1279,6 +1681,7 @@ md_ctx_clear (MdCtx *ctx)
   g_ptr_array_unref (ctx->spans);
   g_array_unref (ctx->scopes);
   g_array_unref (ctx->ol_numbers);
+  g_clear_pointer (&ctx->li_quote_depths, g_array_unref);
   g_string_free (ctx->cell, TRUE);
   if (ctx->image_alt != NULL)
     g_string_free (ctx->image_alt, TRUE);
@@ -1316,7 +1719,8 @@ static void
 table_separator (MdCtx *ctx)
 {
   GtkWidget *sep = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
-  gtk_widget_add_css_class (sep, "table-sep");
+  const gchar *css = ctx->row_slot == 1 ? "table-head-sep" : "table-sep";
+  gtk_widget_add_css_class (sep, css);
   gtk_widget_set_size_request (sep, -1, 1);
   gtk_grid_attach (ctx->grid, sep, 0, ctx->row_slot, (gint) ctx->col_count, 1);
 }
@@ -1337,6 +1741,56 @@ marker_width (GtkWidget   *view,
   PangoRectangle position;
   pango_layout_index_to_pos (layout, (int) strlen (prefix), &position);
   return PANGO_PIXELS (position.x);
+}
+
+static int
+enclosing_li_quote_depth (MdCtx *ctx)
+{
+  if (ctx->li_quote_depths == NULL || ctx->li_quote_depths->len == 0)
+    return 0;
+  return g_array_index (ctx->li_quote_depths, LiQuote,
+                        ctx->li_quote_depths->len - 1)
+      .depth;
+}
+
+static int
+current_item_margin (MdCtx *ctx)
+{
+  for (guint i = ctx->scopes->len; i > 0; i--)
+    {
+      Scope *scope = &g_array_index (ctx->scopes, Scope, i - 1);
+      if (g_str_has_prefix (scope->name, "item"))
+        {
+          int margin = 0;
+          g_object_get (get_tag (ctx, scope->name), "left-margin", &margin,
+                        NULL);
+          return margin;
+        }
+    }
+  return -1;
+}
+
+static void
+push_quote_scope (MdCtx *ctx,
+                  int    depth,
+                  int    base)
+{
+  g_autofree gchar *tag_name =
+      base > 0 ? g_strdup_printf ("quote%d-%d", depth, base)
+               : g_strdup_printf ("quote%d", depth);
+  push_scope (ctx, tag_name);
+}
+
+static gboolean
+maybe_push_quote_scope (MdCtx *ctx)
+{
+  int enclosing = enclosing_li_quote_depth (ctx);
+  if (ctx->quote_depth <= enclosing)
+    return FALSE;
+  int parent_margin = current_item_margin (ctx);
+  push_quote_scope (ctx, ctx->quote_depth - enclosing,
+                    parent_margin >= 0 ? parent_margin : 0);
+  return TRUE;
 }
 
 static int
@@ -1394,18 +1848,23 @@ on_enter_block (MD_BLOCKTYPE type,
         break_line (ctx, "gap4");
         g_autofree gchar *prefix = g_strdup_printf ("%s ", marker);
         int width = marker_width (GTK_WIDGET (ctx->view), prefix);
-        int margin = 0;
-        for (guint i = ctx->scopes->len; i > 0; i--)
+        int parent_margin = current_item_margin (ctx);
+        int enclosing_quote = enclosing_li_quote_depth (ctx);
+        int margin = parent_margin >= 0 ? parent_margin + 12 : 0;
+        gboolean pushed_quote = FALSE;
+        if (ctx->quote_depth > enclosing_quote)
           {
-            Scope *scope = &g_array_index (ctx->scopes, Scope, i - 1);
-            if (g_str_has_prefix (scope->name, "item"))
-              {
-                g_object_get (get_tag (ctx, scope->name), "left-margin",
-                              &margin, NULL);
-                margin += 12;
-                break;
-              }
+            int rel_depth = ctx->quote_depth - enclosing_quote;
+            int base = parent_margin >= 0 ? parent_margin : 0;
+            push_quote_scope (ctx, rel_depth, base);
+            margin = base + QUOTE_INDENT * rel_depth;
+            pushed_quote = TRUE;
           }
+        if (ctx->li_quote_depths == NULL)
+          ctx->li_quote_depths = g_array_new (FALSE, FALSE, sizeof (LiQuote));
+        LiQuote li_quote = { ctx->quote_depth, pushed_quote };
+        g_array_append_val (ctx->li_quote_depths, li_quote);
+
         /* Unique tags keep nested margins above their parent tags. */
         g_autofree gchar *item_tag =
             g_strdup_printf ("item%d-%d-%u", margin, width, ctx->item_number);
@@ -1424,15 +1883,7 @@ on_enter_block (MD_BLOCKTYPE type,
          paragraphs keep their own line. */
       if (ctx->list_depth == 0 || ctx->last_block != MD_BLOCK_LI)
         break_line (ctx, ctx->list_depth > 0 ? "gap8" : "gap10");
-      if (ctx->quote_depth > 0)
-        {
-          for (int i = 0; i < ctx->quote_depth; i++)
-            insert_text (ctx, "│ ", strlen ("│ "), get_tag (ctx, "dim"));
-          g_autofree gchar *tag_name =
-              g_strdup_printf ("quote%d", ctx->quote_depth);
-          push_scope (ctx, tag_name);
-          ctx->p_quote_depth = ctx->quote_depth;
-        }
+      ctx->p_quoted = maybe_push_quote_scope (ctx);
       break;
 
     case MD_BLOCK_H:
@@ -1442,6 +1893,7 @@ on_enter_block (MD_BLOCKTYPE type,
         break_line (ctx, ctx->last_block == MD_BLOCK_H ? "gap8"
                          : level <= 3                  ? "gap18"
                                                        : "gap10");
+        ctx->h_quoted = maybe_push_quote_scope (ctx);
         g_autofree gchar *tag_name = g_strdup_printf ("h%u", level);
         push_scope (ctx, tag_name);
       }
@@ -1552,15 +2004,32 @@ on_leave_block (MD_BLOCKTYPE type,
       break;
 
     case MD_BLOCK_LI:
+      pop_scope (ctx);
+      if (ctx->li_quote_depths != NULL && ctx->li_quote_depths->len > 0)
+        {
+          LiQuote li_quote = g_array_index (ctx->li_quote_depths, LiQuote,
+                                            ctx->li_quote_depths->len - 1);
+          g_array_remove_index (ctx->li_quote_depths,
+                                ctx->li_quote_depths->len - 1);
+          if (li_quote.pushed_scope)
+            pop_scope (ctx);
+        }
+      break;
+
     case MD_BLOCK_H:
       pop_scope (ctx);
+      if (ctx->h_quoted)
+        {
+          pop_scope (ctx);
+          ctx->h_quoted = FALSE;
+        }
       break;
 
     case MD_BLOCK_P:
-      if (ctx->p_quote_depth)
+      if (ctx->p_quoted)
         {
           pop_scope (ctx);
-          ctx->p_quote_depth = 0;
+          ctx->p_quoted = FALSE;
         }
       break;
 
@@ -1665,8 +2134,11 @@ on_enter_span (MD_SPANTYPE type,
         ensure_view (ctx);
         GtkTextTag *tag = gtk_text_buffer_create_tag (ctx->buffer, NULL, NULL);
         if (href != NULL)
-          g_object_set (tag, "foreground", "#1c71d8", "underline",
-                        PANGO_UNDERLINE_SINGLE, NULL);
+          {
+            GdkRGBA color = link_foreground (current_dark ());
+            g_object_set (tag, "foreground-rgba", &color, "underline",
+                          PANGO_UNDERLINE_SINGLE, NULL);
+          }
         g_object_set_data_full (G_OBJECT (tag), "href",
                                 g_steal_pointer (&href), g_free);
         g_ptr_array_add (ctx->spans, tag);
@@ -1831,6 +2303,7 @@ md_refresh_fonts (GtkBox *box)
       do
         {
           GtkTextTag *item = NULL, *parent = NULL, *marker = NULL;
+          int quote_depth = 0, quote_base = 0;
           g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
           /* GTK returns tags in ascending priority, with child items last. */
           for (GSList *l = tags; l != NULL; l = l->next)
@@ -1846,7 +2319,18 @@ md_refresh_fonts (GtkBox *box)
                   item = tag;
                 }
               else if (g_str_has_prefix (name, "marker"))
-                marker = tag;
+                {
+                  marker = tag;
+                }
+              else
+                {
+                  int d = 0, b = 0;
+                  if (parse_quote_tag (name, &d, &b) && d >= quote_depth)
+                    {
+                      quote_depth = d;
+                      quote_base = b;
+                    }
+                }
             }
           if (item == NULL || marker == NULL)
             continue;
@@ -1859,7 +2343,13 @@ md_refresh_fonts (GtkBox *box)
           if (parent != NULL)
             {
               g_object_get (parent, "left-margin", &margin, NULL);
-              margin += 12;
+              margin += (quote_depth > 0 && quote_base > 0)
+                            ? QUOTE_INDENT * quote_depth
+                            : 12;
+            }
+          else if (quote_depth > 0)
+            {
+              margin = QUOTE_INDENT * quote_depth;
             }
           g_object_set (marker, "left-margin", margin, "indent", -width,
                         NULL);
@@ -2268,6 +2758,56 @@ trailing_line_is_fence_prefix (const gchar *text,
   return count >= 1 && i == line_len;
 }
 
+typedef struct
+{
+  const gchar *marker;
+  gsize        content;
+} InlineDelim;
+
+static int
+find_delim (const InlineDelim *delims,
+            guint              count,
+            const gchar       *marker)
+{
+  for (guint i = count; i > 0; i--)
+    if (g_str_equal (delims[i - 1].marker, marker))
+      return (int) (i - 1);
+  return -1;
+}
+
+static void
+pop_delim (InlineDelim *delims,
+           guint       *count,
+           int          index)
+{
+  if (index < 0 || (guint) index >= *count)
+    return;
+  for (guint i = (guint) index; i + 1 < *count; i++)
+    delims[i] = delims[i + 1];
+  (*count)--;
+}
+
+static void
+push_delim (InlineDelim *delims,
+            guint       *count,
+            guint        capacity,
+            const gchar *marker)
+{
+  if (*count >= capacity)
+    return;
+  delims[*count].marker = marker;
+  delims[*count].content = 0;
+  (*count)++;
+}
+
+static void
+bump_delim_content (InlineDelim *delims,
+                    guint        count)
+{
+  for (guint i = 0; i < count; i++)
+    delims[i].content++;
+}
+
 /* Return an owned copy of tail with unclosed inline markers temporarily closed,
    or NULL when tail can be parsed as-is. */
 static gchar *
@@ -2286,10 +2826,8 @@ close_incomplete_tail (const gchar *tail,
 
   gsize code_ticks = 0;
   gsize code_content = 0;
-  gboolean bold = FALSE;
-  gsize bold_content = 0;
-  gboolean strike = FALSE;
-  gsize strike_content = 0;
+  InlineDelim delims[8];
+  guint delim_len = 0;
   gboolean in_link_url = FALSE;
 
   for (gsize i = scan; i < len;)
@@ -2318,12 +2856,17 @@ close_incomplete_tail (const gchar *tail,
           continue;
         }
 
+      if (in_link_url)
+        {
+          if (tail[i] == ')' || tail[i] == '\n')
+            in_link_url = FALSE;
+          i++;
+          continue;
+        }
+
       if (tail[i] == '\\' && i + 1 < len)
         {
-          if (bold)
-            bold_content++;
-          if (strike)
-            strike_content++;
+          bump_delim_content (delims, delim_len);
           i += 2;
           continue;
         }
@@ -2339,22 +2882,6 @@ close_incomplete_tail (const gchar *tail,
           continue;
         }
 
-      if (tail[i] == '*' && i + 1 < len && tail[i + 1] == '*')
-        {
-          bold = !bold;
-          bold_content = 0;
-          i += 2;
-          continue;
-        }
-
-      if (tail[i] == '~' && i + 1 < len && tail[i + 1] == '~')
-        {
-          strike = !strike;
-          strike_content = 0;
-          i += 2;
-          continue;
-        }
-
       if (tail[i] == ']' && i + 1 < len && tail[i + 1] == '(')
         {
           in_link_url = TRUE;
@@ -2362,22 +2889,120 @@ close_incomplete_tail (const gchar *tail,
           continue;
         }
 
-      if (in_link_url && (tail[i] == ')' || tail[i] == '\n'))
-        in_link_url = FALSE;
+      if (tail[i] == '~' && i + 1 < len && tail[i + 1] == '~')
+        {
+          int idx = find_delim (delims, delim_len, "~~");
+          if (idx >= 0)
+            pop_delim (delims, &delim_len, idx);
+          else if (i + 2 < len && !g_ascii_isspace (tail[i + 2]))
+            push_delim (delims, &delim_len, G_N_ELEMENTS (delims), "~~");
+          i += 2;
+          continue;
+        }
 
-      if (bold && !g_ascii_isspace (tail[i]))
-        bold_content++;
-      if (strike && !g_ascii_isspace (tail[i]))
-        strike_content++;
+      if (tail[i] == '*')
+        {
+          gsize run = 0;
+          while (i + run < len && tail[i + run] == '*')
+            run++;
+          if (run == 3)
+            {
+              int bold_idx = find_delim (delims, delim_len, "**");
+              int em_idx = find_delim (delims, delim_len, "*");
+              if (bold_idx >= 0 && em_idx >= 0)
+                {
+                  if (bold_idx > em_idx)
+                    {
+                      pop_delim (delims, &delim_len, bold_idx);
+                      pop_delim (delims, &delim_len, em_idx);
+                    }
+                  else
+                    {
+                      pop_delim (delims, &delim_len, em_idx);
+                      pop_delim (delims, &delim_len, bold_idx);
+                    }
+                }
+              else if (i + 3 < len && !g_ascii_isspace (tail[i + 3]))
+                {
+                  push_delim (delims, &delim_len, G_N_ELEMENTS (delims), "**");
+                  push_delim (delims, &delim_len, G_N_ELEMENTS (delims), "*");
+                }
+            }
+          else if (run == 2)
+            {
+              int idx = find_delim (delims, delim_len, "**");
+              if (idx >= 0)
+                pop_delim (delims, &delim_len, idx);
+              else if (i + 2 < len && !g_ascii_isspace (tail[i + 2]))
+                push_delim (delims, &delim_len, G_N_ELEMENTS (delims), "**");
+            }
+          else if (run == 1)
+            {
+              int idx = find_delim (delims, delim_len, "*");
+              if (idx >= 0 && i > scan && !g_ascii_isspace (tail[i - 1]))
+                pop_delim (delims, &delim_len, idx);
+              else if (i + 1 < len && !g_ascii_isspace (tail[i + 1]))
+                push_delim (delims, &delim_len, G_N_ELEMENTS (delims), "*");
+            }
+          i += run;
+          continue;
+        }
+
+      if (tail[i] == '_')
+        {
+          gsize run = 0;
+          while (i + run < len && tail[i + run] == '_')
+            run++;
+          gboolean prev_alnum = i > scan && g_ascii_isalnum (tail[i - 1]);
+          gboolean next_alnum =
+              i + run < len && g_ascii_isalnum (tail[i + run]);
+          if (run == 2)
+            {
+              int idx = find_delim (delims, delim_len, "__");
+              if (idx >= 0 && !next_alnum)
+                {
+                  pop_delim (delims, &delim_len, idx);
+                }
+              else if (!prev_alnum && i + 2 < len &&
+                       !g_ascii_isspace (tail[i + 2]))
+                {
+                  push_delim (delims, &delim_len, G_N_ELEMENTS (delims), "__");
+                }
+            }
+          else if (run == 1)
+            {
+              int idx = find_delim (delims, delim_len, "_");
+              if (idx >= 0 && !next_alnum && i > scan &&
+                  !g_ascii_isspace (tail[i - 1]))
+                {
+                  pop_delim (delims, &delim_len, idx);
+                }
+              else if (!prev_alnum && i + 1 < len &&
+                       !g_ascii_isspace (tail[i + 1]))
+                {
+                  push_delim (delims, &delim_len, G_N_ELEMENTS (delims), "_");
+                }
+            }
+          i += run;
+          continue;
+        }
+
+      if (!g_ascii_isspace (tail[i]))
+        bump_delim_content (delims, delim_len);
       i++;
     }
 
   gboolean close_code = code_ticks > 0 && code_content > 0;
-  gboolean close_bold = !close_code && bold && bold_content > 0;
-  gboolean close_strike = !close_code && strike && strike_content > 0;
   gboolean close_link = !close_code && in_link_url;
+  gboolean close_delims = FALSE;
+  if (!close_code)
+    {
+      for (guint i = 0; i < delim_len; i++)
+        if (delims[i].content > 0)
+          close_delims = TRUE;
+    }
 
-  if (!close_code && !close_bold && !close_strike && !close_link)
+  if (!close_code && !close_delims && !close_link)
     return NULL;
 
   g_autoptr (GString) out = g_string_new_len (tail, (gssize) len);
@@ -2390,10 +3015,22 @@ close_incomplete_tail (const gchar *tail,
     {
       if (close_link)
         g_string_append_c (out, ')');
-      if (close_strike)
-        g_string_append (out, "~~");
-      if (close_bold)
-        g_string_append (out, "**");
+      for (guint i = delim_len; i > 0; i--)
+        {
+          if (delims[i - 1].content == 0)
+            continue;
+          const gchar *marker = delims[i - 1].marker;
+          if (i == delim_len && !close_link && strlen (marker) == 2 &&
+              len >= 2 && tail[len - 1] == marker[0] &&
+              tail[len - 2] != marker[0])
+            {
+              g_string_append_c (out, marker[1]);
+            }
+          else
+            {
+              g_string_append (out, marker);
+            }
+        }
     }
   return g_string_free (g_steal_pointer (&out), FALSE);
 }

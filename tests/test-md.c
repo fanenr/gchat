@@ -19,6 +19,15 @@ typedef struct
   gboolean     active;
 } TagCase;
 
+static gchar *
+text_view_content (GtkWidget *view)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds (buffer, &start, &end);
+  return gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+}
+
 static void
 clear_box (GtkWidget *box)
 {
@@ -138,13 +147,239 @@ quote_style (void)
       gtk_text_buffer_get_tag_table (buffer), "quote1");
   g_assert_nonnull (quote);
   gboolean foreground_set;
-  g_object_get (quote, "foreground-set", &foreground_set, NULL);
+  int margin = 0;
+  g_object_get (quote, "foreground-set", &foreground_set, "left-margin",
+                &margin, NULL);
   g_assert_false (foreground_set);
+  g_assert_cmpint (margin, ==, QUOTE_INDENT);
+  MdTextViewPrivate *priv =
+      md_text_view_get_instance_private ((MdTextView *) view);
+  g_assert_true (priv->has_quotes);
   GtkTextIter start, end;
   gtk_text_buffer_get_bounds (buffer, &start, &end);
   g_autofree gchar *text =
       gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
-  g_assert_cmpstr (text, ==, "│ quoted text\noutside");
+  g_assert_cmpstr (text, ==, "quoted text\noutside");
+  clear_box (box);
+
+  /* Headings and lists inside a quote inherit quote tags without bar glyphs. */
+  md_render (GTK_BOX (box),
+             "> ## Heading\n>\n> - first\n> - second\n>\n>> nested\n");
+  view = gtk_widget_get_first_child (box);
+  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  g_autofree gchar *rich = text_view_content (view);
+  g_assert_cmpstr (rich, ==, "Heading\n• first\n• second\nnested");
+  GtkTextIter iter;
+  int depth = 0, base = 0;
+  gtk_text_buffer_get_iter_at_line (buffer, &iter, 0);
+  line_quote_info (&iter, &depth, &base);
+  g_assert_cmpint (depth, ==, 1);
+  g_assert_cmpint (base, ==, 0);
+  gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
+  line_quote_info (&iter, &depth, &base);
+  g_assert_cmpint (depth, ==, 1);
+  gtk_text_buffer_get_iter_at_line (buffer, &iter, 3);
+  line_quote_info (&iter, &depth, &base);
+  g_assert_cmpint (depth, ==, 2);
+
+  /* Refreshing fonts keeps quoted list items indented past the quote bar. */
+  md_refresh_fonts (GTK_BOX (box));
+  gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
+  int marker_margin = -1;
+  for (GSList *l = tags; l != NULL; l = l->next)
+    {
+      g_autofree gchar *name = NULL;
+      g_object_get (l->data, "name", &name, NULL);
+      if (name != NULL && g_str_has_prefix (name, "marker"))
+        g_object_get (l->data, "left-margin", &marker_margin, NULL);
+    }
+  g_assert_cmpint (marker_margin, ==, QUOTE_INDENT);
+  clear_box (box);
+
+  /* A blockquote nested inside a list item offsets its bar past the item. */
+  md_render (GTK_BOX (box), "- item\n\n  > quoted\n");
+  view = gtk_widget_get_first_child (box);
+  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
+  line_quote_info (&iter, &depth, &base);
+  g_assert_cmpint (depth, ==, 1);
+  g_assert_cmpint (base, >, 0);
+  clear_box (box);
+}
+
+static guint
+count_color_nodes (GskRenderNode *node)
+{
+  if (node == NULL)
+    return 0;
+  switch (gsk_render_node_get_node_type (node))
+    {
+    case GSK_COLOR_NODE:
+      return 1;
+    case GSK_CONTAINER_NODE:
+      {
+        guint total = 0;
+        guint n = gsk_container_node_get_n_children (node);
+        for (guint i = 0; i < n; i++)
+          total += count_color_nodes (gsk_container_node_get_child (node, i));
+        return total;
+      }
+    case GSK_TRANSFORM_NODE:
+      return count_color_nodes (gsk_transform_node_get_child (node));
+    case GSK_CLIP_NODE:
+      return count_color_nodes (gsk_clip_node_get_child (node));
+    case GSK_ROUNDED_CLIP_NODE:
+      return count_color_nodes (gsk_rounded_clip_node_get_child (node));
+    case GSK_OPACITY_NODE:
+      return count_color_nodes (gsk_opacity_node_get_child (node));
+    default:
+      return 0;
+    }
+}
+
+static guint
+snapshot_color_count (GtkWidget *widget)
+{
+  GtkSnapshot *snapshot = gtk_snapshot_new ();
+  GTK_WIDGET_GET_CLASS (widget)->snapshot (widget, snapshot);
+  g_autoptr (GskRenderNode) node = gtk_snapshot_free_to_node (snapshot);
+  return count_color_nodes (node);
+}
+
+static void
+quote_selection_invalidation (void)
+{
+  GtkWidget *window = gtk_window_new ();
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_child (GTK_WINDOW (window), box);
+  md_render (GTK_BOX (box),
+             "如果指 AI Agent，中文可写“智能体”：\n\n"
+             "> 开发了一个智能体（Agent）。\n"
+             "> 构建了一个基于大模型的 Agent。\n"
+             "> 设计并实现了一个 Agent 系统。\n\n"
+             "简历/项目介绍里推荐：");
+  gtk_widget_realize (window);
+  gtk_widget_allocate (box, 600, 400, -1, NULL);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  gtk_widget_allocate (box, 600, 400, -1, NULL);
+
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  guint baseline = snapshot_color_count (view);
+
+  GtkTextIter start, end;
+  gtk_text_buffer_get_iter_at_line (buffer, &start, 1);
+  gtk_text_buffer_get_iter_at_line (buffer, &end, 4);
+  gtk_text_buffer_select_range (buffer, &end, &start);
+  guint selected = snapshot_color_count (view);
+  g_assert_cmpuint (selected, >, baseline);
+
+  gtk_text_buffer_place_cursor (buffer, &start);
+  guint cleared = snapshot_color_count (view);
+  g_assert_cmpuint (cleared, ==, baseline);
+
+  clear_box (box);
+  gtk_window_set_child (GTK_WINDOW (window), NULL);
+  gtk_window_destroy (GTK_WINDOW (window));
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  g_assert_cmpuint (text_views != NULL ? text_views->len : 0, ==, 0);
+}
+
+static void
+theme_text_styles (void)
+{
+  AdwStyleManager *style = adw_style_manager_get_default ();
+  AdwColorScheme previous = adw_style_manager_get_color_scheme (style);
+  adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_LIGHT);
+
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (box), "`code` and [link](https://example.com)");
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  GtkTextTag *code = gtk_text_tag_table_lookup (
+      gtk_text_buffer_get_tag_table (buffer), "code");
+  g_assert_nonnull (code);
+
+  gboolean bg_set = FALSE;
+  g_autoptr (GdkRGBA) light_bg = NULL;
+  g_object_get (code, "background-set", &bg_set, "background-rgba", &light_bg,
+                NULL);
+  g_assert_true (bg_set);
+  g_assert_nonnull (light_bg);
+  g_assert_cmpfloat_with_epsilon (light_bg->red, 0.0f, 0.01f);
+
+  GtkTextIter link_iter;
+  gtk_text_buffer_get_iter_at_offset (buffer, &link_iter, 11);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&link_iter);
+  GtkTextTag *link_tag = NULL;
+  for (GSList *l = tags; l != NULL; l = l->next)
+    if (g_object_get_data (G_OBJECT (l->data), "href") != NULL)
+      link_tag = l->data;
+  g_assert_nonnull (link_tag);
+
+  g_autoptr (GdkRGBA) light_fg = NULL;
+  g_object_get (link_tag, "foreground-rgba", &light_fg, NULL);
+  g_assert_nonnull (light_fg);
+  g_assert_cmpfloat (light_fg->red, <, 0.2f);
+
+  adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_DARK);
+  g_autoptr (GdkRGBA) dark_bg = NULL;
+  g_autoptr (GdkRGBA) dark_fg = NULL;
+  g_object_get (code, "background-rgba", &dark_bg, NULL);
+  g_object_get (link_tag, "foreground-rgba", &dark_fg, NULL);
+  g_assert_nonnull (dark_bg);
+  g_assert_nonnull (dark_fg);
+  g_assert_cmpfloat_with_epsilon (dark_bg->red, 1.0f, 0.01f);
+  g_assert_cmpfloat (dark_fg->red, >, 0.4f);
+
+  adw_style_manager_set_color_scheme (style, previous);
+  clear_box (box);
+  g_assert_cmpuint (text_views != NULL ? text_views->len : 0, ==, 0);
+}
+
+static void
+table_wrapping_and_header (void)
+{
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (box),
+             "| Left | Center | Right |\n"
+             "| :--- | :---: | ---: |\n"
+             "| a | b | c |\n"
+             "| d | e | f |\n");
+  GtkWidget *area = gtk_widget_get_first_child (box);
+  GtkWidget *scroller = gtk_widget_get_first_child (area);
+  GtkWidget *viewport =
+      gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (scroller));
+  GtkWidget *card = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+  GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (card));
+
+  GtkWidget *h_left = gtk_grid_get_child_at (grid, 0, 0);
+  GtkWidget *h_center = gtk_grid_get_child_at (grid, 1, 0);
+  GtkWidget *h_right = gtk_grid_get_child_at (grid, 2, 0);
+  GtkWidget *head_sep = gtk_grid_get_child_at (grid, 0, 1);
+  GtkWidget *body_cell = gtk_grid_get_child_at (grid, 0, 2);
+  GtkWidget *body_sep = gtk_grid_get_child_at (grid, 0, 3);
+
+  g_assert_true (gtk_label_get_wrap (GTK_LABEL (h_left)));
+  g_assert_true (gtk_label_get_wrap (GTK_LABEL (body_cell)));
+  g_assert_cmpint (gtk_label_get_max_width_chars (GTK_LABEL (body_cell)), ==,
+                   40);
+  g_assert_cmpint (gtk_widget_get_valign (body_cell), ==, GTK_ALIGN_START);
+  g_assert_cmpint (gtk_label_get_justify (GTK_LABEL (h_left)), ==,
+                   GTK_JUSTIFY_LEFT);
+  g_assert_cmpint (gtk_label_get_justify (GTK_LABEL (h_center)), ==,
+                   GTK_JUSTIFY_CENTER);
+  g_assert_cmpint (gtk_label_get_justify (GTK_LABEL (h_right)), ==,
+                   GTK_JUSTIFY_RIGHT);
+  g_assert_true (gtk_widget_has_css_class (head_sep, "table-head-sep"));
+  g_assert_true (gtk_widget_has_css_class (body_sep, "table-sep"));
   clear_box (box);
 }
 
@@ -425,15 +660,6 @@ image_cancel_on_destroy (void)
   g_object_unref (cancel);
 }
 
-static gchar *
-text_view_content (GtkWidget *view)
-{
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  GtkTextIter start, end;
-  gtk_text_buffer_get_bounds (buffer, &start, &end);
-  return gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
-}
-
 static GtkWidget *
 code_card_source_view (GtkWidget *card)
 {
@@ -611,12 +837,61 @@ stream_unclosed_code_finish (void)
 }
 
 static void
+stream_inline_closure (void)
+{
+  static const TextCase cases[] = {
+    { "*italic", "*italic*" },
+    { "_italic", "_italic_" },
+    { "__bold", "__bold__" },
+    { "**bold *both", "**bold *both***" },
+    { "***both", "***both***" },
+    { "**bold*", "**bold**" },
+    { "~~del~", "~~del~~" },
+    { "* list item", NULL },
+    { "2 * 3", NULL },
+    { "foo_bar_baz", NULL },
+    { "[site](https://example.com/a_b", "[site](https://example.com/a_b)" },
+    { "`code *unclosed", "`code *unclosed`" },
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      g_autofree gchar *closed =
+          close_incomplete_tail (cases[i].markdown, strlen (cases[i].markdown));
+      g_assert_cmpstr (closed, ==, cases[i].expected);
+    }
+
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  const gchar *partial = "Lead *emph";
+  md_stream_update (stream, partial, strlen (partial), TRUE);
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  g_autofree gchar *text = text_view_content (view);
+  g_assert_cmpstr (text, ==, "Lead emph");
+  GtkTextTag *italic = gtk_text_tag_table_lookup (
+      gtk_text_buffer_get_tag_table (buffer), "italic");
+  g_assert_nonnull (italic);
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 6);
+  g_assert_true (gtk_text_iter_has_tag (&iter, italic));
+  md_stream_finish (stream, "Lead *emph*");
+  clear_box (box);
+}
+
+static void
 language_aliases (void)
 {
   static const gchar *const names[][2] = {
-    { "js", "js" },      { "javascript", "js" },   { "ts", "typescript" },
-    { "py", "python" },  { "python3", "python" },  { "csharp", "c-sharp" },
-    { "c#", "c-sharp" }, { "c-sharp", "c-sharp" },
+    { "js", "js" },             { "javascript", "js" },
+    { "ts", "typescript" },     { "tsx", "typescript-jsx" },
+    { "py", "python" },         { "python3", "python" },
+    { "Python", "python" },     { "csharp", "c-sharp" },
+    { "c#", "c-sharp" },        { "c-sharp", "c-sharp" },
+    { "C++", "cpp" },           { "rs", "rust" },
+    { "rb", "ruby" },           { "kt", "kotlin" },
+    { "md", "markdown" },       { "dockerfile", "docker" },
+    { "JSON", "json" },         { "R", "r" },
   };
   GtkSourceLanguageManager *manager =
       gtk_source_language_manager_get_default ();
@@ -687,7 +962,12 @@ main (int    argc,
     }
   g_test_add_func ("/markdown/heading-styles", heading_styles);
   g_test_add_func ("/markdown/quote-style", quote_style);
+  g_test_add_func ("/markdown/quote-selection-invalidation",
+                   quote_selection_invalidation);
+  g_test_add_func ("/markdown/theme-text-styles", theme_text_styles);
   g_test_add_func ("/markdown/table/outer-margins", table_outer_margins);
+  g_test_add_func ("/markdown/table/wrapping-and-header",
+                   table_wrapping_and_header);
   static const TextCase lists[] = {
     { "1. **问答与解释**\n   解释概念，分析问题。\n\n2. **写作与润色**\n   "
       "写文章，修改表达。\n",
@@ -802,6 +1082,7 @@ main (int    argc,
   g_test_add_func ("/markdown/code-buffers-released", code_buffers_released);
   g_test_add_func ("/markdown/open-scopes-released", open_scopes_released);
   g_test_add_func ("/markdown/stream/incremental", stream_incremental);
+  g_test_add_func ("/markdown/stream/inline-closure", stream_inline_closure);
   g_test_add_func ("/markdown/stream/reference-links", stream_reference_links);
   g_test_add_func ("/markdown/stream/unclosed-code-finish",
                    stream_unclosed_code_finish);

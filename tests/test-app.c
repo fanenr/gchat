@@ -2153,11 +2153,37 @@ chat_blank_selection (void)
   g_assert_true (g_str_has_prefix (shift_sel, "First line of answer"));
   g_assert_true (g_str_has_suffix (shift_sel, "Third line of answer"));
 
-  /* Clicking empty margin without dragging clears the existing selection. */
-  g_assert_true (
-      chat_selection_begin (state, 10, prose_bounds.origin.y + 5, 0));
+  /* Clicking empty margin with sub-threshold jitter across a line boundary
+     still clears the existing selection instead of selecting a full line. */
+  GtkTextBuffer *prose_buf =
+      gtk_text_view_get_buffer (GTK_TEXT_VIEW (prose_view));
+  GtkTextIter line0;
+  gtk_text_buffer_get_start_iter (prose_buf, &line0);
+  int line0_y = 0, line0_h = 0;
+  gtk_text_view_get_line_yrange (GTK_TEXT_VIEW (prose_view), &line0, &line0_y,
+                                 &line0_h);
+  int boundary_y = 0;
+  gtk_text_view_buffer_to_window_coords (GTK_TEXT_VIEW (prose_view),
+                                         GTK_TEXT_WINDOW_WIDGET, 0,
+                                         line0_y + line0_h, NULL, &boundary_y);
+  double click_y = prose_bounds.origin.y + boundary_y - 1.0;
+  g_assert_true (chat_selection_begin (state, 10, click_y, 0));
+  chat_selection_drag_update (state, 10, click_y, 0.0, 2.0);
   chat_selection_reset (state);
   g_assert_null (selected_text_view_string (GTK_TEXT_VIEW (prose_view)));
+
+  /* Dragging down from the left margin inside a paragraph gap starts cleanly
+     on the next paragraph instead of the previous line's end. */
+  double gap_start_y = prose_bounds.origin.y + boundary_y - 4.0;
+  g_assert_true (chat_selection_begin (state, 10, gap_start_y, 0));
+  chat_selection_update (state, prose_bounds.origin.x + prose_bounds.size.width,
+                         prose_bounds.origin.y + boundary_y + 4.0);
+  chat_selection_reset (state);
+  g_autofree gchar *gap_sel =
+      selected_text_view_string (GTK_TEXT_VIEW (prose_view));
+  g_assert_nonnull (gap_sel);
+  g_assert_true (g_str_has_prefix (gap_sel, "Second line of answer"));
+  clear_widget_selection (prose_view);
 
   /* Dragging from the right margin selects backward from line end. */
   g_assert_true (chat_selection_begin (state, 990, prose_bounds.origin.y + 5,
