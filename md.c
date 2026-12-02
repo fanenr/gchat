@@ -185,14 +185,6 @@ update_text_tag_theme (GtkTextTag *tag,
     {
       GdkRGBA color = link_foreground (dark);
       g_object_set (tag, "foreground-rgba", &color, NULL);
-      return;
-    }
-  g_autofree gchar *name = NULL;
-  g_object_get (tag, "name", &name, NULL);
-  if (name != NULL && g_str_equal (name, "code"))
-    {
-      GdkRGBA bg = inline_code_background (dark);
-      g_object_set (tag, "background-rgba", &bg, NULL);
     }
 }
 
@@ -213,6 +205,7 @@ on_dark_changed (GObject    *manager G_GNUC_UNUSED,
       gtk_text_tag_table_foreach (gtk_text_buffer_get_tag_table (buffer),
                                   update_text_tag_theme,
                                   GINT_TO_POINTER (dark));
+      gtk_widget_queue_draw (GTK_WIDGET (view));
     }
 }
 
@@ -1306,12 +1299,208 @@ md_text_view_snapshot (GtkWidget   *widget,
   snapshot_streaming_cursor (widget, snapshot);
 }
 
+static float
+code_edge_pad (GtkTextView       *view,
+               GtkTextTag        *code_tag,
+               const GtkTextIter *iter,
+               gboolean           before)
+{
+  if (before)
+    {
+      if (gtk_text_view_starts_display_line (view, iter))
+        return 2.5f;
+      GtkTextIter prev = *iter;
+      if (!gtk_text_iter_backward_char (&prev))
+        return 2.5f;
+      if (!g_unichar_isspace (gtk_text_iter_get_char (&prev)))
+        return 1.5f;
+      GdkRectangle sp;
+      gtk_text_view_get_iter_location (view, &prev, &sp);
+      GtkTextIter before_sp = prev;
+      if (gtk_text_iter_backward_char (&before_sp) &&
+          gtk_text_iter_has_tag (&before_sp, code_tag))
+        {
+          return MIN (3.0f, (float) ABS (sp.width) * 0.4f);
+        }
+      return 3.0f;
+    }
+
+  if (gtk_text_iter_is_end (iter) || gtk_text_iter_ends_line (iter) ||
+      gtk_text_view_starts_display_line (view, iter))
+    {
+      return 2.5f;
+    }
+  if (!g_unichar_isspace (gtk_text_iter_get_char (iter)))
+    return 1.5f;
+  GdkRectangle sp;
+  gtk_text_view_get_iter_location (view, iter, &sp);
+  GtkTextIter after_sp = *iter;
+  if (gtk_text_iter_forward_char (&after_sp) &&
+      gtk_text_iter_has_tag (&after_sp, code_tag))
+    {
+      return MIN (3.0f, (float) ABS (sp.width) * 0.4f);
+    }
+  return 3.0f;
+}
+
+static void
+draw_code_segment (GtkTextView       *view,
+                   GtkSnapshot       *snapshot,
+                   GtkTextTag        *code_tag,
+                   const GdkRGBA     *color,
+                   const GtkTextIter *seg_start,
+                   const GtkTextIter *seg_end)
+{
+  GtkTextIter last = *seg_end;
+  if (!gtk_text_iter_backward_cursor_position (&last) ||
+      gtk_text_iter_compare (&last, seg_start) < 0)
+    {
+      last = *seg_start;
+    }
+  while (gtk_text_iter_compare (&last, seg_start) > 0 &&
+         gtk_text_iter_get_char (&last) == '\n')
+    {
+      if (!gtk_text_iter_backward_cursor_position (&last) ||
+          gtk_text_iter_compare (&last, seg_start) < 0)
+        {
+          last = *seg_start;
+          break;
+        }
+    }
+  if (gtk_text_iter_equal (&last, seg_start) &&
+      gtk_text_iter_get_char (&last) == '\n')
+    {
+      return;
+    }
+
+  GdkRectangle r_start, r_last;
+  gtk_text_view_get_iter_location (view, seg_start, &r_start);
+  gtk_text_view_get_iter_location (view, &last, &r_last);
+  while (r_last.y != r_start.y &&
+         gtk_text_iter_compare (&last, seg_start) > 0)
+    {
+      if (!gtk_text_iter_backward_cursor_position (&last) ||
+          gtk_text_iter_compare (&last, seg_start) < 0)
+        {
+          last = *seg_start;
+        }
+      gtk_text_view_get_iter_location (view, &last, &r_last);
+    }
+
+  int x1 = MIN (r_start.x, r_start.x + r_start.width);
+  int x2 = MAX (r_start.x, r_start.x + r_start.width);
+  int x3 = MIN (r_last.x, r_last.x + r_last.width);
+  int x4 = MAX (r_last.x, r_last.x + r_last.width);
+  float left = (float) MIN (x1, x3);
+  float right = (float) MAX (x2, x4);
+  if (right <= left)
+    return;
+
+  int line_y = MIN (r_start.y, r_last.y);
+  int line_bottom = MAX (r_start.y + r_start.height, r_last.y + r_last.height);
+  float line_h = (float) (line_bottom - line_y);
+  if (line_h <= 0.0f)
+    return;
+
+  float pad_left = code_edge_pad (view, code_tag, seg_start, TRUE);
+  float pad_right = code_edge_pad (view, code_tag, seg_end, FALSE);
+  float pill_left = MAX (0.0f, left - pad_left);
+  float pill_right = right + pad_right;
+  int view_width = gtk_widget_get_width (GTK_WIDGET (view));
+  if (view_width > 0)
+    pill_right = MIN ((float) view_width, pill_right);
+  float pill_w = pill_right - pill_left;
+  if (pill_w <= 0.0f)
+    return;
+
+  float v_pad = CLAMP (roundf (line_h * 0.14f), 1.5f, 3.0f);
+  float pill_y = MAX (0.0f, (float) line_y - v_pad);
+  float pill_bottom = (float) line_bottom + v_pad;
+  float pill_h = MAX (2.0f, pill_bottom - pill_y);
+  float radius = MIN (5.0f, pill_h * 0.28f);
+
+  graphene_rect_t bounds =
+      GRAPHENE_RECT_INIT (pill_left, pill_y, pill_w, pill_h);
+  GskRoundedRect rounded;
+  gsk_rounded_rect_init_from_rect (&rounded, &bounds, radius);
+  gtk_snapshot_push_rounded_clip (snapshot, &rounded);
+  gtk_snapshot_append_color (snapshot, color, &bounds);
+  gtk_snapshot_pop (snapshot);
+}
+
+static void
+snapshot_code_backgrounds (GtkTextView *view,
+                           GtkSnapshot *snapshot)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+  if (gtk_text_buffer_get_char_count (buffer) == 0)
+    return;
+
+  GtkTextTag *code_tag = gtk_text_tag_table_lookup (
+      gtk_text_buffer_get_tag_table (buffer), "code");
+  if (code_tag == NULL)
+    return;
+
+  GdkRGBA color = inline_code_background (current_dark ());
+  GtkTextIter iter;
+  gtk_text_buffer_get_start_iter (buffer, &iter);
+  while (!gtk_text_iter_is_end (&iter))
+    {
+      if (!gtk_text_iter_has_tag (&iter, code_tag))
+        {
+          if (!gtk_text_iter_forward_to_tag_toggle (&iter, code_tag))
+            break;
+          if (!gtk_text_iter_has_tag (&iter, code_tag))
+            continue;
+        }
+
+      GtkTextIter span_end = iter;
+      if (!gtk_text_iter_forward_to_tag_toggle (&span_end, code_tag))
+        gtk_text_buffer_get_end_iter (buffer, &span_end);
+
+      GtkTextIter seg_start = iter;
+      while (gtk_text_iter_compare (&seg_start, &span_end) < 0)
+        {
+          GtkTextIter next = seg_start;
+          gboolean has_next = gtk_text_view_forward_display_line (view, &next);
+          GtkTextIter seg_end;
+          if (!has_next || gtk_text_iter_compare (&next, &span_end) >= 0 ||
+              gtk_text_iter_compare (&next, &seg_start) <= 0)
+            {
+              seg_end = span_end;
+            }
+          else
+            {
+              seg_end = next;
+            }
+
+          draw_code_segment (view, snapshot, code_tag, &color, &seg_start,
+                             &seg_end);
+          seg_start = seg_end;
+        }
+      iter = span_end;
+    }
+}
+
+static void
+md_text_view_snapshot_layer (GtkTextView      *view,
+                             GtkTextViewLayer  layer,
+                             GtkSnapshot      *snapshot)
+{
+  GtkTextViewClass *parent = GTK_TEXT_VIEW_CLASS (md_text_view_parent_class);
+  if (parent->snapshot_layer != NULL)
+    parent->snapshot_layer (view, layer, snapshot);
+  if (layer == GTK_TEXT_VIEW_LAYER_BELOW_TEXT)
+    snapshot_code_backgrounds (view, snapshot);
+}
+
 static void
 md_text_view_class_init (MdTextViewClass *klass)
 {
   G_OBJECT_CLASS (klass)->finalize = md_text_view_finalize;
   GTK_WIDGET_CLASS (klass)->snapshot = md_text_view_snapshot;
   GTK_WIDGET_CLASS (klass)->unmap = md_text_view_unmap;
+  GTK_TEXT_VIEW_CLASS (klass)->snapshot_layer = md_text_view_snapshot_layer;
 }
 
 static void
@@ -1483,9 +1672,7 @@ get_tag (MdCtx       *ctx,
     }
   else if (g_str_equal (name, "code"))
     {
-      GdkRGBA bg = inline_code_background (current_dark ());
-      g_object_set (tag, "family", "monospace", "scale", 0.94,
-                    "background-rgba", &bg, NULL);
+      g_object_set (tag, "family", "monospace", "scale", 0.94, NULL);
     }
   else if (g_str_has_prefix (name, "h"))
     {

@@ -290,6 +290,79 @@ quote_selection_invalidation (void)
   g_assert_cmpuint (text_views != NULL ? text_views->len : 0, ==, 0);
 }
 
+typedef struct
+{
+  guint           count;
+  GdkRGBA         first_color;
+  graphene_rect_t first_bounds;
+  float           first_radius;
+} RoundedColorStats;
+
+static void
+collect_rounded_color_nodes (GskRenderNode     *node,
+                             float              clip_radius,
+                             RoundedColorStats *stats)
+{
+  if (node == NULL)
+    return;
+  switch (gsk_render_node_get_node_type (node))
+    {
+    case GSK_COLOR_NODE:
+      if (clip_radius > 0.0f)
+        {
+          if (stats->count == 0)
+            {
+              stats->first_color = *gsk_color_node_get_color (node);
+              gsk_render_node_get_bounds (node, &stats->first_bounds);
+              stats->first_radius = clip_radius;
+            }
+          stats->count++;
+        }
+      return;
+    case GSK_CONTAINER_NODE:
+      {
+        guint n = gsk_container_node_get_n_children (node);
+        for (guint i = 0; i < n; i++)
+          collect_rounded_color_nodes (gsk_container_node_get_child (node, i),
+                                       clip_radius, stats);
+      }
+      return;
+    case GSK_TRANSFORM_NODE:
+      collect_rounded_color_nodes (gsk_transform_node_get_child (node),
+                                   clip_radius, stats);
+      return;
+    case GSK_CLIP_NODE:
+      collect_rounded_color_nodes (gsk_clip_node_get_child (node), clip_radius,
+                                   stats);
+      return;
+    case GSK_ROUNDED_CLIP_NODE:
+      {
+        const GskRoundedRect *clip = gsk_rounded_clip_node_get_clip (node);
+        float radius = clip->corner[0].width;
+        collect_rounded_color_nodes (gsk_rounded_clip_node_get_child (node),
+                                     radius, stats);
+      }
+      return;
+    case GSK_OPACITY_NODE:
+      collect_rounded_color_nodes (gsk_opacity_node_get_child (node),
+                                   clip_radius, stats);
+      return;
+    default:
+      return;
+    }
+}
+
+static RoundedColorStats
+snapshot_rounded_colors (GtkWidget *widget)
+{
+  RoundedColorStats stats = { 0 };
+  GtkSnapshot *snapshot = gtk_snapshot_new ();
+  GTK_WIDGET_GET_CLASS (widget)->snapshot (widget, snapshot);
+  g_autoptr (GskRenderNode) node = gtk_snapshot_free_to_node (snapshot);
+  collect_rounded_color_nodes (node, 0.0f, &stats);
+  return stats;
+}
+
 static void
 theme_text_styles (void)
 {
@@ -297,22 +370,41 @@ theme_text_styles (void)
   AdwColorScheme previous = adw_style_manager_get_color_scheme (style);
   adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_LIGHT);
 
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  GtkWidget *window = gtk_window_new ();
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_child (GTK_WINDOW (window), box);
   md_render (GTK_BOX (box), "`code` and [link](https://example.com)");
+  gtk_widget_realize (window);
+  gtk_widget_allocate (box, 600, 200, -1, NULL);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  gtk_widget_allocate (box, 600, 200, -1, NULL);
+
   GtkWidget *view = gtk_widget_get_first_child (box);
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
   GtkTextTag *code = gtk_text_tag_table_lookup (
       gtk_text_buffer_get_tag_table (buffer), "code");
   g_assert_nonnull (code);
 
-  gboolean bg_set = FALSE;
-  g_autoptr (GdkRGBA) light_bg = NULL;
-  g_object_get (code, "background-set", &bg_set, "background-rgba", &light_bg,
-                NULL);
-  g_assert_true (bg_set);
-  g_assert_nonnull (light_bg);
-  g_assert_cmpfloat_with_epsilon (light_bg->red, 0.0f, 0.01f);
+  gboolean bg_set = TRUE;
+  g_object_get (code, "background-set", &bg_set, NULL);
+  g_assert_false (bg_set);
+
+  GtkTextIter code_start;
+  gtk_text_buffer_get_start_iter (buffer, &code_start);
+  GdkRectangle glyph_rect;
+  gtk_text_view_get_iter_location (GTK_TEXT_VIEW (view), &code_start,
+                                   &glyph_rect);
+
+  RoundedColorStats light = snapshot_rounded_colors (view);
+  g_assert_cmpuint (light.count, ==, 1);
+  g_assert_cmpfloat_with_epsilon (light.first_color.red, 0.0f, 0.01f);
+  g_assert_cmpfloat (light.first_radius, >, 0.0f);
+  g_assert_cmpfloat (light.first_bounds.size.height, >=,
+                     (float) glyph_rect.height);
+  g_assert_cmpfloat (light.first_bounds.size.height, <=,
+                     (float) glyph_rect.height + 6.0f);
 
   GtkTextIter link_iter;
   gtk_text_buffer_get_iter_at_offset (buffer, &link_iter, 11);
@@ -329,17 +421,35 @@ theme_text_styles (void)
   g_assert_cmpfloat (light_fg->red, <, 0.2f);
 
   adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_DARK);
-  g_autoptr (GdkRGBA) dark_bg = NULL;
+  RoundedColorStats dark = snapshot_rounded_colors (view);
+  g_assert_cmpuint (dark.count, ==, 1);
+  g_assert_cmpfloat_with_epsilon (dark.first_color.red, 1.0f, 0.01f);
+
   g_autoptr (GdkRGBA) dark_fg = NULL;
-  g_object_get (code, "background-rgba", &dark_bg, NULL);
   g_object_get (link_tag, "foreground-rgba", &dark_fg, NULL);
-  g_assert_nonnull (dark_bg);
   g_assert_nonnull (dark_fg);
-  g_assert_cmpfloat_with_epsilon (dark_bg->red, 1.0f, 0.01f);
   g_assert_cmpfloat (dark_fg->red, >, 0.4f);
+
+  /* Wrapped inline code draws one rounded pill per display line. */
+  clear_box (box);
+  md_render (GTK_BOX (box),
+             "`alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa`");
+  gtk_widget_allocate (box, 140, 200, -1, NULL);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  gtk_widget_allocate (box, 140, 200, -1, NULL);
+  GtkWidget *wrapped = gtk_widget_get_first_child (box);
+  RoundedColorStats pills = snapshot_rounded_colors (wrapped);
+  g_assert_cmpuint (pills.count, >=, 2);
 
   adw_style_manager_set_color_scheme (style, previous);
   clear_box (box);
+  gtk_window_set_child (GTK_WINDOW (window), NULL);
+  gtk_window_destroy (GTK_WINDOW (window));
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
   g_assert_cmpuint (text_views != NULL ? text_views->len : 0, ==, 0);
 }
 
