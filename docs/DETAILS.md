@@ -16,7 +16,7 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 | `macos-bundle.c` / `macos-bundle.h` | Resource, locale, icon, and TLS trust store setup inside a macOS `.app` bundle |
 | `ui/` | Blueprint UI definitions, CSS styles, and `GResource` manifest |
 | `po/` | `gettext` template (`POTFILES`) and Simplified Chinese catalog (`zh_CN.po`) |
-| `packaging/` | macOS DMG assembly script and Linux Flatpak manifest and metadata |
+| `packaging/` | macOS build and DMG packaging scripts and Linux Flatpak manifest and metadata |
 | `tests/` | Regression suites (`test-app.c`, `test-store.c`, `test-md.c`, `test-i18n.c`) |
 
 ## Core mechanisms
@@ -74,7 +74,9 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 ### macOS app bundle
 
-The `macos-arm64` target assembles `gchat.app` in a staging directory and copies non-system dylibs plus GIO and gdk-pixbuf modules into `Contents/Frameworks`. It rewrites Mach-O load commands to bundle-relative paths and verifies dependency closure before signing. The minimum macOS deployment target equals the highest target across the binary and bundled libraries.
+`packaging/macos/deps.py` downloads SHA256-verified upstream archives into `.cache/macos/` and builds an isolated `arm64` prefix targeting macOS 13.0 (`--deployment-target` or `GCHAT_MACOS_DEPLOYMENT_TARGET`). The prefix links macOS system libraries (`libsqlite3`, `libz`, `libiconv`, `libffi`, `libxml2`, `libicucore`), enables native Quartz and CoreText backends without X11 or Fontconfig, builds PNG/JPEG/GIF `gdk-pixbuf` loaders inline, relies on GTK4's built-in `GtkSvg` instead of `librsvg`, and uses `glib-networking`'s OpenSSL module for TLS.
+
+`packaging/macos/dmg.py` (also exposed as the `macos-arm64` Meson target) builds and tests `gchat` against that prefix, assembles `gchat.app` in a staging directory without Adwaita X11 cursors, rewrites Mach-O load commands to bundle-relative paths, verifies dependency closure and deployment targets, signs the bundle, and writes a verified `ULFO` DMG.
 
 ### Flatpak
 

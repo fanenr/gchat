@@ -74,7 +74,9 @@
 
 ### macOS 应用包
 
-`macos-arm64` 构建目标在临时目录组装 `gchat.app`，将非系统动态库及 GIO、gdk-pixbuf 模块复制到 `Contents/Frameworks`。脚本将 Mach-O 加载路径改写为包内相对路径，并在签名前校验依赖闭包。最低 macOS 部署版本取可执行文件与打包库中的最高值。
+`packaging/macos/deps.py` 将带 SHA256 校验和的上游源码归档下载到 `.cache/macos/`，并构建面向 macOS 13.0（可通过 `--deployment-target` 或 `GCHAT_MACOS_DEPLOYMENT_TARGET` 覆盖）的独立 `arm64` 依赖前缀。该前缀直接链接 macOS 系统库（`libsqlite3`、`libz`、`libiconv`、`libffi`、`libxml2`、`libicucore`），启用原生 Quartz 与 CoreText 后端而不引入 X11 或 Fontconfig，将 PNG/JPEG/GIF 的 `gdk-pixbuf` 加载器编译为内置模块，使用 GTK4 内置 `GtkSvg` 替代运行时 `librsvg`，并启用 `glib-networking` 的 OpenSSL TLS 模块。
+
+`packaging/macos/dmg.py`（同时绑定为 `macos-arm64` 构建目标）基于该前缀编译并测试 `gchat`，在临时目录组装不含 Adwaita X11 光标的 `gchat.app`，将 Mach-O 加载路径改写为包内相对路径，在签名前校验依赖闭包与最低部署版本，最终生成经校验的 `ULFO` 格式 DMG。
 
 ### Flatpak
 

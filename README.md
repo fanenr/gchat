@@ -60,23 +60,25 @@ Dependencies:
 
 ### Apple Silicon DMG
 
-On an Apple Silicon Mac with the build dependencies above and Python 3.9 or later, run:
+On an Apple Silicon Mac with Xcode Command Line Tools and Python 3.9 or later, install the build-time tools and run:
 
 ```sh
-brew install librsvg
-meson compile -C build macos-arm64
+brew install meson ninja cmake pkgconf blueprint-compiler gettext
+python3 packaging/macos/dmg.py
 ```
 
-This creates `build/gchat-<version>-arm64.dmg`. The bundle includes its non-system libraries, so the target Mac does not require Homebrew.
+If you already configured a Meson build directory, you can also run `meson compile -C build macos-arm64`.
+
+The script downloads checksummed source archives into `.cache/macos/`, builds an isolated runtime prefix targeting macOS 13.0 or later (native Quartz/CoreText rendering, built-in GTK4 SVG support, and OpenSSL TLS), compiles and tests `gchat` against that prefix, and writes `build/gchat-<version>-arm64.dmg`. The target Mac does not require Homebrew.
 
 By default, the build applies an ad-hoc signature. To sign and notarize with a Developer ID Application certificate and a `notarytool` keychain profile, run:
 
 ```sh
 GCHAT_CODESIGN_IDENTITY='Developer ID Application: Example (TEAMID)' \
-GCHAT_NOTARY_PROFILE='gchat' meson compile -C build macos-arm64
+GCHAT_NOTARY_PROFILE='gchat' python3 packaging/macos/dmg.py
 ```
 
-Dependency versions and license notices are written to `Contents/Resources/Licenses`.
+Dependency versions, source checksums, and license notices are written to `Contents/Resources/Licenses`.
 
 ### Linux Flatpak
 

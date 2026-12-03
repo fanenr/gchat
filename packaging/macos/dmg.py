@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arthur <arthur63@163.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import argparse
 import json
 import os
 import plistlib
@@ -11,56 +12,32 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
-ARCH = "arm64"
+import deps
+
+ARCH = deps.ARCH
 SYSTEM_PATHS = ("/usr/lib/", "/System/Library/")
 LOAD_DYLIB = {
     "LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB",
     "LC_LAZY_LOAD_DYLIB", "LC_LOAD_UPWARD_DYLIB",
 }
-HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
 
 
-def run(*args):
-    subprocess.run(args, check=True)
+def run(*args, env=None):
+    subprocess.run(args, check=True, env=env)
 
 
-def read(*args):
-    return subprocess.check_output(args, text=True).strip()
+def read(*args, env=None):
+    return subprocess.check_output(args, text=True, env=env).strip()
 
 
-def assemble_app(work, binary, info, svg, catalogs):
-    renderer = shutil.which("rsvg-convert")
-    if renderer is None:
-        raise ValueError("Install the icon renderer with: brew install librsvg")
-
-    app = work / "payload/gchat.app"
-    resources = app / "Contents/Resources"
-    macos = app / "Contents/MacOS"
-    macos.mkdir(parents=True)
-    resources.mkdir()
-    shutil.copyfile(binary, macos / "gchat")
-    shutil.copyfile(info, app / "Contents/Info.plist")
-
-    for catalog in catalogs:
-        language = catalog.parent.parent.name
-        destination = resources / "locale" / language / "LC_MESSAGES"
-        destination.mkdir(parents=True)
-        shutil.copyfile(catalog, destination / "gchat.mo")
-
-    iconset = work / "gchat.iconset"
-    iconset.mkdir()
-    for base in (16, 32, 128, 256, 512):
-        for scale, suffix in ((1, ""), (2, "@2x")):
-            size = base * scale
-            edge = size * 13 // 16
-            inset = (size - edge) / 2
-            png = iconset / f"icon_{base}x{base}{suffix}.png"
-            run(renderer, f"--page-width={size}", f"--page-height={size}",
-                f"--width={edge}", f"--height={edge}", f"--left={inset:g}",
-                f"--top={inset:g}", "--output", png, svg)
-    run("iconutil", "-c", "icns", "-o", resources / "gchat.icns", iconset)
-    return app
+def parse_version(value):
+    return tuple(int(part) for part in value.split("."))
 
 
 def load_commands(path):
@@ -83,39 +60,63 @@ def expanded(path, origin, executable):
     return Path(path)
 
 
+def render_iconset(work, iconset, svg, prefix, env):
+    renderer = work / "render-icon"
+    cflags = read("pkg-config", "--cflags", "gtk4", "cairo", env=env).split()
+    libs = read("pkg-config", "--libs", "gtk4", "cairo", env=env).split()
+    run(
+        "clang", "-Wall", "-Wextra", "-Werror",
+        "-isysroot", env["SDKROOT"],
+        str(HERE / "render-icon.c"), "-o", str(renderer),
+        *cflags, *libs, f"-Wl,-rpath,{prefix}/lib",
+        env=env,
+    )
+    run(renderer, svg, iconset, env=env)
+
+
+def assemble_app(work, binary, info, svg, catalogs, prefix, env):
+    app = work / "payload/gchat.app"
+    resources = app / "Contents/Resources"
+    macos = app / "Contents/MacOS"
+    macos.mkdir(parents=True)
+    resources.mkdir()
+    shutil.copyfile(binary, macos / "gchat")
+    shutil.copyfile(info, app / "Contents/Info.plist")
+
+    for catalog in catalogs:
+        language = catalog.parent.parent.name
+        destination = resources / "locale" / language / "LC_MESSAGES"
+        destination.mkdir(parents=True)
+        shutil.copyfile(catalog, destination / "gchat.mo")
+
+    iconset = work / "gchat.iconset"
+    iconset.mkdir()
+    render_iconset(work, iconset, svg, prefix, env)
+    run("iconutil", "-c", "icns", "-o", resources / "gchat.icns", iconset)
+    return app
+
+
 class Runtime:
-    def __init__(self, app, binary):
+    def __init__(self, app, binary, prefix, deployment_target):
         self.app = app
         self.binary = binary.resolve()
+        self.prefix = prefix.resolve()
+        self.target = parse_version(deployment_target)
         self.frameworks = app / "Contents/Frameworks"
         self.resources = app / "Contents/Resources"
         self.frameworks.mkdir()
-        self.prefix = Path(read("brew", "--prefix"))
-        self.cellar = Path(read("brew", "--cellar")).resolve()
-        self.packages = set()
         self.objects = {}
         self.pending = []
         self.minimum = ()
-        self.main_paths = self.search_paths(self.binary)
+        self.main_paths = self.search_paths(self.binary) + [self.prefix / "lib"]
         self.add(self.binary, app / "Contents/MacOS/gchat")
-
-    def formula(self, name):
-        keg = (self.prefix / "opt" / name).resolve(strict=True)
-        self.track_formula(keg)
-        return keg
-
-    def track_formula(self, source):
-        if not source.is_relative_to(self.cellar):
-            raise ValueError(f"Not in the Homebrew Cellar: {source}")
-        name, version, *_ = source.relative_to(self.cellar).parts
-        self.packages.add((name, version))
 
     def add(self, source, destination=None):
         source = source.resolve(strict=True)
         if source in self.objects:
             return self.objects[source]
-        if source != self.binary:
-            self.track_formula(source)
+        if source != self.binary and not source.is_relative_to(self.prefix):
+            raise ValueError(f"Dependency outside isolated prefix: {source}")
         if destination is None:
             destination = self.frameworks / source.name
         if destination in self.objects.values():
@@ -170,9 +171,15 @@ class Runtime:
                     relative = os.path.relpath(target, destination.parent)
                     changes.extend(("-change", value, "@loader_path/" + relative))
                 elif cmd in {"LC_BUILD_VERSION", "LC_VERSION_MIN_MACOSX"}:
-                    minimum = tuple(int(part) for part in value.split("."))
+                    minimum = parse_version(value)
             if not minimum:
                 raise ValueError(f"Missing macOS deployment target: {source}")
+            if minimum > self.target:
+                raise ValueError(
+                    f"Deployment target exceeded: {destination.name}: "
+                    f"{'.'.join(map(str, minimum))} > "
+                    f"{'.'.join(map(str, self.target))}"
+                )
             self.minimum = max(self.minimum, minimum)
             if changes:
                 run("install_name_tool", *changes, destination)
@@ -198,77 +205,59 @@ class Runtime:
 
     def install_data(self, catalogs):
         share = self.resources / "share"
-        data = [
-            ("adwaita-icon-theme", "icons/Adwaita"),
-            ("hicolor-icon-theme", "icons/hicolor"),
-            ("gtksourceview5", "gtksourceview-5"),
-        ]
-        for name, path in data:
-            shutil.copytree(self.formula(name) / "share" / path, share / path)
+
+        # macOS uses native cursors; omit X11 cursor themes from Adwaita.
+        shutil.copytree(
+            self.prefix / "share/icons/Adwaita",
+            share / "icons/Adwaita",
+            ignore=shutil.ignore_patterns("cursors"),
+        )
+        shutil.copytree(
+            self.prefix / "share/icons/hicolor",
+            share / "icons/hicolor",
+        )
+        gtksourceview_data = self.prefix / "share/gtksourceview-5"
+        if gtksourceview_data.is_dir():
+            shutil.copytree(gtksourceview_data, share / "gtksourceview-5")
 
         languages = {catalog.parent.parent.name for catalog in catalogs}
-        for name in ("glib", "gtk4", "libadwaita", "gtksourceview5"):
-            locale = self.formula(name) / "share/locale"
-            for language in sorted(languages):
-                relative = Path(language) / "LC_MESSAGES"
-                destination = share / "locale" / relative
-                for catalog in (locale / relative).glob("*.mo"):
+        domains = ("glib20.mo", "gtk40.mo", "libadwaita.mo", "gtksourceview-5.mo")
+        for language in sorted(languages):
+            relative = Path(language) / "LC_MESSAGES"
+            destination = share / "locale" / relative
+            for domain in domains:
+                source = self.prefix / "share/locale" / relative / domain
+                if source.is_file():
                     destination.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(catalog, destination / catalog.name)
+                    shutil.copyfile(source, destination / domain)
 
         schemas = share / "glib-2.0/schemas"
-        schema_source = self.formula("gtk4") / "share/glib-2.0/schemas"
+        schema_source = self.prefix / "share/glib-2.0/schemas"
         schemas.mkdir(parents=True)
         for path in schema_source.glob("org.gtk.gtk4.*.gschema.xml"):
             shutil.copyfile(path, schemas / path.name)
-        compile_schemas = self.formula("glib") / "bin/glib-compile-schemas"
-        run(compile_schemas, "--strict", schemas)
+        run(self.prefix / "bin/glib-compile-schemas", "--strict", schemas)
 
-        certs = self.formula("ca-certificates") / "share/ca-certificates/cacert.pem"
+        certs = self.prefix / "share/ca-certificates/cacert.pem"
         shutil.copyfile(certs, self.resources / "cacert.pem")
-        shutil.copyfile(HERE / "fonts.conf", self.resources / "fonts.conf")
 
-        gio = self.formula("glib-networking") / "lib/gio/modules/libgiognutls.so"
+        gio = self.prefix / "lib/gio/modules/libgioopenssl.so"
         self.add(gio, self.frameworks / "gio/modules" / gio.name)
-
-        pixbuf = self.formula("gdk-pixbuf")
-        svg = self.formula("librsvg")
-        modules = "lib/gdk-pixbuf-2.0/2.10.0/loaders"
-        loaders = sorted((pixbuf / modules).glob("*.so"))
-        loaders.extend(sorted((svg / modules).glob("*.so")))
-        cache = read(pixbuf / "bin/gdk-pixbuf-query-loaders", *loaders)
-        cache = "\n".join(line for line in cache.splitlines()
-                          if not line.startswith("#"))
-        for loader in loaders:
-            self.add(loader, self.frameworks / "gdk-pixbuf" / loader.name)
-            quoted = f'"{loader}"'
-            if quoted not in cache:
-                raise ValueError(f"Missing loader metadata: {loader}")
-            # GModule calls dlopen from the Frameworks directory.
-            cache = cache.replace(quoted, f'"@loader_path/gdk-pixbuf/{loader.name}"')
-        (self.resources / "loaders.cache").write_text(cache + "\n\n", encoding="utf-8")
 
     def install_licenses(self, license_file):
         licenses = self.resources / "Licenses"
         licenses.mkdir()
         shutil.copyfile(license_file, licenses / "gchat.txt")
-        inventory = []
-        for name, version in sorted(self.packages):
-            keg = self.cellar / name / version
-            dest = licenses / name
-            dest = dest / version
-            dest.mkdir(parents=True)
-            inventory.append(f"{name}\t{version}")
-            for file in keg.iterdir():
-                if file.is_file() and file.name.upper().startswith(
-                        ("COPYING", "COPYRIGHT", "LICENSE", "NOTICE", "SBOM.")):
-                    shutil.copyfile(file, dest / file.name)
-            if (keg / "share/licenses").is_dir():
-                shutil.copytree(keg / "share/licenses", dest / "licenses")
-            for file in (keg / ".brew").glob("*.rb"):
-                shutil.copyfile(file, dest / file.name)
-        (licenses / "Homebrew-packages.tsv").write_text(
-            "Formula\tVersion\n" + "\n".join(inventory) + "\n", encoding="utf-8"
+        src_licenses = self.prefix / "share/gchat-licenses"
+        if src_licenses.is_dir():
+            for entry in sorted(src_licenses.iterdir()):
+                if entry.is_dir():
+                    shutil.copytree(entry, licenses / entry.name)
+        rows = ["Package\tVersion\tURL\tSHA256"]
+        for name, version, url, sha256 in (*deps.PACKAGES, deps.CACERT):
+            rows.append(f"{name}\t{version}\t{url}\t{sha256}")
+        (licenses / "Packages.tsv").write_text(
+            "\n".join(rows) + "\n", encoding="utf-8"
         )
 
     def sign(self, identity):
@@ -281,17 +270,43 @@ class Runtime:
         run("codesign", "--verify", "--deep", "--strict", self.app)
 
 
-def build(binary, info, icon, license_file, output, *catalogs):
+def build_gchat(source, build_dir, env, run_tests):
+    if (build_dir / "build.ninja").exists():
+        run("meson", "setup", "--reconfigure", str(build_dir), str(source),
+            "--buildtype=release", env=env)
+    else:
+        if build_dir.exists():
+            shutil.rmtree(build_dir)
+        run("meson", "setup", str(build_dir), str(source),
+            "--buildtype=release", env=env)
+    run("meson", "compile", "-C", str(build_dir), env=env)
+    if run_tests:
+        run("meson", "test", "-C", str(build_dir), "--print-errorlogs", env=env)
+    binary = build_dir / "gchat"
+    info = build_dir / "gchat-Info.plist"
+    catalogs = sorted((build_dir / "po").glob("*/LC_MESSAGES/*.mo"))
+    return binary, info, catalogs
+
+
+def package(source, output, cache, deployment_target, run_tests):
     identity = os.environ.get("GCHAT_CODESIGN_IDENTITY") or "-"
     notary_profile = os.environ.get("GCHAT_NOTARY_PROFILE")
     if notary_profile and identity == "-":
         raise ValueError("Notarization requires a Developer ID Application identity")
 
+    prefix, target_root, env = deps.ensure_prefix(cache, deployment_target)
+    binary, info_path, catalogs = build_gchat(
+        source, target_root / "gchat-build", env, run_tests
+    )
+    icon = source / "assets/gchat.svg"
+    license_file = source / "LICENSE"
+    output.mkdir(parents=True, exist_ok=True)
+
     with tempfile.TemporaryDirectory(prefix="gchat-dmg-", dir=output) as tmp:
         work = Path(tmp)
-        app = assemble_app(work, binary, info, icon, catalogs)
+        app = assemble_app(work, binary, info_path, icon, catalogs, prefix, env)
         payload = app.parent
-        runtime = Runtime(app, binary)
+        runtime = Runtime(app, binary, prefix, deployment_target)
         runtime.install_data(catalogs)
         info = runtime.install()
         runtime.install_licenses(license_file)
@@ -303,10 +318,10 @@ def build(binary, info, icon, license_file, output, *catalogs):
         create = ("diskutil", "image", "create", "from")
         supported = subprocess.run((*create, "--help"), capture_output=True)
         if supported.returncode == 0:
-            run(*create, "--volumeName", "gchat", "--format", "UDZO", payload, dmg)
+            run(*create, "--volumeName", "gchat", "--format", "ULFO", payload, dmg)
         else:
             run("hdiutil", "create", "-srcfolder", payload, "-volname", "gchat",
-                "-fs", "HFS+", "-format", "UDZO", dmg)
+                "-fs", "HFS+", "-format", "ULFO", dmg)
         if identity != "-":
             run("codesign", "--sign", identity, "--timestamp", dmg)
         if notary_profile:
@@ -320,11 +335,52 @@ def build(binary, info, icon, license_file, output, *catalogs):
             run("xcrun", "stapler", "validate", dmg)
         run("hdiutil", "verify", dmg)
         final = dmg.replace(output / dmg.name)
-        print(f"Created {final} (macOS {info['LSMinimumSystemVersion']} or later)")
+        size_mib = final.stat().st_size / 1024 / 1024
+        print(
+            f"Created {final} ({size_mib:.2f} MiB, "
+            f"macOS {info['LSMinimumSystemVersion']} or later)"
+        )
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        description="Build isolated macOS arm64 dependencies and package gchat DMG."
+    )
+    parser.add_argument(
+        "--source", type=Path, default=REPO,
+        help="Path to the gchat source repository",
+    )
+    parser.add_argument(
+        "--output", type=Path, default=REPO / "build",
+        help="Directory where the DMG will be written",
+    )
+    parser.add_argument(
+        "--cache", type=Path,
+        default=Path(os.environ.get("GCHAT_MACOS_CACHE") or (REPO / ".cache/macos")),
+        help="Cache directory for downloaded sources and isolated build prefix",
+    )
+    parser.add_argument(
+        "--deployment-target",
+        default=(os.environ.get("GCHAT_MACOS_DEPLOYMENT_TARGET")
+                 or deps.DEFAULT_DEPLOYMENT_TARGET),
+        help=f"Minimum macOS version (default: {deps.DEFAULT_DEPLOYMENT_TARGET})",
+    )
+    parser.add_argument(
+        "--skip-tests", action="store_true",
+        help="Skip running meson test on the isolated build",
+    )
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
+    args = parse_args(sys.argv[1:])
     try:
-        build(*(Path(arg).absolute() for arg in sys.argv[1:]))
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        package(
+            args.source.resolve(),
+            args.output.resolve(),
+            args.cache.resolve(),
+            args.deployment_target,
+            not args.skip_tests,
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"DMG packaging failed: {error}")

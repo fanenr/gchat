@@ -60,23 +60,25 @@
 
 ### Apple Silicon DMG
 
-在装有上述依赖和 Python 3.9 或更高版本的 Apple Silicon Mac 上运行：
+在装有 Xcode Command Line Tools 和 Python 3.9 或更高版本的 Apple Silicon Mac 上，安装构建期工具并运行：
 
 ```sh
-brew install librsvg
-meson compile -C build macos-arm64
+brew install meson ninja cmake pkgconf blueprint-compiler gettext
+python3 packaging/macos/dmg.py
 ```
 
-该命令生成 `build/gchat-<版本>-arm64.dmg`。安装包自带非系统动态库，目标 Mac 无需安装 Homebrew。
+如果已配置 Meson 构建目录，也可以运行 `meson compile -C build macos-arm64`。
+
+脚本将带校验和的依赖源码归档下载到 `.cache/macos/`，在隔离前缀中编译面向 macOS 13.0 及更高版本的精简运行时（原生 Quartz/CoreText 渲染、GTK4 内置 SVG 支持与 OpenSSL TLS），随后针对该前缀编译、测试 `gchat` 并生成 `build/gchat-<版本>-arm64.dmg`。目标 Mac 无需安装 Homebrew。
 
 默认使用临时签名。使用 Developer ID Application 证书和 `notarytool` 钥匙串配置签名并公证时，运行：
 
 ```sh
 GCHAT_CODESIGN_IDENTITY='Developer ID Application: Example (TEAMID)' \
-GCHAT_NOTARY_PROFILE='gchat' meson compile -C build macos-arm64
+GCHAT_NOTARY_PROFILE='gchat' python3 packaging/macos/dmg.py
 ```
 
-打包的依赖版本与许可证声明保存在应用包内的 `Contents/Resources/Licenses`。
+打包的依赖版本、源码校验和与许可证声明保存在应用包内的 `Contents/Resources/Licenses`。
 
 ### Linux Flatpak
 

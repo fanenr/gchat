@@ -100,9 +100,9 @@ if (build_machine.system() == 'darwin' and host_machine.system() == 'darwin' and
     configuration: bundle_config,
   )
   run_target('macos-arm64', command: [
-    find_program('python3'), files('packaging/macos/dmg.py'), gchat,
-    bundle_info, files('assets/gchat.svg', 'LICENSE'),
-    meson.current_build_dir(), translations,
+    find_program('python3'), files('packaging/macos/dmg.py'),
+    '--source', meson.project_source_root(),
+    '--output', meson.current_build_dir(),
   ])
 endif
 

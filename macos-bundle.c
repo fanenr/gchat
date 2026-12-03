@@ -48,13 +48,8 @@ macos_bundle_init (GError **error)
   g_autofree gchar *gio_modules = g_build_filename (resources, "..",
                                                     "Frameworks", "gio",
                                                     "modules", NULL);
-  g_autofree gchar *loaders = g_build_filename (resources, "loaders.cache",
-                                                NULL);
-  g_autofree gchar *fonts = g_build_filename (resources, "fonts.conf", NULL);
   g_setenv ("XDG_DATA_DIRS", data, TRUE);
   g_setenv ("GIO_MODULE_DIR", gio_modules, TRUE);
-  g_setenv ("GDK_PIXBUF_MODULE_FILE", loaders, TRUE);
-  g_setenv ("FONTCONFIG_FILE", fonts, TRUE);
 
   g_autofree gchar *certs = g_build_filename (resources, "cacert.pem", NULL);
   g_autoptr (GTlsDatabase) database = g_tls_file_database_new (certs, error);
