@@ -1765,6 +1765,97 @@ message_whitespace (void)
   teardown ();
 }
 
+static GtkListBoxRow *
+sidebar_row_for_chat (const Chat *chat)
+{
+  for (GtkWidget *child = gtk_widget_get_first_child (app->sidebar_list);
+       child != NULL; child = gtk_widget_get_next_sibling (child))
+    {
+      if (GTK_IS_LIST_BOX_ROW (child) &&
+          g_object_get_data (G_OBJECT (child), "chat") == chat)
+        {
+          return GTK_LIST_BOX_ROW (child);
+        }
+    }
+  return NULL;
+}
+
+static void
+new_chat_reuse (void)
+{
+  if (!setup_ui ())
+    return;
+  Chat *existing = app->chat;
+  rebuild_sidebar ();
+  render_chat ();
+
+  on_new_chat ();
+  Chat *blank = app->chat;
+  g_assert_true (blank != existing);
+  g_assert_cmpuint (app->chats->len, ==, 2);
+
+  /* Calling New chat while already on the blank session keeps it in place. */
+  on_new_chat ();
+  g_assert_true (app->chat == blank);
+  g_assert_cmpuint (app->chats->len, ==, 2);
+
+  /* Switching to another session and requesting New chat reuses the existing
+     blank session instead of creating a duplicate. */
+  blank->created = 1000;
+  GtkListBoxRow *existing_row = sidebar_row_for_chat (existing);
+  g_assert_nonnull (existing_row);
+  on_row_selected (GTK_LIST_BOX (app->sidebar_list), existing_row, NULL);
+  g_assert_true (app->chat == existing);
+
+  gtk_editable_set_text (GTK_EDITABLE (app->search), "测试");
+  on_new_chat ();
+  g_assert_true (app->chat == blank);
+  g_assert_cmpuint (app->chats->len, ==, 2);
+  g_assert_cmpint (blank->created, >=, existing->created);
+  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (app->search)), ==, "");
+  GtkListBoxRow *selected =
+      gtk_list_box_get_selected_row (GTK_LIST_BOX (app->sidebar_list));
+  g_assert_nonnull (selected);
+  g_assert_true (g_object_get_data (G_OBJECT (selected), "chat") == blank);
+
+  /* Customized empty sessions are preserved rather than reused. */
+  g_free (blank->title);
+  blank->title = g_strdup ("Notes");
+  on_new_chat ();
+  Chat *pinned_empty = app->chat;
+  g_assert_true (pinned_empty != blank);
+  g_assert_cmpuint (app->chats->len, ==, 3);
+
+  pinned_empty->pinned = TRUE;
+  on_new_chat ();
+  Chat *draft_empty = app->chat;
+  g_assert_true (draft_empty != pinned_empty);
+  g_assert_cmpuint (app->chats->len, ==, 4);
+
+  g_free (draft_empty->draft);
+  draft_empty->draft = g_strdup ("draft");
+  on_new_chat ();
+  Chat *prompt_empty = app->chat;
+  g_assert_true (prompt_empty != draft_empty);
+  g_assert_cmpuint (app->chats->len, ==, 5);
+
+  prompt_empty->system_prompt = g_strdup ("");
+  on_new_chat ();
+  Chat *fresh = app->chat;
+  g_assert_true (fresh != prompt_empty);
+  g_assert_cmpuint (app->chats->len, ==, 6);
+
+  /* Switching away and back reuses only the remaining blank session. */
+  existing_row = sidebar_row_for_chat (existing);
+  g_assert_nonnull (existing_row);
+  on_row_selected (GTK_LIST_BOX (app->sidebar_list), existing_row, NULL);
+  g_assert_true (app->chat == existing);
+  on_new_chat ();
+  g_assert_true (app->chat == fresh);
+  g_assert_cmpuint (app->chats->len, ==, 6);
+  teardown ();
+}
+
 static void
 edit_and_fork (void)
 {
@@ -2851,6 +2942,7 @@ main (int    argc,
   g_test_add_func ("/app/image-payload-limits", image_payload_limits);
   g_test_add_func ("/app/image-import", image_import);
   g_test_add_func ("/app/message-whitespace", message_whitespace);
+  g_test_add_func ("/app/new-chat-reuse", new_chat_reuse);
   g_test_add_func ("/app/edit-and-fork", edit_and_fork);
   g_test_add_func ("/app/history-search", history_search);
   g_test_add_func ("/app/message-navigation/rows", message_navigation_rows);

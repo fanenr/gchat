@@ -3765,6 +3765,33 @@ on_row_unmap (GtkWidget *row,
     close_row_menu (popover, NULL);
 }
 
+static gboolean
+chat_is_blank (const Chat *chat)
+{
+  return !*chat->title && !chat->pinned &&
+         json_array_get_length (chat->messages) == 0 && !*chat->draft &&
+         chat->draft_images == NULL && chat->system_prompt == NULL;
+}
+
+/* Return the active blank session, or the newest blank one in the list. */
+static Chat *
+find_blank_chat (void)
+{
+  if (chat_is_blank (app->chat))
+    return app->chat;
+
+  Chat *best = NULL;
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      Chat *chat = g_ptr_array_index (app->chats, i);
+      if (!chat_is_blank (chat))
+        continue;
+      if (best == NULL || chat->created > best->created)
+        best = chat;
+    }
+  return best;
+}
+
 static void
 on_new_chat (void)
 {
@@ -3774,9 +3801,18 @@ on_new_chat (void)
       return;
     }
   gtk_editable_set_text (GTK_EDITABLE (app->search), "");
-  if (json_array_get_length (app->chat->messages) == 0 && !*app->chat->draft &&
-      app->chat->draft_images == NULL && app->chat->system_prompt == NULL)
+  Chat *blank = find_blank_chat ();
+  if (blank != NULL)
     {
+      if (blank != app->chat)
+        {
+          blank->created = g_get_real_time () / 1000;
+          blank->dirty = TRUE;
+          app->chat = blank;
+          rebuild_sidebar ();
+          render_chat ();
+          save_session ();
+        }
       gtk_widget_grab_focus (app->input);
       return;
     }

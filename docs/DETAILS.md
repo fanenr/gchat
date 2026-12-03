@@ -56,6 +56,7 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 ### Sessions and drafts
 
 - Each session stores its own message list, reasoning history, normal draft, and edit draft.
+- Starting a new session reuses an existing blank session (untitled, unpinned, without messages, drafts, attachments, or a custom system prompt) instead of creating another one.
 - Typing triggers a debounced save after 750 ms. Switching sessions, sending a message, or closing the window flushes changes immediately in one SQLite transaction.
 - Editing or forking a message preserves image references. `gchat` leaves prior history unchanged until the edited message is sent.
 - The message navigator lists the user messages currently shown in the session in order. Search matches the full text of each message. Jumping to an earlier turn pauses auto-follow; **Jump to latest** resumes it.
