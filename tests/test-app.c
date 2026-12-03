@@ -2131,6 +2131,103 @@ macos_surface_scroll (void)
   teardown ();
 }
 
+static void
+model_chip_hit_area (void)
+{
+  if (!setup_ui ())
+    return;
+
+  int width = 0, height = 0;
+  gtk_widget_measure (app->model_chip, GTK_ORIENTATION_HORIZONTAL, -1, NULL,
+                      &width, NULL, NULL);
+  gtk_widget_measure (app->model_chip, GTK_ORIENTATION_VERTICAL, width, NULL,
+                      &height, NULL, NULL);
+  g_assert_cmpint (width, >, 0);
+  g_assert_cmpint (height, >, 0);
+  gtk_widget_allocate (app->model_chip, width, height, -1, NULL);
+
+  GtkWidget *button = gtk_widget_get_first_child (app->model_chip);
+  g_assert_true (GTK_IS_TOGGLE_BUTTON (button));
+  graphene_rect_t bounds;
+  g_assert_true (gtk_widget_compute_bounds (button, app->model_chip, &bounds));
+  g_assert_cmpfloat_with_epsilon (bounds.origin.x, 0.0, 0.5);
+  g_assert_cmpfloat_with_epsilon (bounds.origin.y, 0.0, 0.5);
+  g_assert_cmpfloat_with_epsilon (bounds.size.width, width, 0.5);
+  g_assert_cmpfloat_with_epsilon (bounds.size.height, height, 0.5);
+
+  teardown ();
+}
+
+static void
+macos_click_guard (void)
+{
+  if (!setup_ui ())
+    return;
+
+  gboolean expect = uses_macos_display ();
+  MacosClickGuard *win_guard =
+      g_object_get_data (G_OBJECT (app->window), "macos-click-guard");
+  GtkWidget *context_popover = GTK_WIDGET (
+      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->context_menu)));
+  GtkWidget *nav_popover = GTK_WIDGET (
+      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->message_nav)));
+  g_assert_cmpint (win_guard != NULL, ==, expect);
+  g_assert_cmpint (
+      g_object_get_data (G_OBJECT (app->choice_popover), "macos-click-guard") !=
+          NULL,
+      ==, expect);
+  g_assert_cmpint (
+      g_object_get_data (G_OBJECT (context_popover), "macos-click-guard") !=
+          NULL,
+      ==, expect);
+  g_assert_cmpint (
+      g_object_get_data (G_OBJECT (nav_popover), "macos-click-guard") != NULL,
+      ==, expect);
+
+  g_assert_cmpuint (macos_click_button_mask (GDK_BUTTON_PRIMARY), ==,
+                    GDK_BUTTON1_MASK);
+  g_assert_cmpuint (macos_click_button_mask (GDK_BUTTON_SECONDARY), ==,
+                    GDK_BUTTON3_MASK);
+  g_assert_cmpuint (macos_click_button_mask (0), ==, 0);
+  g_assert_cmpuint (macos_click_button_mask (6), ==, 0);
+
+  MacosClickGuard guard = { 0 };
+  g_assert_false (macos_click_guard_filter_motion (&guard, 0, 1000));
+
+  /* Matching pressed state propagates and clears any prior drop timer. */
+  guard.pressed_mask = GDK_BUTTON1_MASK;
+  g_assert_false (
+      macos_click_guard_filter_motion (&guard, GDK_BUTTON1_MASK, 1000));
+  g_assert_cmpint (guard.dropped_since, ==, 0);
+
+  /* Drop stale motion lacking the pressed mask during the grace window. */
+  g_assert_true (macos_click_guard_filter_motion (&guard, 0, 1000));
+  g_assert_cmpint (guard.dropped_since, ==, 1000);
+  g_assert_true (macos_click_guard_filter_motion (
+      &guard, 0, 1000 + MACOS_CLICK_GUARD_GRACE_US - 1));
+  g_assert_cmpuint (guard.pressed_mask, ==, GDK_BUTTON1_MASK);
+
+  /* Past the grace window, re-sync with hardware state so hover recovers. */
+  g_assert_false (macos_click_guard_filter_motion (
+      &guard, 0, 1000 + MACOS_CLICK_GUARD_GRACE_US));
+  g_assert_cmpuint (guard.pressed_mask, ==, 0);
+  g_assert_cmpint (guard.dropped_since, ==, 0);
+
+  /* Multi-button chord keeps the still-held button after re-sync. */
+  guard.pressed_mask = GDK_BUTTON1_MASK | GDK_BUTTON3_MASK;
+  g_assert_true (
+      macos_click_guard_filter_motion (&guard, GDK_BUTTON1_MASK, 2000));
+  g_assert_false (macos_click_guard_filter_motion (
+      &guard, GDK_BUTTON1_MASK, 2000 + MACOS_CLICK_GUARD_GRACE_US));
+  g_assert_cmpuint (guard.pressed_mask, ==, GDK_BUTTON1_MASK);
+
+  macos_click_guard_reset (&guard);
+  g_assert_cmpuint (guard.pressed_mask, ==, 0);
+  g_assert_cmpint (guard.dropped_since, ==, 0);
+
+  teardown ();
+}
+
 static gchar *
 selected_text_view_string (GtkTextView *view)
 {
@@ -2948,6 +3045,8 @@ main (int    argc,
   g_test_add_func ("/app/message-navigation/rows", message_navigation_rows);
   g_test_add_func ("/app/message-navigation/jump", message_navigation_jump);
   g_test_add_func ("/app/macos-surface-scroll", macos_surface_scroll);
+  g_test_add_func ("/app/model-chip-hit-area", model_chip_hit_area);
+  g_test_add_func ("/app/macos-click-guard", macos_click_guard);
   g_test_add_func ("/app/blank-selection/margins-and-gaps",
                    chat_blank_selection);
   g_test_add_func ("/app/blank-selection/edge-scroll",

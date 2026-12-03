@@ -34,6 +34,7 @@
 #define SURFACE_SCROLL_FRICTION 4.8
 #define SURFACE_SCROLL_STOP_VELOCITY 60.0
 #define SURFACE_SCROLL_IDLE_MS 100
+#define MACOS_CLICK_GUARD_GRACE_US (100 * G_TIME_SPAN_MILLISECOND)
 #define INPUT_MIN_HEIGHT 92
 #define INPUT_MAX_HEIGHT 210
 #define ATTACHMENT_THUMB_SIZE 64
@@ -1073,6 +1074,137 @@ attach_macos_surface_scroll (GtkScrolledWindow *scroller)
 
   g_object_set_data_full (G_OBJECT (child), "macos-surface-scroll", scroll,
                           surface_scroll_free);
+}
+
+/* GTK's macOS backend reads live [NSEvent pressedMouseButtons] for motion
+   events, so a drag or synthetic motion processed after physical release can
+   lack the button mask and reset an active GtkGestureSingle before the queued
+   release arrives. Drop those stale motion events until release or timeout. */
+typedef struct
+{
+  GdkModifierType pressed_mask;
+  gint64          dropped_since;
+} MacosClickGuard;
+
+static GdkModifierType
+macos_click_button_mask (guint button)
+{
+  if (button >= 1 && button <= 5)
+    return (GdkModifierType) (GDK_BUTTON1_MASK << (button - 1));
+  return 0;
+}
+
+static void
+macos_click_guard_reset (MacosClickGuard *guard)
+{
+  guard->pressed_mask = 0;
+  guard->dropped_since = 0;
+}
+
+static gboolean
+macos_click_guard_filter_motion (MacosClickGuard *guard,
+                                 GdkModifierType  state,
+                                 gint64           now)
+{
+  if (guard->pressed_mask == 0)
+    return GDK_EVENT_PROPAGATE;
+  if ((state & guard->pressed_mask) == guard->pressed_mask)
+    {
+      guard->dropped_since = 0;
+      return GDK_EVENT_PROPAGATE;
+    }
+  if (guard->dropped_since == 0)
+    {
+      guard->dropped_since = now;
+      return GDK_EVENT_STOP;
+    }
+  if (now - guard->dropped_since < MACOS_CLICK_GUARD_GRACE_US)
+    return GDK_EVENT_STOP;
+
+  /* Re-sync with hardware state if the matching release never arrived. */
+  guard->pressed_mask &= state;
+  guard->dropped_since = 0;
+  return GDK_EVENT_PROPAGATE;
+}
+
+static gboolean
+on_macos_click_guard_event (GtkEventControllerLegacy *controller G_GNUC_UNUSED,
+                            GdkEvent                 *event,
+                            MacosClickGuard          *guard)
+{
+  GdkEventType type = gdk_event_get_event_type (event);
+  if (type == GDK_BUTTON_PRESS)
+    {
+      guard->pressed_mask |=
+          macos_click_button_mask (gdk_button_event_get_button (event));
+      guard->dropped_since = 0;
+      return GDK_EVENT_PROPAGATE;
+    }
+  if (type == GDK_BUTTON_RELEASE)
+    {
+      guard->pressed_mask &=
+          ~macos_click_button_mask (gdk_button_event_get_button (event));
+      guard->dropped_since = 0;
+      return GDK_EVENT_PROPAGATE;
+    }
+  if (type == GDK_GRAB_BROKEN ||
+      (type == GDK_FOCUS_CHANGE && !gdk_focus_event_get_in (event)))
+    {
+      macos_click_guard_reset (guard);
+      return GDK_EVENT_PROPAGATE;
+    }
+  if (type == GDK_MOTION_NOTIFY)
+    {
+      if (guard->pressed_mask == 0)
+        return GDK_EVENT_PROPAGATE;
+      return macos_click_guard_filter_motion (
+          guard, gdk_event_get_modifier_state (event),
+          g_get_monotonic_time ());
+    }
+  return GDK_EVENT_PROPAGATE;
+}
+
+static void
+on_macos_click_guard_unmap (GtkWidget       *widget G_GNUC_UNUSED,
+                            MacosClickGuard *guard)
+{
+  macos_click_guard_reset (guard);
+}
+
+static void
+on_macos_click_guard_active (GObject         *window,
+                             GParamSpec      *pspec G_GNUC_UNUSED,
+                             MacosClickGuard *guard)
+{
+  if (!gtk_window_is_active (GTK_WINDOW (window)))
+    macos_click_guard_reset (guard);
+}
+
+static void
+attach_macos_click_guard (GtkWidget *widget)
+{
+  if (!uses_macos_display () || widget == NULL)
+    return;
+
+  MacosClickGuard *guard = g_new0 (MacosClickGuard, 1);
+  GtkEventController *controller = gtk_event_controller_legacy_new ();
+  gtk_event_controller_set_static_name (controller, "gchat-macos-click-guard");
+  gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
+  gtk_event_controller_set_propagation_limit (controller, GTK_LIMIT_NONE);
+  g_signal_connect (controller, "event",
+                    G_CALLBACK (on_macos_click_guard_event), guard);
+  gtk_widget_add_controller (widget, controller);
+
+  g_signal_connect (widget, "unmap", G_CALLBACK (on_macos_click_guard_unmap),
+                    guard);
+  if (GTK_IS_WINDOW (widget))
+    {
+      g_signal_connect (widget, "notify::is-active",
+                        G_CALLBACK (on_macos_click_guard_active), guard);
+    }
+
+  g_object_set_data_full (G_OBJECT (widget), "macos-click-guard", guard,
+                          g_free);
 }
 
 static gboolean
@@ -2502,6 +2634,7 @@ build_message_usage_popover (const gchar       *model,
 
   GtkWidget *popover = gtk_popover_new ();
   gtk_popover_set_child (GTK_POPOVER (popover), box);
+  attach_macos_click_guard (popover);
   return popover;
 }
 
@@ -3957,6 +4090,7 @@ on_row_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
       gtk_box_append (GTK_BOX (box), button);
     }
   gtk_popover_set_child (GTK_POPOVER (popover), box);
+  attach_macos_click_guard (popover);
   g_signal_connect (popover, "closed", G_CALLBACK (close_row_menu), NULL);
   gtk_popover_popup (GTK_POPOVER (popover));
 }
@@ -8744,8 +8878,14 @@ build_content (void)
   gtk_image_set_pixel_size (
       GTK_IMAGE (gtk_button_get_child (GTK_BUTTON (toggle))), 15);
   g_signal_connect (toggle, "clicked", G_CALLBACK (on_toggle_sidebar), NULL);
-  g_signal_connect (gtk_builder_get_object (builder, "context_popover"),
-                    "show", G_CALLBACK (on_context_popover_show), NULL);
+  GtkWidget *context_popover =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_popover"));
+  g_signal_connect (context_popover, "show",
+                    G_CALLBACK (on_context_popover_show), NULL);
+  attach_macos_click_guard (context_popover);
+  attach_macos_click_guard (app->choice_popover);
+  attach_macos_click_guard (GTK_WIDGET (
+      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->message_nav))));
   g_signal_connect (gtk_builder_get_object (builder, "system_prompt"),
                     "clicked", G_CALLBACK (on_prompt_clicked), NULL);
   g_signal_connect (app->compress_button, "clicked",
@@ -8845,6 +8985,7 @@ build_shell (void)
   g_signal_connect (press, "pressed", G_CALLBACK (on_window_pressed),
                     app->window);
   gtk_widget_add_controller (app->window, controller);
+  attach_macos_click_guard (app->window);
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
       "/cc/arthur63/gchat/shell.ui");
