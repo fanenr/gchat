@@ -2801,6 +2801,39 @@ reset_message_nav_scroll (void)
   gtk_adjustment_set_value (adj, 0);
 }
 
+/* Disable vertical scrolling when the list is shorter than the scrollbar. */
+static void
+update_message_nav_scroller (void)
+{
+  GtkScrolledWindow *scroller = GTK_SCROLLED_WINDOW (app->message_nav_scroller);
+  GtkWidget *vscrollbar = gtk_scrolled_window_get_vscrollbar (scroller);
+  int list_nat = 0, sb_nat = 0;
+
+  gtk_widget_measure (app->message_nav_list, GTK_ORIENTATION_VERTICAL, -1, NULL,
+                      &list_nat, NULL, NULL);
+  gtk_widget_measure (vscrollbar, GTK_ORIENTATION_VERTICAL, -1, NULL, &sb_nat,
+                      NULL, NULL);
+
+  GtkPolicyType vpolicy =
+      list_nat < sb_nat ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC;
+  gtk_scrolled_window_set_policy (scroller, GTK_POLICY_NEVER, vpolicy);
+}
+
+static void
+sync_message_nav (guint turns)
+{
+  gtk_widget_set_visible (app->message_nav_empty, turns == 0);
+  gtk_widget_set_visible (app->message_nav, turns > 0);
+  update_message_nav_scroller ();
+}
+
+static void
+on_message_nav_popover_show (GtkWidget *popover G_GNUC_UNUSED,
+                             gpointer   data G_GNUC_UNUSED)
+{
+  update_message_nav_scroller ();
+}
+
 static void
 on_message_nav_search_changed (GtkEditable *entry,
                                gpointer     data G_GNUC_UNUSED)
@@ -2822,6 +2855,7 @@ on_message_nav_search_changed (GtkEditable *entry,
       found |= matches;
     }
   gtk_widget_set_visible (app->message_nav_empty, !found);
+  update_message_nav_scroller ();
   reset_message_nav_scroll ();
 }
 
@@ -3718,8 +3752,7 @@ render_history (guint count)
   for (guint i = 0; i < count; i++)
     render_message_bubble (i, count, &turn);
   refresh_summary_marker ();
-  gtk_widget_set_visible (app->message_nav_empty, turn == 0);
-  gtk_widget_set_visible (app->message_nav, turn > 0);
+  sync_message_nav (turn);
 }
 
 static void
@@ -5903,8 +5936,7 @@ prepare_reply_ui (JsonObject *reply_msg,
       guint user_turn = count_user_turns (turns - 1);
       render_message_bubble (turns - 1, turns, &user_turn);
       refresh_summary_marker ();
-      gtk_widget_set_visible (app->message_nav_empty, user_turn == 0);
-      gtk_widget_set_visible (app->message_nav, user_turn > 0);
+      sync_message_nav (user_turn);
     }
   gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "chat");
 
@@ -8884,8 +8916,11 @@ build_content (void)
                     G_CALLBACK (on_context_popover_show), NULL);
   attach_macos_click_guard (context_popover);
   attach_macos_click_guard (app->choice_popover);
-  attach_macos_click_guard (GTK_WIDGET (
-      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->message_nav))));
+  GtkWidget *nav_popover = GTK_WIDGET (
+      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->message_nav)));
+  g_signal_connect (nav_popover, "show",
+                    G_CALLBACK (on_message_nav_popover_show), NULL);
+  attach_macos_click_guard (nav_popover);
   g_signal_connect (gtk_builder_get_object (builder, "system_prompt"),
                     "clicked", G_CALLBACK (on_prompt_clicked), NULL);
   g_signal_connect (app->compress_button, "clicked",

@@ -1967,6 +1967,9 @@ message_navigation_rows (void)
   render_chat ();
 
   GtkEditable *search = GTK_EDITABLE (app->message_nav_search);
+  GtkScrolledWindow *scroller = GTK_SCROLLED_WINDOW (app->message_nav_scroller);
+  GtkPolicyType hpolicy = GTK_POLICY_ALWAYS, vpolicy = GTK_POLICY_ALWAYS;
+  int list_nat = 0, scroller_nat = 0;
   GtkListBoxRow *first = gtk_list_box_get_row_at_index (list, 0);
   GtkListBoxRow *second = gtk_list_box_get_row_at_index (list, 1);
   GtkListBoxRow *third = gtk_list_box_get_row_at_index (list, 2);
@@ -1976,6 +1979,8 @@ message_navigation_rows (void)
   g_assert_nonnull (third);
   g_assert_null (gtk_list_box_get_row_at_index (list, 3));
   g_assert_false (gtk_widget_get_visible (placeholder));
+  gtk_scrolled_window_get_policy (scroller, &hpolicy, &vpolicy);
+  g_assert_cmpint (vpolicy, ==, GTK_POLICY_AUTOMATIC);
   GtkLabel *label = GTK_LABEL (gtk_list_box_row_get_child (second));
   const gchar *preview = gtk_label_get_text (label);
   g_assert_true (g_utf8_validate (preview, -1, NULL));
@@ -1989,6 +1994,13 @@ message_navigation_rows (void)
   g_assert_true (gtk_widget_get_visible (GTK_WIDGET (second)));
   g_assert_false (gtk_widget_get_visible (GTK_WIDGET (third)));
   g_assert_false (gtk_widget_get_visible (placeholder));
+  gtk_scrolled_window_get_policy (scroller, &hpolicy, &vpolicy);
+  g_assert_cmpint (vpolicy, ==, GTK_POLICY_NEVER);
+  gtk_widget_measure (app->message_nav_list, GTK_ORIENTATION_VERTICAL, -1, NULL,
+                      &list_nat, NULL, NULL);
+  gtk_widget_measure (app->message_nav_scroller, GTK_ORIENTATION_VERTICAL, -1,
+                      NULL, &scroller_nat, NULL, NULL);
+  g_assert_cmpint (scroller_nat, ==, list_nat);
   gtk_editable_set_text (search, "reply-only term");
   g_assert_false (gtk_widget_get_visible (GTK_WIDGET (second)));
   g_assert_true (gtk_widget_get_parent (placeholder) == GTK_WIDGET (list));
@@ -1996,6 +2008,11 @@ message_navigation_rows (void)
   g_assert_true (gtk_widget_get_child_visible (placeholder));
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (placeholder)), ==,
                    "No matching messages");
+  gtk_widget_measure (app->message_nav_list, GTK_ORIENTATION_VERTICAL, -1, NULL,
+                      &list_nat, NULL, NULL);
+  gtk_widget_measure (app->message_nav_scroller, GTK_ORIENTATION_VERTICAL, -1,
+                      NULL, &scroller_nat, NULL, NULL);
+  g_assert_cmpint (scroller_nat, ==, list_nat);
 
   app->chat->edit_from = 2;
   render_chat ();
@@ -2005,6 +2022,13 @@ message_navigation_rows (void)
   g_assert_false (gtk_widget_get_visible (placeholder));
   g_assert_null (gtk_list_box_get_row_at_index (list, 1));
   g_assert_cmpstr (gtk_editable_get_text (search), ==, "");
+  gtk_scrolled_window_get_policy (scroller, &hpolicy, &vpolicy);
+  g_assert_cmpint (vpolicy, ==, GTK_POLICY_NEVER);
+  gtk_widget_measure (app->message_nav_list, GTK_ORIENTATION_VERTICAL, -1, NULL,
+                      &list_nat, NULL, NULL);
+  gtk_widget_measure (app->message_nav_scroller, GTK_ORIENTATION_VERTICAL, -1,
+                      NULL, &scroller_nat, NULL, NULL);
+  g_assert_cmpint (scroller_nat, ==, list_nat);
 
   app->chat = chat_new ("43", "New chat");
   g_ptr_array_add (app->chats, app->chat);
@@ -2029,6 +2053,16 @@ message_navigation_jump (void)
     }
   set_summary (app->chat, g_strdup ("Earlier conversation"), 2, 2);
   render_chat ();
+  GtkScrolledWindow *nav_scroller =
+      GTK_SCROLLED_WINDOW (app->message_nav_scroller);
+  GtkPolicyType hpolicy = GTK_POLICY_ALWAYS, vpolicy = GTK_POLICY_ALWAYS;
+  int scroller_nat = 0;
+  gtk_scrolled_window_get_policy (nav_scroller, &hpolicy, &vpolicy);
+  g_assert_cmpint (vpolicy, ==, GTK_POLICY_AUTOMATIC);
+  gtk_widget_measure (app->message_nav_scroller, GTK_ORIENTATION_VERTICAL, -1,
+                      NULL, &scroller_nat, NULL, NULL);
+  g_assert_cmpint (scroller_nat, ==,
+                   gtk_scrolled_window_get_max_content_height (nav_scroller));
   /* Allocate the viewport without waiting for a native compositor frame. */
   gtk_widget_allocate (app->scroller, 600, 450, -1, NULL);
   while (g_main_context_iteration (NULL, FALSE))
