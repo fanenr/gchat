@@ -66,9 +66,9 @@ PACKAGES = [
     ),
     (
         "pango",
-        "1.58.2",
-        "https://download.gnome.org/sources/pango/1.58/pango-1.58.2.tar.xz",
-        "342385b6ca3b7c73455d7c80a13b7dbe4489e00bc3bd4c5bd6ed4dce421e374a",
+        "1.58.3",
+        "https://download.gnome.org/sources/pango/1.58/pango-1.58.3.tar.xz",
+        "bab2411e28bfa926997be9846761ca67f6eb333f57d3bd6ef27fc576f9a38aac",
     ),
     (
         "jpeg-turbo",
@@ -176,9 +176,9 @@ PACKAGES = [
 
 CACERT = (
     "ca-certificates",
-    "2026-11-05",
-    "https://curl.se/ca/cacert-2026-11-05.pem",
-    "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285",
+    "2026-12-03",
+    "https://curl.se/ca/cacert-2026-12-03.pem",
+    "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
 )
 
 REQUIRED_TOOLS = (
