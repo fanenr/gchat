@@ -1,29 +1,102 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"
      viewBox="0 0 128 128" role="img" aria-labelledby="title description">
   <title id="title">gchat</title>
-  <desc id="description">Two overlapping speech bubbles with three white dots
-    on a white rounded square.</desc>
-  <rect width="128" height="128" rx="28" fill="#fff"/>
-  <path fill="#fff" stroke="#000" stroke-width="7" stroke-linejoin="round" d="
-    M 67 49 H 84
-    C 97 49 106 58 106 71
-    C 106 78 103 84 98 88
-    L 101 101 L 87 93
-    Q 85 94 81 94 H 67
-    C 54 94 44 84 44 71
-    S 54 49 67 49 Z"/>
-  <path fill="#000" stroke="#fff" stroke-width="11" stroke-linejoin="round"
-        paint-order="stroke fill" d="
-    M 44 24 H 63
-    C 78 24 89 34 89 49
-    S 78 74 63 74
-    H 45 Q 42 74 39 73
-    L 26 82 Q 24 83 24.5 80.5
-    L 27 68 C 21 63 18 57 18 49
-    C 18 34 29 24 44 24 Z"/>
-  <g fill="#fff">
-    <circle cx="38.5" cy="49" r="4.5"/>
-    <circle cx="53.5" cy="49" r="4.5"/>
-    <circle cx="68.5" cy="49" r="4.5"/>
-  </g>
+  <desc id="description">Two sculpted overlapping monochrome speech bubbles
+    with a four-point spark on a crisp porcelain squircle.</desc>
+  <defs>
+    <linearGradient id="bg" x1="64" y1="0" x2="64" y2="128"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F2F2F2"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="64" y1="0" x2="64" y2="128"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="back" x1="46" y1="45" x2="112" y2="103"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D2D2D2"/>
+      <stop offset="100%" stop-color="#B6B6B6"/>
+    </linearGradient>
+    <linearGradient id="front" x1="55" y1="24" x2="55" y2="88"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#262626"/>
+      <stop offset="100%" stop-color="#0D0D0D"/>
+    </linearGradient>
+    <filter id="drop" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="3.4"/>
+    </filter>
+  </defs>
+  <path fill="url(#bg)" d="
+    M 45.82 0 H 82.18
+    C 98.05 0 105.98 0 112.64 2.69
+    C 118.78 5.25 122.75 9.22 125.31 15.36
+    C 128 22.02 128 29.95 128 45.82
+    V 82.18
+    C 128 98.05 128 105.98 125.31 112.64
+    C 122.75 118.78 118.78 122.75 112.64 125.31
+    C 105.98 128 98.05 128 82.18 128
+    H 45.82
+    C 29.95 128 22.02 128 15.36 125.31
+    C 9.22 122.75 5.25 118.78 2.69 112.64
+    C 0 105.98 0 98.05 0 82.18
+    V 45.82
+    C 0 29.95 0 22.02 2.69 15.36
+    C 5.25 9.22 9.22 5.25 15.36 2.69
+    C 22.02 0 29.95 0 45.82 0 Z"/>
+  <path fill="none" stroke="url(#rim)" stroke-width="1.2" d="
+    M 46.04 0.75 H 81.96
+    C 97.65 0.75 105.49 0.75 112.07 3.41
+    C 118.14 5.94 122.06 9.86 124.59 15.93
+    C 127.25 22.51 127.25 30.35 127.25 46.04
+    V 81.96
+    C 127.25 97.65 127.25 105.49 124.59 112.07
+    C 122.06 118.14 118.14 122.06 112.07 124.59
+    C 105.49 127.25 97.65 127.25 81.96 127.25
+    H 46.04
+    C 30.35 127.25 22.51 127.25 15.93 124.59
+    C 9.86 122.06 5.94 118.14 3.41 112.07
+    C 0.75 105.49 0.75 97.65 0.75 81.96
+    V 46.04
+    C 0.75 30.35 0.75 22.51 3.41 15.93
+    C 5.94 9.86 9.86 5.94 15.93 3.41
+    C 22.51 0.75 30.35 0.75 46.04 0.75 Z"/>
+  <path fill="url(#back)" d="
+    M 106.81 87.75
+    C 109.88 83.42 111.5 78.5 111.5 73.5
+    C 111.5 57.76 95.83 45 76.5 45
+    C 57.17 45 41.5 57.76 41.5 73.5
+    C 41.5 89.24 57.17 102 76.5 102
+    C 77.31 102 78.13 101.98 78.94 101.93
+    C 87.68 101.43 93.3 101.86 101.7 101.86
+    C 106.6 101.86 109.05 101.72 107.65 98.01
+    C 106.25 94.59 103.17 92.89 106.81 87.75 Z"/>
+  <path fill="#000000" fill-opacity="0.22"
+        transform="translate(1.8, 4)" filter="url(#drop)" d="
+    M 21.59 71.25
+    C 18.26 66.46 16.5 61.03 16.5 55.5
+    C 16.5 38.1 33.51 24 54.5 24
+    C 75.49 24 92.5 38.1 92.5 55.5
+    C 92.5 72.9 75.49 87 54.5 87
+    C 53.62 87 52.73 86.97 51.85 86.92
+    C 42.37 86.37 36.26 86.84 27.14 86.84
+    C 21.82 86.84 19.16 86.69 20.68 82.59
+    C 22.2 78.81 25.5 76.86 21.59 71.25 Z"/>
+  <path fill="url(#front)" d="
+    M 21.59 71.25
+    C 18.26 66.46 16.5 61.03 16.5 55.5
+    C 16.5 38.1 33.51 24 54.5 24
+    C 75.49 24 92.5 38.1 92.5 55.5
+    C 92.5 72.9 75.49 87 54.5 87
+    C 53.62 87 52.73 86.97 51.85 86.92
+    C 42.37 86.37 36.26 86.84 27.14 86.84
+    C 21.82 86.84 19.16 86.69 20.68 82.59
+    C 22.2 78.81 25.5 76.86 21.59 71.25 Z"/>
+  <path fill="#FFFFFF" d="
+    M 55 41.2
+    C 58.04 51.96 58.04 51.96 68.8 55
+    C 58.04 58.04 58.04 58.04 55 68.8
+    C 51.96 58.04 51.96 58.04 41.2 55
+    C 51.96 51.96 51.96 51.96 55 41.2 Z"/>
 </svg>
