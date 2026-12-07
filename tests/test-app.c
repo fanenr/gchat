@@ -2334,10 +2334,7 @@ chat_blank_selection (void)
   GtkWidget *code_scroll = gtk_widget_get_first_child (code_area);
   GtkWidget *code_view =
       gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (code_scroll));
-  GtkWidget *table_scroll = gtk_widget_get_first_child (table_card);
-  GtkWidget *table_vp =
-      gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (table_scroll));
-  GtkWidget *table_box = gtk_viewport_get_child (GTK_VIEWPORT (table_vp));
+  GtkWidget *table_box = gtk_widget_get_first_child (table_card);
   GtkWidget *grid = gtk_widget_get_first_child (table_box);
   GtkWidget *omega_cell = gtk_grid_get_child_at (GTK_GRID (grid), 1, 2);
   g_assert_true (GTK_IS_TEXT_VIEW (code_view));

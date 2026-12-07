@@ -464,10 +464,7 @@ table_wrapping_and_header (void)
              "| a | b | c |\n"
              "| d | e | f |\n");
   GtkWidget *area = gtk_widget_get_first_child (box);
-  GtkWidget *scroller = gtk_widget_get_first_child (area);
-  GtkWidget *viewport =
-      gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (scroller));
-  GtkWidget *card = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+  GtkWidget *card = gtk_widget_get_first_child (area);
   GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (card));
 
   GtkWidget *h_left = gtk_grid_get_child_at (grid, 0, 0);
@@ -491,6 +488,117 @@ table_wrapping_and_header (void)
   g_assert_true (gtk_widget_has_css_class (head_sep, "table-head-sep"));
   g_assert_true (gtk_widget_has_css_class (body_sep, "table-sep"));
   clear_box (box);
+}
+
+static void
+table_height_matches_grid (void)
+{
+  GtkWidget *window = gtk_window_new ();
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_child (GTK_WINDOW (window), box);
+  md_render (
+      GTK_BOX (box),
+      "| 模型 | 计费项 | 截图原价（单位：元 / 百万 tokens） | "
+      "截图原价（单位：$ / 百万 tokens） |\n"
+      "| :--- | :--- | :--- | :--- |\n"
+      "| **MiniMax-M4** | 输入 | 5.00 元 | - |\n"
+      "| | 输出 | 20.00 元 | - |\n"
+      "| | 缓存读取 | 0.30 元 | - |\n"
+      "| **GPT-6.2-Sol (短上下文)** | 输入 | - | $2.00 |\n"
+      "| | 输出 | - | $10.00 |\n"
+      "| | 读取缓存 | - | $0.10 |\n"
+      "| | 写入缓存 | - | $2.50 |\n"
+      "| **GPT-6.2-Sol (长上下文)** | 输入 | - | $4.00 |\n"
+      "| | 输出 | - | $15.00 |\n"
+      "| | 读取缓存 | - | $0.20 |\n"
+      "| | 写入缓存 | - | $5.00 |\n\n"
+      "---\n\n"
+      "After table\n");
+  gtk_widget_realize (window);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+
+  GtkWidget *area = gtk_widget_get_first_child (box);
+  GtkWidget *card = gtk_widget_get_first_child (area);
+  GtkWidget *grid = gtk_widget_get_first_child (card);
+  g_assert_cmpint (gtk_widget_get_request_mode (area), ==,
+                   GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH);
+
+  static const int widths[] = { 680, 500 };
+  for (guint i = 0; i < G_N_ELEMENTS (widths); i++)
+    {
+      int w = widths[i];
+      int box_min = 0, box_nat = 0;
+      gtk_widget_measure (box, GTK_ORIENTATION_VERTICAL, w, &box_min, &box_nat,
+                          NULL, NULL);
+      gtk_widget_allocate (box, w, box_nat, -1, NULL);
+
+      int area_min = 0, area_nat = 0;
+      int card_min = 0, card_nat = 0;
+      gtk_widget_measure (area, GTK_ORIENTATION_VERTICAL, w, &area_min,
+                          &area_nat, NULL, NULL);
+      gtk_widget_measure (card, GTK_ORIENTATION_VERTICAL, w, &card_min,
+                          &card_nat, NULL, NULL);
+      g_assert_cmpint (area_min, ==, card_min);
+      g_assert_cmpint (area_nat, ==, card_nat);
+
+      graphene_rect_t area_bounds, grid_bounds;
+      g_assert_true (gtk_widget_compute_bounds (area, box, &area_bounds));
+      g_assert_true (gtk_widget_compute_bounds (grid, area, &grid_bounds));
+      /* Only the 1 px trailing rule plus its 4 px bottom margin sits below. */
+      g_assert_cmpfloat (area_bounds.size.height - grid_bounds.size.height, <=,
+                         10.0f);
+    }
+
+  clear_box (box);
+  gtk_window_set_child (GTK_WINDOW (window), NULL);
+  gtk_window_destroy (GTK_WINDOW (window));
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+}
+
+static void
+table_wide_horizontal_scroll (void)
+{
+  GtkWidget *window = gtk_window_new ();
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_child (GTK_WINDOW (window), box);
+  md_render (
+      GTK_BOX (box),
+      "| Col 1 | Col 2 | Col 3 | Col 4 | Col 5 | Col 6 | Col 7 | Col 8 |\n"
+      "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n"
+      "| Value 100 | Value 200 | Value 300 | Value 400 | "
+      "Value 500 | Value 600 | Value 700 | Value 800 |\n");
+  gtk_widget_realize (window);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+
+  GtkWidget *area = gtk_widget_get_first_child (box);
+  GtkWidget *card = gtk_widget_get_first_child (area);
+  int box_min = 0, box_nat = 0;
+  gtk_widget_measure (box, GTK_ORIENTATION_VERTICAL, 500, &box_min, &box_nat,
+                      NULL, NULL);
+  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
+
+  MdHScrollPrivate *priv = md_hscroll_get_instance_private ((MdHScroll *) area);
+  g_assert_cmpfloat (gtk_adjustment_get_page_size (priv->hadjustment), ==, 500);
+  g_assert_cmpfloat (gtk_adjustment_get_upper (priv->hadjustment), >, 500);
+
+  gtk_adjustment_set_value (priv->hadjustment, 80);
+  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
+  graphene_rect_t card_bounds;
+  g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
+  g_assert_cmpfloat (card_bounds.origin.x, ==, -80.0f);
+
+  clear_box (box);
+  gtk_window_set_child (GTK_WINDOW (window), NULL);
+  gtk_window_destroy (GTK_WINDOW (window));
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
 }
 
 static void
@@ -568,11 +676,8 @@ table_cells (gconstpointer data)
       g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
   md_render (GTK_BOX (box), test->markdown);
   GtkWidget *area = gtk_widget_get_first_child (box);
-  GtkWidget *scroller = gtk_widget_get_first_child (area);
-  g_assert_true (GTK_IS_SCROLLED_WINDOW (scroller));
-  GtkWidget *viewport =
-      gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (scroller));
-  GtkWidget *card = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+  g_assert_true (G_TYPE_CHECK_INSTANCE_TYPE (area, md_hscroll_get_type ()));
+  GtkWidget *card = gtk_widget_get_first_child (area);
   GtkWidget *grid = gtk_widget_get_first_child (card);
   g_assert_true (GTK_IS_GRID (grid));
   GtkWidget *header = gtk_grid_get_child_at (GTK_GRID (grid), 0, 0);
@@ -600,10 +705,7 @@ table_outer_margins (void)
       g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
   md_render (GTK_BOX (box), "| one | two | three |\n| --- | --- | --- |\n");
   GtkWidget *area = gtk_widget_get_first_child (box);
-  GtkWidget *scroller = gtk_widget_get_first_child (area);
-  GtkWidget *viewport =
-      gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (scroller));
-  GtkWidget *card = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+  GtkWidget *card = gtk_widget_get_first_child (area);
   GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (card));
   GtkWidget *first = gtk_grid_get_child_at (grid, 0, 0);
   GtkWidget *middle = gtk_grid_get_child_at (grid, 1, 0);
@@ -1078,6 +1180,10 @@ main (int    argc,
   g_test_add_func ("/markdown/table/outer-margins", table_outer_margins);
   g_test_add_func ("/markdown/table/wrapping-and-header",
                    table_wrapping_and_header);
+  g_test_add_func ("/markdown/table/height-matches-grid",
+                   table_height_matches_grid);
+  g_test_add_func ("/markdown/table/wide-horizontal-scroll",
+                   table_wide_horizontal_scroll);
   static const TextCase lists[] = {
     { "1. **问答与解释**\n   解释概念，分析问题。\n\n2. **写作与润色**\n   "
       "写文章，修改表达。\n",

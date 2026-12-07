@@ -317,6 +317,26 @@ horizontal_scroll (GtkEventControllerScroll *controller G_GNUC_UNUSED,
   return GDK_EVENT_STOP;
 }
 
+static void
+attach_horizontal_scroll (GtkWidget     *widget,
+                          GtkAdjustment *adjustment)
+{
+  HorizontalScroll *scroll = g_new0 (HorizontalScroll, 1);
+  scroll->adjustment = adjustment;
+  GtkEventController *controller = gtk_event_controller_scroll_new (
+      GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+  gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
+  g_signal_connect (controller, "scroll-begin",
+                    G_CALLBACK (horizontal_scroll_begin), scroll);
+  g_signal_connect (controller, "scroll", G_CALLBACK (horizontal_scroll),
+                    scroll);
+  g_signal_connect (controller, "scroll-end",
+                    G_CALLBACK (horizontal_scroll_end), scroll);
+  g_object_set_data_full (G_OBJECT (widget), "horizontal-scroll", scroll,
+                          g_free);
+  gtk_widget_add_controller (widget, controller);
+}
+
 static GtkWidget *
 horizontal_scroll_area (GtkWidget *child)
 {
@@ -327,21 +347,181 @@ horizontal_scroll_area (GtkWidget *child)
                                   GTK_POLICY_NEVER);
   gtk_scrolled_window_set_child (scroller, child);
   gtk_box_append (GTK_BOX (area), GTK_WIDGET (scroller));
-
-  HorizontalScroll *scroll = g_new0 (HorizontalScroll, 1);
-  scroll->adjustment = gtk_scrolled_window_get_hadjustment (scroller);
-  GtkEventController *controller = gtk_event_controller_scroll_new (
-      GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
-  gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
-  g_signal_connect (controller, "scroll-begin",
-                    G_CALLBACK (horizontal_scroll_begin), scroll);
-  g_signal_connect (controller, "scroll", G_CALLBACK (horizontal_scroll),
-                    scroll);
-  g_signal_connect (controller, "scroll-end",
-                    G_CALLBACK (horizontal_scroll_end), scroll);
-  g_object_set_data_full (G_OBJECT (area), "horizontal-scroll", scroll, g_free);
-  gtk_widget_add_controller (area, controller);
+  attach_horizontal_scroll (area,
+                            gtk_scrolled_window_get_hadjustment (scroller));
   return area;
+}
+
+/* Horizontal-only scroll container that preserves height-for-width measurement.
+   GtkScrolledWindow with hpolicy != NEVER drops for_size when measuring
+   vertical height, inflating wrapping grids to single-character width. */
+#define TABLE_MIN_COL_WIDTH 120
+
+typedef struct
+{
+  GtkWidget parent_instance;
+} MdHScroll;
+
+typedef GtkWidgetClass MdHScrollClass;
+
+typedef struct
+{
+  GtkWidget     *child;
+  GtkAdjustment *hadjustment;
+
+  int            min_content_width;
+  gboolean       allocating;
+} MdHScrollPrivate;
+
+static GType md_hscroll_get_type (void);
+
+G_DEFINE_TYPE_WITH_PRIVATE (MdHScroll, md_hscroll, GTK_TYPE_WIDGET)
+
+static int
+md_hscroll_content_width (MdHScrollPrivate *priv,
+                          int               for_size,
+                          int               min_w,
+                          int               nat_w)
+{
+  int floor_w =
+      priv->min_content_width > 0 ? MIN (nat_w, priv->min_content_width) : 0;
+  int min_scroll_w = MAX (min_w, floor_w);
+  return for_size >= 0 ? MAX (for_size, min_scroll_w) : MAX (min_w, nat_w);
+}
+
+static GtkSizeRequestMode
+md_hscroll_get_request_mode (GtkWidget *widget)
+{
+  MdHScrollPrivate *priv =
+      md_hscroll_get_instance_private ((MdHScroll *) widget);
+  if (priv->child != NULL && gtk_widget_should_layout (priv->child))
+    return gtk_widget_get_request_mode (priv->child);
+  return GTK_SIZE_REQUEST_CONSTANT_SIZE;
+}
+
+static void
+md_hscroll_measure (GtkWidget      *widget,
+                    GtkOrientation  orientation,
+                    int             for_size,
+                    int            *minimum,
+                    int            *natural,
+                    int            *minimum_baseline,
+                    int            *natural_baseline)
+{
+  MdHScrollPrivate *priv =
+      md_hscroll_get_instance_private ((MdHScroll *) widget);
+  *minimum = 0;
+  *natural = 0;
+  *minimum_baseline = -1;
+  *natural_baseline = -1;
+
+  if (priv->child == NULL || !gtk_widget_should_layout (priv->child) ||
+      orientation == GTK_ORIENTATION_HORIZONTAL)
+    {
+      return;
+    }
+
+  int min_w = 0, nat_w = 0;
+  gtk_widget_measure (priv->child, GTK_ORIENTATION_HORIZONTAL, -1, &min_w,
+                      &nat_w, NULL, NULL);
+  int child_w = md_hscroll_content_width (priv, for_size, min_w, nat_w);
+  gtk_widget_measure (priv->child, GTK_ORIENTATION_VERTICAL, child_w, minimum,
+                      natural, NULL, NULL);
+}
+
+static void
+md_hscroll_size_allocate (GtkWidget *widget,
+                          int        width,
+                          int        height,
+                          int        baseline G_GNUC_UNUSED)
+{
+  MdHScrollPrivate *priv =
+      md_hscroll_get_instance_private ((MdHScroll *) widget);
+  if (priv->child == NULL || !gtk_widget_should_layout (priv->child))
+    return;
+
+  int min_w = 0, nat_w = 0;
+  gtk_widget_measure (priv->child, GTK_ORIENTATION_HORIZONTAL, -1, &min_w,
+                      &nat_w, NULL, NULL);
+  int child_w = md_hscroll_content_width (priv, width, min_w, nat_w);
+
+  int min_h = 0;
+  gtk_widget_measure (priv->child, GTK_ORIENTATION_VERTICAL, child_w, &min_h,
+                      NULL, NULL, NULL);
+  int child_h = MAX (height, min_h);
+
+  double max_offset = MAX (0.0, (double) (child_w - width));
+  double value =
+      CLAMP (gtk_adjustment_get_value (priv->hadjustment), 0.0, max_offset);
+  priv->allocating = TRUE;
+  gtk_adjustment_configure (priv->hadjustment, value, 0.0, child_w, width * 0.1,
+                            width * 0.9, width);
+  priv->allocating = FALSE;
+
+  double offset = gtk_adjustment_get_value (priv->hadjustment);
+  GskTransform *transform = NULL;
+  if (offset != 0.0)
+    {
+      float dx = (float) -round (offset);
+      transform = gsk_transform_translate (NULL, &GRAPHENE_POINT_INIT (dx, 0));
+    }
+  gtk_widget_allocate (priv->child, child_w, child_h, -1, transform);
+}
+
+static void
+md_hscroll_adjustment_changed (GtkAdjustment *adjustment G_GNUC_UNUSED,
+                               MdHScroll     *self)
+{
+  MdHScrollPrivate *priv = md_hscroll_get_instance_private (self);
+  if (!priv->allocating)
+    gtk_widget_queue_allocate (GTK_WIDGET (self));
+}
+
+static void
+md_hscroll_dispose (GObject *object)
+{
+  MdHScrollPrivate *priv =
+      md_hscroll_get_instance_private ((MdHScroll *) object);
+  g_clear_pointer (&priv->child, gtk_widget_unparent);
+  G_OBJECT_CLASS (md_hscroll_parent_class)->dispose (object);
+  if (priv->hadjustment != NULL)
+    {
+      g_signal_handlers_disconnect_by_func (
+          priv->hadjustment, md_hscroll_adjustment_changed, object);
+      g_clear_object (&priv->hadjustment);
+    }
+}
+
+static void
+md_hscroll_class_init (MdHScrollClass *klass)
+{
+  G_OBJECT_CLASS (klass)->dispose = md_hscroll_dispose;
+  GTK_WIDGET_CLASS (klass)->get_request_mode = md_hscroll_get_request_mode;
+  GTK_WIDGET_CLASS (klass)->measure = md_hscroll_measure;
+  GTK_WIDGET_CLASS (klass)->size_allocate = md_hscroll_size_allocate;
+}
+
+static void
+md_hscroll_init (MdHScroll *self)
+{
+  MdHScrollPrivate *priv = md_hscroll_get_instance_private (self);
+  gtk_widget_set_overflow (GTK_WIDGET (self), GTK_OVERFLOW_HIDDEN);
+  priv->hadjustment = g_object_ref_sink (gtk_adjustment_new (0, 0, 0, 0, 0, 0));
+  g_signal_connect (priv->hadjustment, "value-changed",
+                    G_CALLBACK (md_hscroll_adjustment_changed), self);
+  attach_horizontal_scroll (GTK_WIDGET (self), priv->hadjustment);
+}
+
+static GtkWidget *
+md_hscroll_new (GtkWidget *child,
+                int        min_content_width)
+{
+  MdHScroll *self = g_object_new (md_hscroll_get_type (), NULL);
+  MdHScrollPrivate *priv = md_hscroll_get_instance_private (self);
+  priv->child = child;
+  priv->min_content_width = min_content_width;
+  gtk_widget_set_parent (child, GTK_WIDGET (self));
+  return GTK_WIDGET (self);
 }
 
 static gboolean
@@ -2094,10 +2274,7 @@ on_enter_block (MD_BLOCKTYPE type,
           {
             GtkWidget *area =
                 gtk_widget_get_last_child (GTK_WIDGET (ctx->box));
-            GtkScrolledWindow *scroller =
-                GTK_SCROLLED_WINDOW (gtk_widget_get_first_child (area));
-            GtkWidget *viewport = gtk_scrolled_window_get_child (scroller);
-            GtkWidget *card = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+            GtkWidget *card = gtk_widget_get_first_child (area);
             gtk_box_append (GTK_BOX (card), rule);
             if (ctx->record_widgets != NULL)
               g_ptr_array_add (ctx->record_widgets, rule);
@@ -2138,7 +2315,8 @@ on_enter_block (MD_BLOCKTYPE type,
         ctx->col_count = table != NULL ? table->col_count : 1;
         ctx->row_slot = 0;
         gtk_box_append (GTK_BOX (card), GTK_WIDGET (ctx->grid));
-        GtkWidget *area = horizontal_scroll_area (card);
+        int min_width = (int) MIN (ctx->col_count, 32u) * TABLE_MIN_COL_WIDTH;
+        GtkWidget *area = md_hscroll_new (card, min_width);
         gtk_widget_add_css_class (area, "table-card");
         append_card (ctx, area);
       }
