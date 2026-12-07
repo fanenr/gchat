@@ -89,6 +89,10 @@
 
 [Flatpak 清单](../packaging/flatpak/io.github.fanenr.gchat.yml)基于 GNOME SDK 51 构建，传入 `-Dflatpak=true` 与 `/app` 前缀，并从带校验和的归档编译 `md4c`。沙箱开放网络访问、Wayland/X11 显示、文件选择与链接打开门户，以及宿主机目录 `xdg-data/gchat` 与 `xdg-config/gchat`。因此，Flatpak 版与原生构建共用同一份数据库和配置文件。
 
+### 依赖版本检查
+
+`packaging/check-deps.py` 查询上游发布元数据，统一检查 macOS 依赖清单（`packaging/macos/deps.py`）和 Flatpak 清单（`gnome-runtime` 与 `md4c`）。默认跟踪稳定分支（跳过开发版，对 OpenSSL 3.5 等 LTS 系列保持同分支跟踪并在备注中提示新主线）。传入 `--update` 时，脚本将新归档下载到 `.cache/macos/downloads/`，在存在上游校验和文件时执行双重校验，再回写对应清单（支持 `--dry-run` 预览，以及 `--include-mainline` 和 `--include-runtime` 显式放开跨主线与运行时升级）。
+
 ## 测试
 
 `tests/` 下的回归测试在临时目录运行，不访问外部网络：

@@ -89,6 +89,10 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 The [Flatpak manifest](../packaging/flatpak/io.github.fanenr.gchat.yml) builds against GNOME SDK 51 with `-Dflatpak=true` and prefix `/app`, compiling `md4c` from a checksummed archive. The sandbox allows network access, Wayland/X11 display, desktop portals for file picking and URI opening, and host paths `xdg-data/gchat` and `xdg-config/gchat`. Flatpak and native builds therefore share the same database and configuration.
 
+### Dependency checks
+
+`packaging/check-deps.py` queries upstream release metadata for all pinned macOS archives (`packaging/macos/deps.py`) and the Flatpak manifest (`gnome-runtime` and `md4c`). By default it tracks stable branches (skipping development releases and pinning LTS series such as OpenSSL 3.5 while reporting newer mainlines). Passing `--update` downloads updated archives into `.cache/macos/downloads/`, verifies upstream checksums when published, and rewrites the manifest files (`--dry-run` previews without modifying files; `--include-mainline` and `--include-runtime` opt into cross-series and runtime upgrades).
+
 ## Tests
 
 The regression suite in `tests/` runs against temporary directories with no external network access:
