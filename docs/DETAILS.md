@@ -9,13 +9,18 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 | Path | Responsibility |
 | --- | --- |
 | `meson.build` | Project version, build targets, and dependencies |
-| `main.c` | Window, sidebar, message list, settings dialog, HTTP/SSE lifecycle, and quit flow |
-| `md.c` / `md.h` | `md4c` Markdown parser, native GTK4 widget renderer, code cards, tables, and remote image loader |
-| `store.c` / `store.h` | SQLite session storage, schema migrations, process lock, and atomic `config.json` writes |
+| `main.c`, `app.c`, `app-private.h` | Process entry, window shell, sidebar, search, input box, and quit flow |
+| `chat-view.c` | Message bubbles, citations, lazy usage popovers, windowed rendering, and message navigator |
+| `selection.c` | Smooth auto-follow, scrollbar fade, macOS scroll and click guards, blank-area selection, and input auto-fit |
+| `image-cache.c` | Attachment decode/validation, bounded LRU texture/metadata caches, and image import/paste |
+| `net.c` | `libsoup3` HTTP/SSE streaming, worker-thread request encoding, context estimation, and compression |
+| `settings.c` | Settings dialog, API key and prompt editors, theme/font CSS, and usage/balance page |
+| `md.h`, `md-private.h`, `md-widgets.c`, `md-view.c`, `md-stream.c` | `md4c` Markdown renderer, code cards, tables, remote images, and incremental streaming engine |
+| `store.c` / `store.h` | Atomically refcounted `Message` model, SQLite v1 storage, process lock, and cached `config.json` access |
 | `i18n.c` / `i18n.h` | Startup locale matching and `gettext` setup |
 | `macos-bundle.c` / `macos-bundle.h` | Resource, locale, icon, and TLS trust store setup inside a macOS `.app` bundle |
 | `ui/` | Blueprint UI definitions, CSS styles, and `GResource` manifest |
-| `po/` | `gettext` template (`POTFILES`) and Simplified Chinese catalog (`zh_CN.po`) |
+| `po/` | `gettext` source list (`POTFILES`), template (`gchat.pot`), and Simplified Chinese catalog (`zh_CN.po`) |
 | `packaging/` | macOS build and DMG packaging scripts and Linux Flatpak manifest and metadata |
 | `tests/` | Regression suites (`test-app.c`, `test-store.c`, `test-md.c`, `test-i18n.c`) |
 
@@ -23,8 +28,8 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 ### Requests and streaming
 
-- **SSE streaming**: `main.c` reads SSE streams asynchronously over `libsoup3`. It joins multi-line `data:` fields and dispatches each event on a blank line. On each GTK frame clock tick, `gchat` paces buffered reasoning and answer deltas along UTF-8 boundaries and feeds incremental Markdown updates to `md.c`: committed blocks stay frozen, active prose updates in place with temporary inline-marker closure and a drawn trailing caret, and open fenced code blocks stream directly into a live `GtkSourceView` card. Normal sends append new bubbles without rebuilding prior history, reasoning collapses smoothly via `GtkRevealer`, and auto-follow eases downward with exponential damping without waking a faded scrollbar.
-- **History payload**: Each request sends the effective system prompt, any summary, and all uncovered user and assistant messages (including images) in order. Without a summary, `gchat` sends the full history up to the current turn. Requests exclude unsent drafts and saved `reasoning_content`.
+- **SSE streaming**: `net.c` reads SSE streams asynchronously over `libsoup3`. It joins multi-line `data:` fields and dispatches each event on a blank line. On each GTK frame clock tick, `gchat` paces buffered reasoning and answer deltas along UTF-8 boundaries and feeds incremental Markdown updates to `md-stream.c`: committed blocks stay frozen, active prose updates in place with temporary inline-marker closure and a drawn trailing caret, and open fenced code blocks stream directly into a live `GtkSourceView` card. Normal sends append new bubbles without rebuilding prior history, reasoning collapses smoothly via `GtkRevealer`, and auto-follow eases downward with exponential damping without waking a faded scrollbar.
+- **History payload**: Each request sends the effective system prompt, any summary, and all uncovered user and assistant messages (including images) in order. Without a summary, `gchat` sends the full history up to the current turn. Requests exclude unsent drafts and saved `reasoning_content`. When a request includes image attachments, `gchat` encodes the payload on a `GTask` worker thread from a thread-exclusive snapshot.
 - **User metadata**: This setting is off by default. When enabled, `gchat` stores a `latest_reminder` string with each new user message and sends it before that message. The string contains the local date, weekday, `App`, and active interface language, with an empty location. When disabled, `gchat` omits all `latest_reminder` entries. Older messages without `latest_reminder` stay empty, including when regenerated.
 - **Web search and page reading**: Available on `deepseek-flash` only. When enabled, DeepSeek can run server-side search and page-reading tools. During streaming, `gchat` shows tool progress and renders deduplicated HTTP/HTTPS citations in a collapsed disclosure below the reply. Subsequent `deepseek-flash` requests replay `server_tool_calls` to keep previously read pages in context.
 - **Automatic titles**: On the first turn of an untitled `deepseek-flash` session, `gchat` sets a provisional title from the first line of user text. If the stream finishes with a server-generated title, `gchat` replaces the provisional title.
@@ -43,7 +48,7 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 ### Markdown and media
 
-- **Native widget tree**: `md.c` parses CommonMark and GFM extensions via `md4c` into native GTK4 widgets (`GtkTextView` for prose, `GtkGrid` for tables, and `GtkSourceView` inside cards for code blocks). Dragging from blank margins or gaps in the chat viewport starts text selection in the corresponding text widget and clears existing selections on click.
+- **Native widget tree**: `md-view.c` and `md-widgets.c` parse CommonMark and GFM extensions via `md4c` into native GTK4 widgets (`GtkTextView` for prose, `GtkGrid` for tables, and `GtkSourceView` inside cards for code blocks). Dragging from blank margins or gaps in the chat viewport starts text selection in the corresponding text widget and clears existing selections on click.
 - **Remote images**: `gchat` fetches HTTPS images outside tables asynchronously without API credentials and without following redirects. External links open only `http`, `https`, and `mailto` URIs.
 - **Image input**: On `deepseek-flash`, users can attach PNG, JPEG, GIF, and WebP images via the file picker or clipboard paste. `gchat` copies accepted files into `attachments/` by UUID and removes unreferenced files after a successful database load at startup.
 
@@ -57,7 +62,8 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 - Each session stores its own message list, reasoning history, normal draft, and edit draft.
 - Starting a new session reuses an existing blank session (untitled, unpinned, without messages, drafts, attachments, or a custom system prompt) instead of creating another one.
-- Typing triggers a debounced save after 750 ms. Switching sessions, sending a message, or closing the window flushes changes immediately in one SQLite transaction.
+- Typing triggers a debounced save after 750 ms; metadata edits update only `chats` without touching `messages`, and message mutations upsert or trim only modified rows in `messages`. Switching sessions, sending a message, or closing the window flushes changes immediately in one SQLite transaction.
+- Startup loads metadata for all sessions and messages only for the active session. Long sessions render a window of the most recent messages first and prepend earlier turns automatically on scroll-up or navigation jump; inactive persisted sessions unload their message arrays beyond an LRU resident limit, reload on demand, and search directly against `messages.content` in SQLite.
 - Editing or forking a message preserves image references. `gchat` leaves prior history unchanged until the edited message is sent.
 - The message navigator lists the user messages currently shown in the session in order. Search matches the full text of each message. Jumping to an earlier turn pauses auto-follow; **Jump to latest** resumes it.
 
@@ -89,7 +95,7 @@ The regression suite in `tests/` runs against temporary directories with no exte
 
 - `test-app.c`: SSE framing, streaming lifecycle, request payload generation, web search, auto-title, image validation, and session state transitions.
 - `test-store.c`: SQLite initialization, migrations, transactional saves, process lock, attachment cleanup, and `config.json` handling.
-- `test-md.c`: Markdown widget rendering, code blocks, table markup, link filtering, and image helpers.
+- `test-md.c`: Markdown widget rendering, incremental streaming, code blocks, table markup, link filtering, and image helpers.
 - `test-i18n.c`: Locale resolution, fallback rules, and catalog loading.
 
 ## Known limits
@@ -100,5 +106,5 @@ The regression suite in `tests/` runs against temporary directories with no exte
 - Syntax highlighting matches `GtkSourceView` language IDs and a fixed alias map (such as `javascript` → `js` and `csharp` → `c-sharp`). Unknown languages render as plain text.
 - The SSE parser targets DeepSeek's JSON stream and `[DONE]` sentinel rather than arbitrary SSE streams.
 - HTML entity decoding covers numeric entities and a fixed table of common named entities.
-- Drag-and-drop image import is not implemented. Encoding large image histories runs on the UI thread.
+- Drag-and-drop image import is not implemented.
 - Because draft autosave uses a 750 ms debounce, a crash or `SIGKILL` loses uncommitted edits and in-flight stream output.

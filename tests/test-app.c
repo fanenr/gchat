@@ -2,23 +2,24 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-/* Test internal state transitions directly instead of widening the app
-   interface for tests. */
 #include "config.h"
 
-#define main gchat_main
-#include "../main.c"
-#undef main
+#include "app-private.h"
+#include "i18n.h"
+
+#include <glib/gstdio.h>
+#include <math.h>
+#include <string.h>
 
 static gboolean have_display;
 static gchar *test_dir;
 
 static gchar *
-request_body (guint        turns,
-              JsonObject  *extra,
-              gboolean     request_title,
-              gsize       *len,
-              GError     **error)
+request_body (guint          turns,
+              const Message *extra,
+              gboolean       request_title,
+              gsize         *len,
+              GError       **error)
 {
   return chat_request_body (context_prefix (app->chat, turns), turns, extra,
                             request_title, len, error);
@@ -28,11 +29,11 @@ static void
 add_message (const gchar *role,
              const gchar *content)
 {
-  g_autoptr (JsonObject) msg = json_object_new ();
-  json_object_set_string_member (msg, "role", role);
-  json_object_set_string_member (msg, "content", content);
-  json_array_add_object_element (app->chat->messages,
-                                 g_steal_pointer (&msg));
+  guint idx = app->chat->messages->len;
+  MessageRole r = g_str_equal (role, "user") ? MESSAGE_ROLE_USER
+                                             : MESSAGE_ROLE_ASSISTANT;
+  g_ptr_array_add (app->chat->messages, message_new (r, content));
+  chat_dirty_messages (app->chat, idx);
 }
 
 static void
@@ -67,16 +68,18 @@ teardown (void)
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  cancel_ui_updates ();
   app->closing = TRUE;
+  cancel_ui_updates ();
   if (app->window != NULL)
     {
       gtk_window_destroy (GTK_WINDOW (app->window));
+      cancel_ui_updates ();
       g_object_unref (app->window);
     }
   g_clear_object (&app->cancel);
   g_clear_object (&app->image_cancel);
   g_clear_object (&app->session);
+  g_clear_pointer (&app->reply_stream, md_stream_free);
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);
   sqlite3_close (app->db);
@@ -87,12 +90,12 @@ teardown (void)
   g_free (app->api_key);
   g_free (app->default_system_prompt);
   g_free (app->kill_text);
+  g_free (app->reply_title);
   g_free (app->reply_usage_model);
   g_queue_clear_full (&app->pending_toasts, g_object_unref);
+  clear_image_caches ();
   g_free (app);
   app = NULL;
-  chat_stick = (Stick){ 0 };
-  input_stick = (Stick){ 0 };
   g_autofree gchar *path = store_session_path ();
   g_unlink (path);
 }
@@ -116,9 +119,9 @@ static void
 begin_reply (gboolean reasoning)
 {
   add_message ("assistant", "");
-  app->reply_msg = json_array_get_object_element (app->chat->messages, 2);
+  app->reply_msg = g_ptr_array_index (app->chat->messages, 2);
   app->reply_bubble = bubble_new ("assistant");
-  app->reply_body = g_object_get_data (G_OBJECT (app->reply_bubble), "body");
+  app->reply_body = bubble_state (app->reply_bubble)->body;
   app->reply_label = gtk_label_new ("…");
   gtk_box_append (GTK_BOX (app->reply_body), app->reply_label);
   app->cancel = g_cancellable_new ();
@@ -217,8 +220,8 @@ sse_stream (gconstpointer data)
   while (app->busy)
     g_main_context_iteration (NULL, TRUE);
 
-  JsonObject *reply = json_array_get_object_element (app->chat->messages, 2);
-  g_assert_cmpstr (json_object_get_string_member (reply, "content"), ==,
+  const Message *reply = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_cmpstr (reply->content, ==,
                    GPOINTER_TO_INT (data) == 0 ? "你好!" : "kept");
   teardown ();
 }
@@ -243,7 +246,7 @@ sse_cancel_pending (void)
   g_cancellable_cancel (app->cancel);
   while (app->busy)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 2);
+  g_assert_cmpuint (app->chat->messages->len, ==, 2);
 
   GDataInputStream *weak_lines = lines;
   g_object_add_weak_pointer (G_OBJECT (lines), (gpointer *) &weak_lines);
@@ -303,9 +306,9 @@ stream_frame_batch (void)
   end_stream ();
   g_assert_cmpuint (app->stream_tick, ==, 0);
   g_assert_null (app->reply_stream);
-  JsonObject *reply = json_array_get_object_element (app->chat->messages, 2);
-  g_assert_cmpstr (member_string (reply, "content"), ==, "one **two** three");
-  g_assert_cmpstr (member_string (reply, "reasoning"), ==, "甲乙丙");
+  const Message *reply = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_cmpstr (reply->content, ==, "one **two** three");
+  g_assert_cmpstr (reply->reasoning, ==, "甲乙丙");
   GtkTextIter start, end;
   gtk_text_buffer_get_bounds (reason, &start, &end);
   g_autofree gchar *shown = gtk_text_buffer_get_text (reason, &start, &end,
@@ -357,17 +360,17 @@ stream_smooth_scroll (void)
   if (!setup_ui ())
     return;
 
-  gtk_adjustment_configure (chat_stick.adj, 100.0, 0.0, 400.0, 10.0, 100.0,
+  gtk_adjustment_configure (app->chat_stick.adj, 100.0, 0.0, 400.0, 10.0, 100.0,
                             200.0);
-  chat_stick.follow = TRUE;
-  chat_stick.smooth_time = 1000000;
+  app->chat_stick.follow = TRUE;
+  app->chat_stick.smooth_time = 1000000;
 
   /* Exponential damping eases toward the bottom (upper - page_size = 200). */
-  g_assert_true (stick_smooth_step (&chat_stick, 1016667));
-  gdouble mid = gtk_adjustment_get_value (chat_stick.adj);
+  g_assert_true (stick_smooth_step (&app->chat_stick, 1016667));
+  gdouble mid = gtk_adjustment_get_value (app->chat_stick.adj);
   g_assert_cmpfloat (mid, >, 100.0);
   g_assert_cmpfloat (mid, <, 200.0);
-  g_assert_true (chat_stick.follow);
+  g_assert_true (app->chat_stick.follow);
 
   /* Keep stepping until it snaps cleanly to the bottom. */
   gint64 now = 1016667;
@@ -375,21 +378,21 @@ stream_smooth_scroll (void)
   for (guint i = 0; i < 60 && more; i++)
     {
       now += 16667;
-      more = stick_smooth_step (&chat_stick, now);
+      more = stick_smooth_step (&app->chat_stick, now);
     }
   g_assert_false (more);
-  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (chat_stick.adj),
-                                  200.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon (
+      gtk_adjustment_get_value (app->chat_stick.adj), 200.0, 1e-6);
 
   /* Streaming auto-follow must not reveal a faded scrollbar. */
   app->busy = TRUE;
   gtk_widget_add_css_class (app->chat_bar, "faded");
-  gtk_adjustment_set_upper (chat_stick.adj, 500.0);
+  gtk_adjustment_set_upper (app->chat_stick.adj, 500.0);
   g_assert_true (gtk_widget_has_css_class (app->chat_bar, "faded"));
 
   /* A user scroll immediately cancels follow and reveals the scrollbar. */
-  gtk_adjustment_set_value (chat_stick.adj, 150.0);
-  g_assert_false (chat_stick.follow);
+  gtk_adjustment_set_value (app->chat_stick.adj, 150.0);
+  g_assert_false (app->chat_stick.follow);
   g_assert_false (gtk_widget_has_css_class (app->chat_bar, "faded"));
   app->busy = FALSE;
   teardown ();
@@ -407,16 +410,11 @@ stream_append_preserves_history (void)
   g_assert_nonnull (first);
   g_assert_nonnull (second);
 
-  g_autoptr (JsonObject) extra = json_object_new ();
-  json_object_set_string_member (extra, "role", "user");
-  json_object_set_string_member (extra, "content", "follow-up question");
+  g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER,
+                                           "follow-up question");
   g_assert_true (commit_message (extra));
-  g_autoptr (JsonObject) assistant_msg = json_object_new ();
-  json_object_set_string_member (assistant_msg, "role", "assistant");
-  json_object_set_string_member (assistant_msg, "content", "");
-  JsonObject *reply_msg = assistant_msg;
-  json_array_add_object_element (app->chat->messages,
-                                 g_steal_pointer (&assistant_msg));
+  Message *reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  g_ptr_array_add (app->chat->messages, reply_msg);
   prepare_reply_ui (reply_msg, FALSE);
   set_busy (TRUE);
 
@@ -429,7 +427,7 @@ stream_append_preserves_history (void)
   g_assert_true (gtk_widget_get_next_sibling (third) == app->reply_bubble);
 
   /* The prior assistant bubble must no longer have a regenerate button. */
-  GtkWidget *actions = g_object_get_data (G_OBJECT (second), "actions");
+  GtkWidget *actions = bubble_state (second)->actions;
   for (GtkWidget *btn = gtk_widget_get_first_child (actions); btn != NULL;
        btn = gtk_widget_get_next_sibling (btn))
     {
@@ -445,12 +443,11 @@ stream_append_preserves_history (void)
 static void
 assert_reasoning_saved (void)
 {
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 3);
-  JsonObject *msg = json_array_get_object_element (app->chat->messages, 2);
-  g_assert_cmpstr (json_object_get_string_member (msg, "content"), ==, "");
-  g_assert_cmpstr (json_object_get_string_member (msg, "reasoning"), ==,
-                   "已收到的推理");
-  g_assert_cmpfloat (json_object_get_double_member (msg, "duration"), >=, 1);
+  g_assert_cmpuint (app->chat->messages->len, ==, 3);
+  const Message *msg = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_cmpstr (msg->content, ==, "");
+  g_assert_cmpstr (msg->reasoning, ==, "已收到的推理");
+  g_assert_cmpfloat (msg->duration, >=, 1);
   g_assert_false (app->busy);
 
   g_autofree gchar *current = NULL;
@@ -461,9 +458,8 @@ assert_reasoning_saved (void)
       store_load (app->db, &current, &model, &effort, &error);
   g_assert_no_error (error);
   Chat *chat = g_ptr_array_index (chats, 0);
-  msg = json_array_get_object_element (chat->messages, 2);
-  g_assert_cmpstr (json_object_get_string_member (msg, "reasoning"), ==,
-                   "已收到的推理");
+  msg = g_ptr_array_index (chat->messages, 2);
+  g_assert_cmpstr (msg->reasoning, ==, "已收到的推理");
 }
 
 static void
@@ -623,7 +619,7 @@ web_stream (void)
   while (app->busy && app->answer->len == 0)
     g_main_context_iteration (NULL, TRUE);
   g_assert_true (app->busy);
-  g_assert_false (json_object_has_member (app->reply_msg, "server_tool_calls"));
+  g_assert_null (app->reply_msg->server_tool_calls);
   while (app->busy)
     g_main_context_iteration (NULL, TRUE);
   g_assert_cmpuint (app->web_searches, ==, 0);
@@ -645,11 +641,16 @@ web_stream (void)
   g_assert_false (json_object_has_member (sent, "annotations"));
   g_assert_cmpstr (json_object_get_string_member (sent, "content"), ==,
                    "Answer");
-  JsonObject *saved = json_array_get_object_element (app->chat->messages, 2);
+  const Message *saved = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_nonnull (saved->server_tool_calls);
   JsonNode *replayed = json_object_get_member (sent, "server_tool_calls");
   g_assert_nonnull (replayed);
-  g_assert_true (json_node_equal (
-      replayed, json_object_get_member (saved, "server_tool_calls")));
+  g_autoptr (JsonParser) saved_parser = json_parser_new ();
+  g_assert_true (json_parser_load_from_data (saved_parser,
+                                             saved->server_tool_calls, -1,
+                                             NULL));
+  g_assert_true (json_node_equal (replayed,
+                                  json_parser_get_root (saved_parser)));
   g_assert_nonnull (strstr (body, "test-signature"));
   teardown ();
 }
@@ -710,11 +711,10 @@ web_stop (void)
       "\"call\":{\"type\":\"deepseek_read_url\"}},"
       "\"delta\":{\"content\":\"partial answer\"}}]}");
   end_stream ();
-  JsonObject *msg = json_array_get_object_element (app->chat->messages, 2);
-  g_assert_cmpstr (json_object_get_string_member (msg, "content"), ==,
-                   "partial answer");
-  g_assert_false (json_object_has_member (msg, "annotations"));
-  g_assert_false (json_object_has_member (msg, "server_tool_calls"));
+  const Message *msg = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_cmpstr (msg->content, ==, "partial answer");
+  g_assert_null (msg->annotations);
+  g_assert_null (msg->server_tool_calls);
   g_assert_cmpuint (app->web_reads, ==, 0);
   teardown ();
 }
@@ -824,8 +824,8 @@ payload_filters_reasoning (void)
 {
   setup ();
   add_message ("assistant", "");
-  JsonObject *reason = json_array_get_object_element (app->chat->messages, 2);
-  json_object_set_string_member (reason, "reasoning", "仅推理");
+  Message *reason = g_ptr_array_index (app->chat->messages, 2);
+  reason->reasoning = g_strdup ("仅推理");
   add_message ("user", "next");
   gsize len;
   g_autofree gchar *body = request_body (4, NULL, FALSE, &len, NULL);
@@ -850,7 +850,7 @@ context_payload (void)
   add_message ("assistant", "answer two");
   app->default_system_prompt = g_strdup ("Use plain English.\nBe concise.");
   set_summary (app->chat, g_strdup ("Saved facts"), 2, 4);
-  g_autoptr (JsonObject) extra = new_user_message ("next question");
+  g_autoptr (Message) extra = new_user_message ("next question");
   gsize len;
   g_autofree gchar *body = request_body (4, extra, FALSE, &len, NULL);
   g_assert_nonnull (body);
@@ -903,7 +903,7 @@ context_payload (void)
 
   app->chat->edit_from = 0;
   g_assert_false (commit_message (extra));
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 4);
+  g_assert_cmpuint (app->chat->messages->len, ==, 4);
   g_assert_cmpuint (app->chat->edit_from, ==, 0);
   g_assert_nonnull (app->chat->summary);
   teardown ();
@@ -917,7 +917,7 @@ compression_rules (void)
   add_message ("assistant", "answer two");
   add_message ("user", "question three");
   add_message ("assistant", "answer three");
-  g_autoptr (JsonObject) extra = new_user_message ("next question");
+  g_autoptr (Message) extra = new_user_message ("next question");
   ContextPrefix prefix = context_prefix (app->chat, 6);
   gint64 estimate = estimate_prompt (prefix, 6, extra);
   app->context_threshold = 2000;
@@ -944,7 +944,7 @@ compression_rules (void)
   Compression compression = { .turns = 6, .until = 2 };
   apply_compression (&compression, g_strdup ("Remember the first turn."));
   g_assert_cmpuint (manual_compression_boundary (), ==, 0);
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 6);
+  g_assert_cmpuint (app->chat->messages->len, ==, 6);
   g_assert_cmpuint (app->chat->summary_until, ==, 2);
   g_assert_cmpstr (app->chat->summary, ==, "Remember the first turn.");
   g_assert_null (app->chat->usage_model);
@@ -964,15 +964,14 @@ compression_rules (void)
   g_free (app->chat->draft);
   app->chat->draft = g_strdup ("not sent");
   g_autofree gchar *id = g_uuid_string_random ();
-  g_autoptr (JsonArray) images = json_array_new ();
-  json_array_add_string_element (images, id);
-  json_object_set_array_member (extra, "images", g_steal_pointer (&images));
+  extra->images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (extra->images, g_strdup (id));
   Compression blocked = { .extra = extra, .turns = 7, .until = 4 };
   apply_compression (&blocked, g_strdup ("Do not install this summary."));
   g_assert_cmpstr (app->chat->summary, ==, "Remember the first turn.");
   g_assert_cmpuint (app->chat->summary_until, ==, 2);
   g_assert_cmpstr (app->chat->draft, ==, "not sent");
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 7);
+  g_assert_cmpuint (app->chat->messages->len, ==, 7);
   teardown ();
 }
 
@@ -1113,37 +1112,41 @@ context_ui (void)
   g_assert_false (gtk_widget_get_sensitive (app->compress_button));
   g_assert_cmpstr (gtk_widget_get_tooltip_text (app->compress_button), ==,
                    "Needs more than 2 active turns to compress");
-  ContextUsage initial = context_usage ();
+  ContextUsage initial = context_usage (FALSE);
   g_assert_cmpuint (initial.messages, ==, 2);
   g_assert_cmpuint (initial.turns, ==, 1);
   g_assert_cmpint (calibrated_prompt (initial.estimate), ==, initial.estimate);
   GtkTextBuffer *input = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
   gtk_text_buffer_set_text (input, " \n  ", -1);
-  g_assert_cmpint (context_usage ().estimate, ==, initial.estimate);
+  g_assert_cmpint (context_usage (FALSE).estimate, ==, initial.estimate);
   gtk_text_buffer_set_text (input, "A longer draft in the input", -1);
-  ContextUsage draft = context_usage ();
+  ContextUsage draft = context_usage (FALSE);
+  ContextUsage cached_draft = context_usage (TRUE);
+  g_assert_cmpint (cached_draft.estimate, ==, draft.estimate);
+  g_assert_cmpuint (cached_draft.messages, ==, draft.messages);
+  g_assert_cmpuint (cached_draft.turns, ==, draft.turns);
   g_assert_cmpint (draft.estimate, >, initial.estimate);
   g_assert_cmpfloat (app->context_fraction, ==,
                      (gdouble) draft.estimate / CONTEXT_DEFAULT_THRESHOLD);
-  app->chat->draft_images = json_array_new ();
-  json_array_add_string_element (app->chat->draft_images, "test-image");
+  app->chat->draft_images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (app->chat->draft_images, g_strdup ("test-image"));
   refresh_context ();
-  ContextUsage with_image = context_usage ();
+  ContextUsage with_image = context_usage (FALSE);
   g_assert_cmpint (with_image.estimate, ==, draft.estimate + 1024);
   g_assert_cmpfloat (app->context_fraction, ==,
                      (gdouble) with_image.estimate /
                          CONTEXT_DEFAULT_THRESHOLD);
-  g_clear_pointer (&app->chat->draft_images, json_array_unref);
+  g_clear_pointer (&app->chat->draft_images, g_ptr_array_unref);
 
   app->chat->usage_model = g_strdup (app->model);
   app->chat->prompt_tokens = 500;
   app->chat->estimated_tokens = draft.estimate;
-  ContextUsage calibrated = context_usage ();
+  ContextUsage calibrated = context_usage (FALSE);
   g_assert_cmpint (calibrated.estimate, ==, 500);
   app->chat->edit_from = 1;
   refresh_context ();
   g_assert_cmpint (calibrated_prompt (100), ==, 100);
-  g_assert_cmpuint (context_usage ().messages, ==, 1);
+  g_assert_cmpuint (context_usage (FALSE).messages, ==, 1);
   g_assert_cmpstr (gtk_widget_get_tooltip_text (app->compress_button), ==,
                    "Finish or cancel editing before compressing");
   app->chat->edit_from = G_MAXUINT;
@@ -1182,7 +1185,7 @@ context_ui (void)
                    "11K/123K (9%)");
   set_summary (app->chat, g_strdup ("Earlier facts"), 2, 2);
   refresh_context ();
-  ContextUsage summarized = context_usage ();
+  ContextUsage summarized = context_usage (FALSE);
   g_assert_cmpint (calibrated_prompt (100), ==, 100);
   g_assert_cmpuint (summarized.summarized, ==, 2);
   g_assert_cmpuint (summarized.messages, ==, 0);
@@ -1202,12 +1205,12 @@ context_ui (void)
   g_assert_nonnull (editor);
   g_assert_cmpstr (adw_alert_dialog_get_body (editor), ==,
                    "Applies to future replies in this chat");
-  GtkWidget *mode = g_object_get_data (G_OBJECT (editor), "prompt-mode");
-  GtkWidget *scroll = g_object_get_data (G_OBJECT (editor), "prompt-scroll");
-  GtkTextView *view = g_object_get_data (G_OBJECT (editor), "prompt-view");
-  GtkTextBuffer *buffer = g_object_get_data (G_OBJECT (editor),
-                                             "prompt-buffer");
-  GtkLabel *tokens = g_object_get_data (G_OBJECT (editor), "prompt-tokens");
+  PromptEditorState *pstate = prompt_editor_state (editor);
+  GtkWidget *mode = pstate->mode;
+  GtkWidget *scroll = pstate->scroll;
+  GtkTextView *view = pstate->view;
+  GtkTextBuffer *buffer = pstate->buffer;
+  GtkLabel *tokens = pstate->tokens_label;
   g_assert_true (gtk_widget_has_css_class (mode, "linked"));
   g_assert_cmpuint (selected_prompt_mode (editor), ==, PROMPT_INHERIT);
   g_assert_true (gtk_widget_get_visible (scroll));
@@ -1287,7 +1290,7 @@ context_ui (void)
 static guint
 visible_bubble_actions (GtkWidget *bubble)
 {
-  GtkWidget *actions = g_object_get_data (G_OBJECT (bubble), "actions");
+  GtkWidget *actions = bubble_state (bubble)->actions;
   guint count = 0;
   for (GtkWidget *button = gtk_widget_get_first_child (actions);
        button != NULL; button = gtk_widget_get_next_sibling (button))
@@ -1318,9 +1321,9 @@ context_marker (void)
   g_assert_cmpuint (visible_bubble_actions (last), ==, 4);
   Compression compression = { .turns = 6, .until = 2 };
   gtk_widget_allocate (app->scroller, 600, 180, -1, NULL);
-  g_assert_cmpfloat (stick_bottom (&chat_stick), >, 0);
-  gtk_adjustment_set_value (chat_stick.adj, 0);
-  chat_stick.follow = FALSE;
+  g_assert_cmpfloat (stick_bottom (&app->chat_stick), >, 0);
+  gtk_adjustment_set_value (app->chat_stick.adj, 0);
+  app->chat_stick.follow = FALSE;
   apply_compression (&compression, g_strdup ("Saved facts.\nMore details."));
 
   GtkWidget *marker = app->summary_marker;
@@ -1332,7 +1335,7 @@ context_marker (void)
   g_assert_true (gtk_widget_get_next_sibling (before) == after);
   g_assert_true (gtk_widget_get_next_sibling (last) == marker);
   g_assert_null (gtk_widget_get_next_sibling (marker));
-  g_assert_true (chat_stick.follow);
+  g_assert_true (app->chat_stick.follow);
   gtk_widget_allocate (app->scroller, 600, 180, -1, NULL);
   while (g_main_context_iteration (NULL, FALSE))
     {
@@ -1340,8 +1343,8 @@ context_marker (void)
   GtkWidget *viewport = gtk_scrolled_window_get_child (
       GTK_SCROLLED_WINDOW (app->scroller));
   GtkWidget *content = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
-  gdouble offset = gtk_adjustment_get_value (chat_stick.adj);
-  g_assert_cmpfloat (offset, ==, stick_bottom (&chat_stick));
+  gdouble offset = gtk_adjustment_get_value (app->chat_stick.adj);
+  g_assert_cmpfloat (offset, ==, stick_bottom (&app->chat_stick));
   graphene_rect_t bounds;
   g_assert_true (gtk_widget_compute_bounds (marker, content, &bounds));
   g_assert_cmpfloat (bounds.origin.y - offset, >=, 0);
@@ -1350,7 +1353,7 @@ context_marker (void)
   g_assert_cmpuint (bubble_index (after), ==, 2);
   GtkListBox *nav = GTK_LIST_BOX (app->message_nav_list);
   GtkListBoxRow *row = gtk_list_box_get_row_at_index (nav, 1);
-  g_assert_true (g_object_get_data (G_OBJECT (row), "bubble") == after);
+  g_assert_true (nav_row_state (GTK_WIDGET (row))->bubble == after);
   g_assert_null (gtk_list_box_get_row_at_index (nav, 3));
 
   on_edit_message (NULL, first);
@@ -1362,7 +1365,7 @@ context_marker (void)
   app->chat->edit_from = G_MAXUINT;
   g_assert_null (adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window)));
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 6);
+  g_assert_cmpuint (app->chat->messages->len, ==, 6);
 
   GtkWidget *toggle = gtk_widget_get_first_child (marker);
   g_assert_true (GTK_IS_BUTTON (toggle));
@@ -1409,10 +1412,10 @@ context_marker (void)
   g_assert_cmpuint (app->chat->summary_until, ==, 2);
   g_assert_cmpuint (app->chat->summary_position, ==, 6);
   g_assert_true (app->summary_marker == marker);
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 7);
+  g_assert_cmpuint (app->chat->messages->len, ==, 7);
 
   on_delete_message (NULL, gtk_widget_get_next_sibling (marker));
-  g_assert_cmpuint (json_array_get_length (app->chat->messages), ==, 6);
+  g_assert_cmpuint (app->chat->messages->len, ==, 6);
   g_assert_cmpuint (app->chat->summary_position, ==, 6);
   g_assert_true (app->summary_marker ==
                  gtk_widget_get_last_child (app->messages));
@@ -1438,8 +1441,9 @@ latest_reminder_payload (void)
   setup ();
   g_assert_false (app->latest_reminder);
   app->latest_reminder = TRUE;
-  g_autoptr (JsonObject) user = new_user_message ("new question");
-  json_object_set_string_member (user, "latest_reminder", en);
+  g_autoptr (Message) user = new_user_message ("new question");
+  g_free (user->latest_reminder);
+  user->latest_reminder = g_strdup (en);
   gsize len;
   g_autofree gchar *body = request_body (2, user, FALSE, &len, NULL);
   g_autoptr (JsonParser) parser = json_parser_new ();
@@ -1464,8 +1468,8 @@ latest_reminder_payload (void)
                                             &effort, &error);
   g_assert_no_error (error);
   Chat *chat = g_ptr_array_index (chats, 0);
-  JsonObject *saved = json_array_get_object_element (chat->messages, 2);
-  g_assert_cmpstr (member_string (saved, "latest_reminder"), ==, en);
+  const Message *saved = g_ptr_array_index (chat->messages, 2);
+  g_assert_cmpstr (saved->latest_reminder, ==, en);
 
   g_clear_pointer (&body, g_free);
   body = request_body (3, NULL, FALSE, &len, NULL);
@@ -1508,14 +1512,14 @@ latest_reminder_setting (void)
   teardown ();
 }
 
-static JsonArray *
+static GPtrArray *
 image_ids (const gchar *first,
            const gchar *second)
 {
-  JsonArray *ids = json_array_new ();
-  json_array_add_string_element (ids, first);
+  GPtrArray *ids = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (ids, g_strdup (first));
   if (second != NULL)
-    json_array_add_string_element (ids, second);
+    g_ptr_array_add (ids, g_strdup (second));
   return ids;
 }
 
@@ -1538,8 +1542,8 @@ image_payload (void)
   gdk_pixbuf_fill (pixbuf, 0x22ff11ff);
   g_assert_true (gdk_pixbuf_save (pixbuf, second_path, "png", &error, NULL));
   g_assert_no_error (error);
-  JsonObject *msg = json_array_get_object_element (app->chat->messages, 0);
-  json_object_set_array_member (msg, "images", image_ids (id, second));
+  Message *msg = g_ptr_array_index (app->chat->messages, 0);
+  msg->images = image_ids (id, second);
   gsize len;
   g_autofree gchar *body = request_body (2, NULL, FALSE, &len, &error);
   g_assert_no_error (error);
@@ -1569,10 +1573,8 @@ image_payload (void)
       g_assert_true (g_file_get_contents (paths[i], &bytes, &image_len, NULL));
       g_assert_cmpmem (decoded, decoded_len, bytes, image_len);
     }
-  g_autoptr (JsonObject) extra = json_object_new ();
-  json_object_set_string_member (extra, "role", "user");
-  json_object_set_string_member (extra, "content", "");
-  json_object_set_array_member (extra, "images", image_ids (id, second));
+  g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER, "");
+  extra->images = image_ids (id, second);
   g_autofree gchar *image_only =
       request_body (0, extra, FALSE, &len, &error);
   g_assert_no_error (error);
@@ -1607,7 +1609,7 @@ image_payload (void)
   g_assert_no_error (error);
   g_assert_nonnull (strstr (summarized, "Red and green squares"));
   g_assert_null (strstr (summarized, "data:image"));
-  g_assert_nonnull (image_array_member (msg, "images"));
+  g_assert_nonnull (msg->images);
 
   g_free (app->model);
   app->model = g_strdup ("deepseek-flash");
@@ -1637,17 +1639,17 @@ image_payload_limits (void)
   g_assert_true (gdk_pixbuf_save (wide, wide_path, "png", NULL, NULL));
   g_assert_true (gdk_pixbuf_save (edge, edge_path, "png", NULL, NULL));
 
-  JsonArray *messages = app->chat->messages;
-  guint text_turns = json_array_get_length (messages);
-  g_autoptr (JsonObject) extra = json_object_new ();
-  json_object_set_string_member (extra, "role", "user");
-  json_object_set_string_member (extra, "content", "");
-  json_object_set_array_member (extra, "images", image_ids (edge_id, NULL));
+  GPtrArray *messages = app->chat->messages;
+  guint text_turns = messages->len;
+  g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER, "");
+  extra->images = image_ids (edge_id, NULL);
   for (guint i = 0; i < 600; i++)
-    copy_message (messages, extra);
-  JsonObject *first = json_array_get_object_element (messages, text_turns);
-  json_object_set_array_member (first, "images", image_ids (wide_id, NULL));
-  json_object_set_array_member (extra, "images", image_ids (edge_id, edge_id));
+    g_ptr_array_add (messages, message_copy (extra));
+  Message *first = g_ptr_array_index (messages, text_turns);
+  g_clear_pointer (&first->images, g_ptr_array_unref);
+  first->images = image_ids (wide_id, NULL);
+  g_clear_pointer (&extra->images, g_ptr_array_unref);
+  extra->images = image_ids (edge_id, edge_id);
 
   gsize len;
   g_autoptr (GError) error = NULL;
@@ -1661,7 +1663,8 @@ image_payload_limits (void)
   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
   g_clear_error (&error);
 
-  json_object_set_array_member (first, "images", image_ids (edge_id, NULL));
+  g_clear_pointer (&first->images, g_ptr_array_unref);
+  first->images = image_ids (edge_id, NULL);
   g_autofree gchar *at_limit =
       request_body (text_turns + 600, NULL, FALSE, &len, &error);
   g_assert_no_error (error);
@@ -1758,10 +1761,10 @@ message_whitespace (void)
   gtk_text_buffer_set_text (buffer, code, -1);
   g_autofree gchar *text = input_message ();
   g_assert_cmpstr (text, ==, code);
-  g_autoptr (JsonObject) user_msg = new_user_message (text);
+  g_autoptr (Message) user_msg = new_user_message (text);
   commit_message (user_msg);
-  JsonObject *msg = json_array_get_object_element (app->chat->messages, 2);
-  g_assert_cmpstr (json_object_get_string_member (msg, "content"), ==, code);
+  const Message *msg = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_cmpstr (msg->content, ==, code);
   teardown ();
 }
 
@@ -1872,7 +1875,7 @@ edit_and_fork (void)
 
   GtkListBox *nav = GTK_LIST_BOX (app->message_nav_list);
   GtkListBoxRow *row = gtk_list_box_get_row_at_index (nav, 1);
-  GtkWidget *next = g_object_get_data (G_OBJECT (row), "bubble");
+  GtkWidget *next = nav_row_state (GTK_WIDGET (row))->bubble;
   on_edit_message (NULL, next);
   g_assert_cmpuint (source->edit_from, ==, 2);
   g_assert_cmpstr (source->edit_text, ==, "question two");
@@ -1884,23 +1887,21 @@ edit_and_fork (void)
   g_assert_cmpuint (bubble_index (last), ==, 1);
 
   regenerate ();
-  g_assert_cmpuint (json_array_get_length (source->messages), ==, 4);
+  g_assert_cmpuint (source->messages->len, ==, 4);
   g_assert_cmpuint (source->edit_from, ==, 2);
 
   GtkWidget *first = gtk_widget_get_first_child (app->messages);
   on_delete_message (NULL, first);
   g_assert_cmpuint (source->edit_from, ==, 2);
-  g_assert_cmpuint (json_array_get_length (source->messages), ==, 4);
+  g_assert_cmpuint (source->messages->len, ==, 4);
   g_assert_nonnull (source->summary);
   g_assert_nonnull (app->summary_marker);
 
-  g_autoptr (JsonObject) edited = new_user_message ("edited question two");
+  g_autoptr (Message) edited = new_user_message ("edited question two");
   g_assert_true (commit_message (edited));
-  g_assert_cmpuint (json_array_get_length (source->messages), ==, 3);
-  g_assert_cmpstr (
-      json_object_get_string_member (
-          json_array_get_object_element (source->messages, 2), "content"),
-      ==, "edited question two");
+  g_assert_cmpuint (source->messages->len, ==, 3);
+  const Message *edited_msg = g_ptr_array_index (source->messages, 2);
+  g_assert_cmpstr (edited_msg->content, ==, "edited question two");
   g_assert_cmpuint (source->edit_from, ==, G_MAXUINT);
 
   render_chat ();
@@ -1908,7 +1909,7 @@ edit_and_fork (void)
   Chat *fork = app->chat;
   g_assert_true (fork != source);
   g_assert_cmpuint (app->chats->len, ==, 2);
-  g_assert_cmpuint (json_array_get_length (fork->messages), ==, 2);
+  g_assert_cmpuint (fork->messages->len, ==, 2);
   g_assert_cmpstr (fork->draft, ==, "edited question two");
   g_assert_cmpstr (fork->system_prompt, ==, "Keep responses short.");
 
@@ -1926,9 +1927,11 @@ history_search (void)
   for (guint i = 0; i < 200; i++)
     g_string_append (long_text, "很长的前文 ");
   g_string_append (long_text, "Needle [a.*] 中文\n后文");
-  JsonObject *msg = json_array_get_object_element (app->chat->messages, 1);
-  json_object_set_string_member (msg, "content", long_text->str);
-  json_object_set_string_member (msg, "reasoning", "not-in-body");
+  Message *msg = g_ptr_array_index (app->chat->messages, 1);
+  g_free (msg->content);
+  msg->content = g_strdup (long_text->str);
+  g_free (msg->reasoning);
+  msg->reasoning = g_strdup ("not-in-body");
 
   g_autoptr (GRegex) title_re =
       g_regex_new ("测试", G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, NULL);
@@ -2068,13 +2071,13 @@ message_navigation_jump (void)
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  g_assert_cmpfloat (stick_bottom (&chat_stick), >, 0);
-  g_assert_cmpfloat (gtk_adjustment_get_value (chat_stick.adj), ==,
-                     stick_bottom (&chat_stick));
+  g_assert_cmpfloat (stick_bottom (&app->chat_stick), >, 0);
+  g_assert_cmpfloat (gtk_adjustment_get_value (app->chat_stick.adj), ==,
+                     stick_bottom (&app->chat_stick));
 
   gtk_editable_set_text (GTK_EDITABLE (app->message_nav_search), "jump target");
   g_signal_emit_by_name (app->message_nav_search, "activate");
-  g_assert_false (chat_stick.follow);
+  g_assert_false (app->chat_stick.follow);
   GtkWidget *marker = app->summary_marker;
   g_assert_true (GTK_IS_BOX (marker));
   GtkWidget *bubble = gtk_widget_get_next_sibling (marker);
@@ -2084,16 +2087,16 @@ message_navigation_jump (void)
   graphene_rect_t bounds;
   g_assert_true (gtk_widget_compute_bounds (bubble, content, &bounds));
   g_assert_cmpfloat (bounds.origin.y, >, 12);
-  g_assert_cmpfloat (gtk_adjustment_get_value (chat_stick.adj), ==,
+  g_assert_cmpfloat (gtk_adjustment_get_value (app->chat_stick.adj), ==,
                      bounds.origin.y - 12);
 
   on_message_nav_latest (NULL, NULL);
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  g_assert_true (chat_stick.follow);
-  g_assert_cmpfloat (gtk_adjustment_get_value (chat_stick.adj), ==,
-                     stick_bottom (&chat_stick));
+  g_assert_true (app->chat_stick.follow);
+  g_assert_cmpfloat (gtk_adjustment_get_value (app->chat_stick.adj), ==,
+                     stick_bottom (&app->chat_stick));
 
   teardown ();
 }
@@ -2112,35 +2115,36 @@ macos_surface_scroll (void)
 
   SurfaceScroll local = {
     .widget = viewport,
-    .adj = chat_stick.adj,
+    .adj = app->chat_stick.adj,
   };
   SurfaceScroll *scroll = attached != NULL ? attached : &local;
 
-  gtk_adjustment_configure (chat_stick.adj, 0.0, 0.0, 200.0, 10.0, 100.0,
+  gtk_adjustment_configure (app->chat_stick.adj, 0.0, 0.0, 200.0, 10.0, 100.0,
                             200.0);
   g_assert_false (surface_scroll_move (scroll, 1000, 20.0));
 
-  gtk_adjustment_configure (chat_stick.adj, 800.0, 0.0, 1000.0, 10.0, 180.0,
-                            200.0);
-  chat_stick.follow = TRUE;
+  gtk_adjustment_configure (app->chat_stick.adj, 800.0, 0.0, 1000.0, 10.0,
+                            180.0, 200.0);
+  app->chat_stick.follow = TRUE;
   scroll->last_time = 0;
   scroll->velocity = 0.0;
   g_assert_true (surface_scroll_move (scroll, 1000, -10.0));
   g_assert_true (surface_scroll_move (scroll, 1010, -10.0));
   g_assert_true (scroll->active);
-  g_assert_false (chat_stick.follow);
-  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (chat_stick.adj),
-                                  800.0 - 20.0 * SURFACE_SCROLL_SCALE, 1e-6);
+  g_assert_false (app->chat_stick.follow);
+  g_assert_cmpfloat_with_epsilon (
+      gtk_adjustment_get_value (app->chat_stick.adj),
+      800.0 - 20.0 * SURFACE_SCROLL_SCALE, 1e-6);
   g_assert_cmpfloat (scroll->velocity, <, -1000.0);
 
   /* Clamping stops cleanly at both bounds. */
   g_assert_true (surface_scroll_move (scroll, 1020, -2000.0));
-  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (chat_stick.adj),
-                                  0.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon (
+      gtk_adjustment_get_value (app->chat_stick.adj), 0.0, 1e-6);
   g_assert_true (surface_scroll_move (scroll, 1030,
                                       400.0 / SURFACE_SCROLL_SCALE));
-  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (chat_stick.adj),
-                                  400.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon (
+      gtk_adjustment_get_value (app->chat_stick.adj), 400.0, 1e-6);
 
   /* Exponential deceleration moves smoothly and stops below threshold. */
   scroll->decel_start = 1000000;
@@ -2149,8 +2153,8 @@ macos_surface_scroll (void)
   g_assert_true (surface_scroll_step (scroll, 1250000));
   gdouble expected = 400.0 - (480.0 / SURFACE_SCROLL_FRICTION) *
                                  (1.0 - exp (-SURFACE_SCROLL_FRICTION * 0.25));
-  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (chat_stick.adj),
-                                  expected, 1e-6);
+  g_assert_cmpfloat_with_epsilon (
+      gtk_adjustment_get_value (app->chat_stick.adj), expected, 1e-6);
   g_assert_false (surface_scroll_step (scroll, 2500000));
 
   /* Decelerating into the bottom clamps and restores bottom following. */
@@ -2158,9 +2162,9 @@ macos_surface_scroll (void)
   scroll->decel_origin = 790.0;
   scroll->velocity = 480.0;
   g_assert_false (surface_scroll_step (scroll, 1250000));
-  g_assert_cmpfloat_with_epsilon (gtk_adjustment_get_value (chat_stick.adj),
-                                  800.0, 1e-6);
-  g_assert_true (chat_stick.follow);
+  g_assert_cmpfloat_with_epsilon (
+      gtk_adjustment_get_value (app->chat_stick.adj), 800.0, 1e-6);
+  g_assert_true (app->chat_stick.follow);
 
   teardown ();
 }
@@ -2309,13 +2313,13 @@ chat_blank_selection (void)
 
   GtkWidget *user_bubble = gtk_widget_get_first_child (app->messages);
   GtkWidget *reply_bubble = gtk_widget_get_next_sibling (user_bubble);
-  GtkWidget *user_body = g_object_get_data (G_OBJECT (user_bubble), "body");
-  GtkWidget *reply_body = g_object_get_data (G_OBJECT (reply_bubble), "body");
+  GtkWidget *user_body = bubble_state (user_bubble)->body;
+  GtkWidget *reply_body = bubble_state (reply_bubble)->body;
   GtkWidget *user_view = gtk_widget_get_first_child (user_body);
   GtkWidget *prose_view = gtk_widget_get_first_child (reply_body);
   GtkWidget *code_card = gtk_widget_get_next_sibling (prose_view);
   GtkWidget *table_card = gtk_widget_get_next_sibling (code_card);
-  GtkWidget *copy_btn = g_object_get_data (G_OBJECT (reply_bubble), "copy");
+  GtkWidget *copy_btn = bubble_state (reply_bubble)->copy;
   g_assert_true (GTK_IS_TEXT_VIEW (user_view));
   g_assert_true (GTK_IS_TEXT_VIEW (prose_view));
 
@@ -2492,7 +2496,7 @@ chat_blank_selection_scroll (void)
   layout_chat_scroller (1000, 240);
 
   GtkWidget *bubble = gtk_widget_get_first_child (app->messages);
-  GtkWidget *body = g_object_get_data (G_OBJECT (bubble), "body");
+  GtkWidget *body = bubble_state (bubble)->body;
   GtkWidget *view = gtk_widget_get_first_child (body);
   g_assert_true (GTK_IS_TEXT_VIEW (view));
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
@@ -2901,22 +2905,21 @@ usage_stream_and_ui (void)
       "\"completion_tokens_details\":{\"reasoning_tokens\":80}}}");
   end_stream ();
 
-  JsonObject *saved_reply =
-      json_array_get_object_element (app->chat->messages, 2);
-  UsageRecord msg_usage = { 0 };
-  const gchar *msg_model = NULL;
-  g_assert_true (usage_from_message (saved_reply, &msg_usage, &msg_model));
-  g_assert_cmpstr (msg_model, ==, "deepseek-flash");
-  g_assert_cmpint (msg_usage.prompt_tokens, ==, 12500);
-  g_assert_cmpint (msg_usage.reasoning_tokens, ==, 80);
+  const Message *saved_reply = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_true (saved_reply->has_usage);
+  g_assert_cmpstr (saved_reply->usage.model, ==, "deepseek-flash");
+  g_assert_cmpint (saved_reply->usage.prompt_tokens, ==, 12500);
+  g_assert_cmpint (saved_reply->usage.reasoning_tokens, ==, 80);
 
   GtkWidget *last = last_message_bubble (app->messages);
-  GtkWidget *usage_btn = g_object_get_data (G_OBJECT (last), "usage-button");
+  GtkWidget *usage_btn = bubble_state (last)->usage_button;
   g_assert_nonnull (usage_btn);
   GtkWidget *btn_label =
       gtk_menu_button_get_child (GTK_MENU_BUTTON (usage_btn));
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (btn_label)), ==,
                    "↑12.5K ↓250");
+  g_assert_null (gtk_menu_button_get_popover (GTK_MENU_BUTTON (usage_btn)));
+  ensure_message_usage_popover (GTK_MENU_BUTTON (usage_btn));
   GtkPopover *msg_pop =
       gtk_menu_button_get_popover (GTK_MENU_BUTTON (usage_btn));
   g_assert_nonnull (msg_pop);
@@ -2926,7 +2929,7 @@ usage_stream_and_ui (void)
   /* Re-rendering preserves the per-message usage indicator. */
   render_chat ();
   last = last_message_bubble (app->messages);
-  g_assert_nonnull (g_object_get_data (G_OBJECT (last), "usage-button"));
+  g_assert_nonnull (bubble_state (last)->usage_button);
 
   /* Record an earlier compression event in the same chat and an older event
      for another model. */
@@ -2988,6 +2991,186 @@ usage_stream_and_ui (void)
 }
 
 static void
+deferred_thought_and_copy (void)
+{
+  if (!setup_ui ())
+    return;
+  add_message ("user", "explain");
+  add_message ("assistant", "final answer");
+  guint len = app->chat->messages->len;
+  Message *reply = g_ptr_array_index (app->chat->messages, len - 1);
+  g_free (reply->reasoning);
+  reply->reasoning = g_strdup ("deep chain of thought");
+  reply->duration = 2.5;
+  render_chat ();
+
+  GtkWidget *bubble = last_message_bubble (app->messages);
+  g_assert_nonnull (bubble);
+  GtkWidget *body = bubble_state (bubble)->body;
+  GtkWidget *thought = gtk_widget_get_first_child (body);
+  GtkWidget *revealer = gtk_widget_get_last_child (thought);
+  GtkWidget *view = thought_state (revealer)->view;
+  g_assert_nonnull (view);
+  GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  g_assert_cmpint (gtk_text_buffer_get_char_count (buf), ==, 0);
+
+  set_disclosure_expanded (thought, TRUE);
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds (buf, &start, &end);
+  g_autofree gchar *text = gtk_text_buffer_get_text (buf, &start, &end, FALSE);
+  g_assert_cmpstr (text, ==, "deep chain of thought");
+
+  g_assert_true (bubble_state (bubble)->copy_msg == reply);
+  teardown ();
+}
+
+static void
+windowed_and_lru (void)
+{
+  if (!setup_ui ())
+    return;
+  for (guint i = 0; i < 30; i++)
+    {
+      g_autofree gchar *q = g_strdup_printf ("Question %u", i);
+      g_autofree gchar *a = g_strdup_printf ("Answer %u", i);
+      add_message ("user", q);
+      add_message ("assistant", a);
+    }
+  guint total = app->chat->messages->len;
+  g_assert_cmpuint (total, >=, 60);
+  render_chat ();
+  g_assert_cmpuint (app->rendered_from, ==, total - CHAT_RENDER_WINDOW);
+
+  guint visible_bubbles = 0;
+  for (GtkWidget *b = gtk_widget_get_first_child (app->messages); b != NULL;
+       b = gtk_widget_get_next_sibling (b))
+    {
+      visible_bubbles++;
+    }
+  g_assert_cmpuint (visible_bubbles, ==, CHAT_RENDER_WINDOW);
+
+  prepend_earlier_messages (0, TRUE);
+  g_assert_cmpuint (app->rendered_from, ==, 0);
+  guint expected = 0;
+  for (GtkWidget *b = gtk_widget_get_first_child (app->messages); b != NULL;
+       b = gtk_widget_get_next_sibling (b))
+    {
+      g_assert_cmpuint (bubble_index (b), ==, expected);
+      expected++;
+    }
+  g_assert_cmpuint (expected, ==, total);
+
+  /* Create 8 persisted chats and verify LRU eviction + unloaded search. */
+  g_assert_true (save_session ());
+  Chat *first = NULL;
+  for (guint i = 0; i < 8; i++)
+    {
+      g_autofree gchar *id = g_strdup_printf ("lru-%u", i);
+      g_autofree gchar *title = g_strdup_printf ("Chat %u", i);
+      Chat *c = chat_new (id, title);
+      g_autofree gchar *body = g_strdup_printf ("needle-keyword-%u", i);
+      g_ptr_array_add (c->messages, message_new (MESSAGE_ROLE_USER, body));
+      g_ptr_array_add (app->chats, c);
+      if (first == NULL)
+        first = c;
+    }
+  g_assert_true (save_session ());
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      app->chat = g_ptr_array_index (app->chats, i);
+      render_chat ();
+    }
+
+  guint loaded_inactive = 0;
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      Chat *c = g_ptr_array_index (app->chats, i);
+      if (c != app->chat && c->messages_loaded)
+        loaded_inactive++;
+    }
+  g_assert_cmpuint (loaded_inactive, <=, CHAT_RESIDENT_LIMIT);
+  g_assert_false (first->messages_loaded);
+
+  g_autoptr (GRegex) re = g_regex_new ("needle-keyword-0", G_REGEX_CASELESS, 0,
+                                       NULL);
+  g_autofree gchar *preview = search_preview (first, re);
+  g_assert_nonnull (preview);
+  g_assert_nonnull (strstr (preview, "needle-keyword-0"));
+  g_assert_false (first->messages_loaded);
+  teardown ();
+}
+
+static void
+nav_jump_and_load_failure (void)
+{
+  if (!setup_ui ())
+    return;
+  for (guint i = 0; i < 30; i++)
+    {
+      g_autofree gchar *q = g_strdup_printf ("Nav question %u", i);
+      g_autofree gchar *a = g_strdup_printf ("Nav answer %u", i);
+      add_message ("user", q);
+      add_message ("assistant", a);
+    }
+  render_chat ();
+  g_assert_cmpuint (app->rendered_from, >, 0);
+  app->chat_stick.follow = TRUE;
+
+  /* Jumping to an unrendered turn must drop follow even before allocation. */
+  GtkListBoxRow *row0 =
+      gtk_list_box_get_row_at_index (GTK_LIST_BOX (app->message_nav_list), 0);
+  g_assert_nonnull (row0);
+  g_assert_null (nav_row_state (GTK_WIDGET (row0))->bubble);
+  on_message_nav_activate (GTK_LIST_BOX (app->message_nav_list), row0, NULL);
+  g_assert_false (app->chat_stick.follow);
+  g_assert_nonnull (nav_row_state (GTK_WIDGET (row0))->bubble);
+
+  /* Context cache invalidates on summary change and on chat deletion. */
+  context_usage (TRUE);
+  g_assert_true (app->context_cache.valid);
+  set_summary (app->chat, g_strdup ("brief summary"), 4, 4);
+  g_assert_false (app->context_cache.valid);
+
+  /* Failed lazy load must preserve app->chat and its sidebar selection. */
+  Chat *active = app->chat;
+  Chat *other = chat_new ("other-load-fail", "Other");
+  g_ptr_array_add (other->messages,
+                   message_new (MESSAGE_ROLE_USER, "stored message"));
+  g_ptr_array_add (app->chats, other);
+  g_assert_true (save_session ());
+  chat_unload_messages (other);
+  g_assert_false (other->messages_loaded);
+  rebuild_sidebar ();
+
+  GtkListBoxRow *other_row = sidebar_row_for_chat (other);
+  g_assert_nonnull (other_row);
+
+  sqlite3 *saved_db = app->db;
+  app->db = NULL;
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING,
+                         "*cannot load conversation messages*");
+  on_row_selected (GTK_LIST_BOX (app->sidebar_list), other_row, NULL);
+  g_test_assert_expected_messages ();
+  app->db = saved_db;
+
+  g_assert_true (app->chat == active);
+  g_assert_nonnull (app->chat->messages);
+  GtkListBoxRow *selected =
+      gtk_list_box_get_selected_row (GTK_LIST_BOX (app->sidebar_list));
+  g_assert_nonnull (selected);
+  g_assert_true (g_object_get_data (G_OBJECT (selected), "chat") == active);
+
+  /* Deleting the cached chat must never leave context_cache.chat dangling. */
+  context_usage (TRUE);
+  g_assert_true (app->context_cache.chat == active);
+  delete_chat (active->id);
+  g_assert_true (app->chat == other);
+  g_assert_nonnull (app->chat->messages);
+  g_assert_true (app->context_cache.chat != active);
+  teardown ();
+}
+
+static void
 corrupt_startup (void)
 {
   g_autofree gchar *path = store_session_path ();
@@ -3020,6 +3203,153 @@ locked_startup (void)
   g_assert_cmpstr (text, ==, "do not overwrite");
   g_unlink (path);
   close (lock);
+}
+
+static void
+flush_stream_keeps_ui_consistent (void)
+{
+  if (!setup_ui ())
+    return;
+
+  /* Empty reply flushed on close (e.g. when save_session later fails) must
+     remove both the placeholder message and its bubble. */
+  render_chat ();
+  guint base_count = app->chat->messages->len;
+  g_autoptr (Message) empty_reply = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  g_ptr_array_add (app->chat->messages, message_ref (empty_reply));
+  prepare_reply_ui (empty_reply, FALSE);
+  set_busy (TRUE);
+  flush_stream ();
+  g_assert_false (app->busy);
+  g_assert_cmpuint (app->chat->messages->len, ==, base_count);
+  guint bubbles = 0;
+  for (GtkWidget *c = gtk_widget_get_first_child (app->messages); c != NULL;
+       c = gtk_widget_get_next_sibling (c))
+    {
+      if (bubble_state (c) != NULL)
+        bubbles++;
+    }
+  g_assert_cmpuint (bubbles, ==, base_count);
+
+  /* Partial reply flushed on close must finish the bubble with valid index,
+     rendered_count, and copy action. */
+  g_autoptr (Message) partial = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  g_ptr_array_add (app->chat->messages, message_ref (partial));
+  prepare_reply_ui (partial, FALSE);
+  set_busy (TRUE);
+  g_string_assign (app->answer, "partial answer");
+  flush_stream ();
+  g_assert_false (app->busy);
+  g_assert_cmpuint (app->chat->messages->len, ==, base_count + 1);
+  g_assert_cmpuint (app->rendered_count, ==, base_count + 1);
+  GtkWidget *last = last_message_bubble (app->messages);
+  g_assert_nonnull (last);
+  BubbleState *state = bubble_state (last);
+  g_assert_nonnull (state);
+  g_assert_cmpuint (state->index, ==, base_count);
+  g_assert_true (state->copy_msg == partial);
+  g_assert_null (app->reply_label);
+  teardown ();
+}
+
+static void
+preserve_scroll_nav_and_meta_lru (void)
+{
+  if (!setup_ui ())
+    return;
+
+  /* Manual scroll and scroll_bottom must cancel preserve_scroll_on_prepend. */
+  app->preserve_scroll_on_prepend = TRUE;
+  app->chat_stick.setting = FALSE;
+  on_value_changed (app->chat_stick.adj);
+  g_assert_false (app->preserve_scroll_on_prepend);
+
+  app->preserve_scroll_on_prepend = TRUE;
+  scroll_bottom ();
+  g_assert_false (app->preserve_scroll_on_prepend);
+
+  /* sync_message_nav must respect an active search filter on append. */
+  render_chat ();
+  gtk_editable_set_text (GTK_EDITABLE (app->message_nav_search),
+                         "no-match-xyz");
+  sync_message_nav (1);
+  g_assert_true (gtk_widget_get_visible (app->message_nav_empty));
+  for (GtkWidget *row = gtk_widget_get_first_child (app->message_nav_list);
+       row != NULL; row = gtk_widget_get_next_sibling (row))
+    {
+      if (GTK_IS_LIST_BOX_ROW (row))
+        g_assert_false (gtk_widget_get_visible (row));
+    }
+
+  /* Prepend content growth shifts an active blank-area selection anchor. */
+  GtkWidget *viewport =
+      gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (app->scroller));
+  ChatSelection *sel =
+      g_object_get_data (G_OBJECT (viewport), "chat-blank-selection");
+  g_assert_nonnull (sel);
+  sel->active = TRUE;
+  sel->anchor.y = 40.0f;
+  GtkAdjustment *adj = app->chat_stick.adj;
+  app->earlier_anchor_upper = 200.0;
+  app->earlier_anchor_value = 10.0;
+  app->preserve_scroll_on_prepend = TRUE;
+  gtk_adjustment_set_upper (adj, 350.0);
+  on_content_changed (adj);
+  g_assert_cmpfloat_with_epsilon (sel->anchor.y, 190.0f, 0.5f);
+  sel->active = FALSE;
+  stop_preserve_scroll ();
+  teardown ();
+}
+
+static void
+image_caches_lru (void)
+{
+  /* image_meta_cache_lookup must promote hit entries in the LRU queue. */
+  clear_image_caches ();
+  image_meta_cache_put ("/tmp/hot.png", "image/png", 100, 100, 1);
+  for (guint i = 0; i < 255; i++)
+    {
+      g_autofree gchar *p = g_strdup_printf ("/tmp/cold-%u.png", i);
+      image_meta_cache_put (p, "image/png", 100, 100, 1);
+    }
+  const gchar *mime = NULL;
+  gint side = 0;
+  goffset size = 0;
+  gint64 mtime = 0;
+  g_assert_true (
+      image_meta_cache_lookup ("/tmp/hot.png", &mime, &side, &size, &mtime));
+  image_meta_cache_put ("/tmp/new.png", "image/png", 100, 100, 1);
+  g_assert_true (
+      image_meta_cache_lookup ("/tmp/hot.png", &mime, &side, &size, &mtime));
+  g_assert_false (
+      image_meta_cache_lookup ("/tmp/cold-0.png", &mime, &side, &size, &mtime));
+
+  /* image_texture_cache promotes hits, evicts LRU, and checks size/mtime. */
+  static const guchar pixel[4] = { 255, 0, 0, 255 };
+  g_autoptr (GBytes) bytes = g_bytes_new_static (pixel, sizeof pixel);
+  g_autoptr (GdkTexture) tex =
+      gdk_memory_texture_new (1, 1, GDK_MEMORY_R8G8B8A8, bytes, 4);
+  image_texture_cache_put ("/tmp/tex-hot.png:t", tex, 10, 100);
+  for (guint i = 0; i < 63; i++)
+    {
+      g_autofree gchar *k = g_strdup_printf ("/tmp/tex-cold-%u.png:t", i);
+      image_texture_cache_put (k, tex, 10, 100);
+    }
+  g_autoptr (GdkTexture) hit =
+      image_texture_cache_get ("/tmp/tex-hot.png:t", 10, 100);
+  g_assert_nonnull (hit);
+  image_texture_cache_put ("/tmp/tex-new.png:t", tex, 10, 100);
+  g_autoptr (GdkTexture) still_hot =
+      image_texture_cache_get ("/tmp/tex-hot.png:t", 10, 100);
+  g_assert_nonnull (still_hot);
+  g_autoptr (GdkTexture) evicted =
+      image_texture_cache_get ("/tmp/tex-cold-0.png:t", 10, 100);
+  g_assert_null (evicted);
+  g_autoptr (GdkTexture) stale =
+      image_texture_cache_get ("/tmp/tex-hot.png:t", 10, 101);
+  g_assert_null (stale);
+  g_assert_null (image_texture_cache_get (NULL, 0, 0));
+  clear_image_caches ();
 }
 
 int
@@ -3107,6 +3437,14 @@ main (int    argc,
   g_test_add_func ("/app/config-and-font-helpers", config_and_font_helpers);
   g_test_add_func ("/app/usage/parse-and-format", usage_parse_and_format);
   g_test_add_func ("/app/usage/stream-and-ui", usage_stream_and_ui);
+  g_test_add_func ("/app/deferred-thought-and-copy", deferred_thought_and_copy);
+  g_test_add_func ("/app/windowed-and-lru", windowed_and_lru);
+  g_test_add_func ("/app/nav-jump-and-load-failure", nav_jump_and_load_failure);
+  g_test_add_func ("/app/flush-stream-ui-consistency",
+                   flush_stream_keeps_ui_consistent);
+  g_test_add_func ("/app/preserve-scroll-nav-and-meta-lru",
+                   preserve_scroll_nav_and_meta_lru);
+  g_test_add_func ("/app/image-caches-lru", image_caches_lru);
   g_test_add_func ("/app/corrupt-startup", corrupt_startup);
   g_test_add_func ("/app/locked-startup", locked_startup);
   int status = g_test_run ();

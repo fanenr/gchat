@@ -1,0 +1,2015 @@
+/* SPDX-FileCopyrightText: 2026 Arthur <arthur63@163.com>
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#include "config.h"
+
+#include "app-private.h"
+
+#include "i18n.h"
+#ifdef __APPLE__
+#include "macos-bundle.h"
+#endif
+
+#ifdef GDK_WINDOWING_MACOS
+#include <gdk/macos/gdkmacos.h>
+#endif
+#include <unistd.h>
+
+/* Keep content aligned and transition smoothly from 85% to 65%. */
+typedef struct
+{
+  GtkWidget  parent_instance;
+  GtkWidget *child; /* Owned through GTK parenting. */
+} ChatWidth;
+
+typedef GtkWidgetClass ChatWidthClass;
+
+G_DEFINE_TYPE (ChatWidth, chat_width, GTK_TYPE_WIDGET)
+
+static int
+chat_width_for (int width)
+{
+  double progress = CLAMP ((width - 760) / 440.0, 0.0, 1.0);
+  double fraction = 0.85 * (1.0 - progress) + 0.65 * progress;
+  /* The child has 16px margins on both sides. */
+  return MIN (width, (int) (width * fraction) + 32);
+}
+
+static GtkSizeRequestMode
+chat_width_get_request_mode (GtkWidget *widget G_GNUC_UNUSED)
+{
+  return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
+}
+
+static void
+chat_width_measure (GtkWidget      *widget,
+                    GtkOrientation  orientation,
+                    int             for_size,
+                    int            *minimum,
+                    int            *natural,
+                    int            *minimum_baseline,
+                    int            *natural_baseline)
+{
+  ChatWidth *self = (ChatWidth *) widget;
+  if (self->child == NULL)
+    return;
+  if (orientation == GTK_ORIENTATION_VERTICAL && for_size >= 0)
+    for_size = chat_width_for (for_size);
+  gtk_widget_measure (self->child, orientation, for_size, minimum, natural,
+                      minimum_baseline, natural_baseline);
+}
+
+static void
+chat_width_size_allocate (GtkWidget *widget,
+                          int        width,
+                          int        height,
+                          int        baseline)
+{
+  ChatWidth *self = (ChatWidth *) widget;
+  if (self->child == NULL)
+    return;
+  int child_width = chat_width_for (width);
+  GtkAllocation allocation = { (width - child_width) / 2, 0,
+                               child_width, height };
+  gtk_widget_size_allocate (self->child, &allocation, baseline);
+}
+
+static void
+chat_width_snapshot (GtkWidget   *widget,
+                     GtkSnapshot *snapshot)
+{
+  ChatWidth *self = (ChatWidth *) widget;
+  if (self->child != NULL)
+    gtk_widget_snapshot_child (widget, self->child, snapshot);
+}
+
+static void
+chat_width_dispose (GObject *object)
+{
+  ChatWidth *self = (ChatWidth *) object;
+  g_clear_pointer (&self->child, gtk_widget_unparent);
+  G_OBJECT_CLASS (chat_width_parent_class)->dispose (object);
+}
+
+static void
+chat_width_class_init (ChatWidthClass *klass)
+{
+  GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+  G_OBJECT_CLASS (klass)->dispose = chat_width_dispose;
+  widget_class->get_request_mode = chat_width_get_request_mode;
+  widget_class->measure = chat_width_measure;
+  widget_class->size_allocate = chat_width_size_allocate;
+  widget_class->snapshot = chat_width_snapshot;
+}
+
+static void
+chat_width_init (ChatWidth *self G_GNUC_UNUSED)
+{
+}
+
+static void
+wrap_chat_width (AdwBin *host)
+{
+  GtkWidget *child = adw_bin_get_child (host);
+  g_autoptr (GtkWidget) owned_child = g_object_ref (child);
+  adw_bin_set_child (host, NULL);
+  ChatWidth *wrapper = g_object_new (chat_width_get_type (), NULL);
+  wrapper->child = owned_child;
+  gtk_widget_set_parent (owned_child, GTK_WIDGET (wrapper));
+  adw_bin_set_child (host, GTK_WIDGET (wrapper));
+}
+
+const Choice MODELS[2] = { { "deepseek-flash", "DeepSeek-Flash" },
+                           { "deepseek-v4-pro", "DeepSeek-V4-Pro" } };
+static const Choice EFFORTS[4] = { { "none", N_ ("Off") },
+                                   { "low", N_ ("Low") },
+                                   { "high", N_ ("High") },
+                                   { "max", N_ ("Max") } };
+
+App *app;
+
+static gboolean
+grab_input_focus (gpointer data G_GNUC_UNUSED)
+{
+  if (app == NULL)
+    return G_SOURCE_REMOVE;
+  app->focus_source = 0;
+  if (!app->closing && app->input != NULL)
+    gtk_widget_grab_focus (app->input);
+  return G_SOURCE_REMOVE;
+}
+
+void
+clear_box_children (GtkBox *box)
+{
+  GtkWidget *child;
+  while ((child = gtk_widget_get_first_child (GTK_WIDGET (box))) != NULL)
+    gtk_box_remove (box, child);
+}
+
+GtkWidget *
+floating_builder_widget (GtkBuilder *builder,
+                         GtkWidget  *widget)
+{
+  g_object_ref (widget);
+  g_object_unref (builder);
+  g_object_force_floating (G_OBJECT (widget));
+  return widget;
+}
+
+/* Return the address of the active draft's owned image array. */
+GPtrArray **
+current_images (void)
+{
+  return app->chat->edit_from == G_MAXUINT ? &app->chat->draft_images
+                                           : &app->chat->edit_images;
+}
+
+void
+clear_edit (Chat *chat)
+{
+  chat->edit_from = G_MAXUINT;
+  chat->dirty = TRUE;
+  g_free (chat->edit_text);
+  chat->edit_text = g_strdup ("");
+  g_clear_pointer (&chat->edit_images, g_ptr_array_unref);
+}
+
+const Choice *
+find_choice (const Choice *table,
+             guint         n,
+             const gchar  *value)
+{
+  for (guint i = 0; i < n; i++)
+    {
+      if (g_strcmp0 (table[i].value, value) == 0)
+        return &table[i];
+    }
+  return NULL;
+}
+
+gboolean
+web_tools_supported (void)
+{
+  return g_str_equal (app->model, "deepseek-flash");
+}
+
+gboolean
+uses_macos_display (void)
+{
+#ifdef GDK_WINDOWING_MACOS
+  return app->window != NULL &&
+         GDK_IS_MACOS_DISPLAY (gtk_widget_get_display (app->window));
+#else
+  return FALSE;
+#endif
+}
+
+static gboolean
+uses_command_shortcuts (void)
+{
+  return uses_macos_display ();
+}
+
+/* Return an owned hint formatted with the platform shortcut modifier. */
+static gchar *
+format_shortcut_hint (const gchar *format)
+{
+  return g_strdup_printf (format, uses_command_shortcuts () ? "Cmd" : "Ctrl");
+}
+
+static void
+set_shortcut_tooltip (GtkWidget   *widget,
+                      const gchar *format)
+{
+  g_autofree gchar *hint = format_shortcut_hint (format);
+  gtk_widget_set_tooltip_text (widget, hint);
+}
+
+/* Consume the toast, deferring window notifications while a dialog is open. */
+static void
+show_window_toast (AdwToast *toast)
+{
+  g_autoptr (AdwToast) owned = toast;
+  if (app == NULL || app->closing || app->toasts == NULL)
+    return;
+  if (app->window != NULL &&
+      adw_application_window_get_visible_dialog (
+          ADW_APPLICATION_WINDOW (app->window)) != NULL)
+    {
+      g_queue_push_tail (&app->pending_toasts, g_steal_pointer (&owned));
+      return;
+    }
+  adw_toast_overlay_add_toast (ADW_TOAST_OVERLAY (app->toasts),
+                               g_steal_pointer (&owned));
+}
+
+static void
+on_visible_dialog_changed (GObject    *window,
+                           GParamSpec *pspec G_GNUC_UNUSED,
+                           gpointer    data G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing || app->toasts == NULL ||
+      adw_application_window_get_visible_dialog (
+          ADW_APPLICATION_WINDOW (window)) != NULL)
+    {
+      return;
+    }
+  while (!g_queue_is_empty (&app->pending_toasts) &&
+         adw_application_window_get_visible_dialog (
+             ADW_APPLICATION_WINDOW (window)) == NULL)
+    {
+      show_window_toast (g_queue_pop_head (&app->pending_toasts));
+    }
+}
+
+void
+app_toast (const gchar *msg)
+{
+  if (app == NULL || app->closing || app->toasts == NULL)
+    return;
+  g_autoptr (AdwToast) toast = adw_toast_new (msg);
+  adw_toast_set_use_markup (toast, FALSE);
+  show_window_toast (g_steal_pointer (&toast));
+}
+
+void
+toast_context_compressed (void)
+{
+  if (app == NULL || app->toasts == NULL)
+    return;
+  g_autoptr (AdwToast) toast =
+      adw_toast_new (_ ("Context compressed. Original messages were kept"));
+  adw_toast_set_use_markup (toast, FALSE);
+  adw_toast_set_timeout (toast, 8);
+  show_window_toast (g_steal_pointer (&toast));
+}
+
+/* Add a "Retry" button on failure so the user does not retype the prompt. */
+void
+app_toast_retry (const gchar *msg)
+{
+  if (app == NULL || app->toasts == NULL)
+    return;
+  g_autoptr (AdwToast) toast = adw_toast_new (msg);
+  adw_toast_set_use_markup (toast, FALSE);
+  adw_toast_set_button_label (toast, _ ("Retry"));
+  adw_toast_set_action_name (toast, "win.retry");
+  adw_toast_set_action_target_value (toast,
+                                     g_variant_new_string (app->chat->id));
+  adw_toast_set_timeout (toast, 8);
+  show_window_toast (g_steal_pointer (&toast));
+}
+
+/* ---------- sidebar ---------- */
+
+void
+set_busy (gboolean busy)
+{
+  app->busy = busy;
+  gtk_button_set_icon_name (GTK_BUTTON (app->send),
+                            busy ? "process-stop-symbolic" : "go-up-symbolic");
+  if (busy)
+    {
+      const gchar *tooltip = app->compacting ? _ ("Stop compressing (%s+.)")
+                                             : _ ("Stop generating (%s+.)");
+      set_shortcut_tooltip (app->send, tooltip);
+    }
+  else
+    {
+      gtk_widget_set_tooltip_text (app->send, _ ("Send"));
+    }
+  gtk_widget_set_sensitive (app->sidebar_list, !busy);
+  gtk_widget_set_sensitive (app->search, !busy);
+  gtk_widget_set_sensitive (app->model_chip, !busy);
+  gtk_widget_set_sensitive (app->web_toggle, !busy);
+  gtk_widget_set_sensitive (app->new_btn, !busy);
+  gtk_widget_set_sensitive (app->context_menu, !busy);
+  if (app->attach != NULL)
+    gtk_widget_set_sensitive (app->attach, !busy);
+  update_send_state ();
+  refresh_context ();
+}
+
+static gboolean
+same_day (GDateTime *a,
+          GDateTime *b)
+{
+  return g_date_time_get_year (a) == g_date_time_get_year (b) &&
+         g_date_time_get_month (a) == g_date_time_get_month (b) &&
+         g_date_time_get_day_of_month (a) == g_date_time_get_day_of_month (b);
+}
+
+static const gchar *
+chat_group_label (gint64     created,
+                  GDateTime *now,
+                  GDateTime *yday)
+{
+  g_autoptr (GDateTime) day =
+      created > 0 ? g_date_time_new_from_unix_local (created / 1000) : NULL;
+  const gchar *label = _ ("Earlier");
+  if (day != NULL)
+    {
+      if (same_day (now, day))
+        label = _ ("Today");
+      else if (same_day (yday, day))
+        label = _ ("Yesterday");
+    }
+  return label;
+}
+
+static gint
+cmp_chat_desc (gconstpointer a,
+               gconstpointer b)
+{
+  const Chat *x = *(Chat *const *) a;
+  const Chat *y = *(Chat *const *) b;
+  if (x->pinned != y->pinned)
+    return x->pinned ? -1 : 1;
+  if (x->created == y->created)
+    return 0;
+  return x->created > y->created ? -1 : 1;
+}
+
+static void
+sidebar_add_group (const gchar *text)
+{
+  GtkWidget *row = gtk_list_box_row_new ();
+  gtk_list_box_row_set_selectable (GTK_LIST_BOX_ROW (row), FALSE);
+  gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), FALSE);
+  gtk_widget_add_css_class (row, "sidebar-group");
+  GtkWidget *label = gtk_label_new (text);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), label);
+  gtk_list_box_append (GTK_LIST_BOX (app->sidebar_list), row);
+}
+
+static gchar *
+format_search_excerpt (const gchar *text,
+                       GRegex      *regex)
+{
+  g_autoptr (GMatchInfo) match = NULL;
+  if (!g_regex_match (regex, text, 0, &match))
+    return NULL;
+  gint pos = 0;
+  g_match_info_fetch_pos (match, 0, &pos, NULL);
+  /* The excerpt starts at the match, so the narrow sidebar does not cut the
+     keyword behind an ellipsis. */
+  const gchar *start = text + pos;
+  const gchar *end = start;
+  for (guint chars = 0; chars < 120 && *end != '\0'; chars++)
+    end = g_utf8_next_char (end);
+  g_autofree gchar *excerpt = g_strndup (start, end - start);
+  g_strdelimit (excerpt, "\r\n\t", ' ');
+  return g_strdup_printf ("%s%s%s", start > text ? "…" : "", excerpt,
+                          *end ? "…" : "");
+}
+
+/* NULL means no match, an empty string means the title matched, otherwise an
+   excerpt around the body match. */
+gchar *
+search_preview (Chat   *chat,
+                GRegex *regex)
+{
+  if (g_regex_match (regex, *chat->title ? chat->title : _ ("New chat"), 0,
+                     NULL))
+    {
+      return g_strdup ("");
+    }
+  if (!chat->messages_loaded)
+    {
+      if (chat->message_count == 0 || app->db == NULL)
+        return NULL;
+      g_autofree gchar *matched =
+          store_search_message (app->db, chat->id, regex);
+      return matched != NULL ? format_search_excerpt (matched, regex) : NULL;
+    }
+  for (guint i = 0; i < chat->messages->len; i++)
+    {
+      const Message *msg = g_ptr_array_index (chat->messages, i);
+      gchar *excerpt = format_search_excerpt (msg->content, regex);
+      if (excerpt != NULL)
+        return excerpt;
+    }
+  return NULL;
+}
+
+static void
+close_row_menu (GtkPopover *popover,
+                gpointer    data G_GNUC_UNUSED)
+{
+  GtkWidget *row = gtk_widget_get_parent (GTK_WIDGET (popover));
+  if (row != NULL)
+    {
+      g_object_set_data (G_OBJECT (row), "context-menu", NULL);
+      gtk_widget_unparent (GTK_WIDGET (popover));
+    }
+}
+
+static void
+on_row_unmap (GtkWidget *row,
+              gpointer   data G_GNUC_UNUSED)
+{
+  GtkPopover *popover = g_object_get_data (G_OBJECT (row), "context-menu");
+  if (popover != NULL)
+    close_row_menu (popover, NULL);
+}
+
+static gboolean
+chat_is_blank (const Chat *chat)
+{
+  guint msg_count = chat->messages_loaded ? chat->messages->len
+                                          : chat->message_count;
+  return !*chat->title && !chat->pinned && msg_count == 0 && !*chat->draft &&
+         chat->draft_images == NULL && chat->system_prompt == NULL;
+}
+
+/* Return the active blank session, or the newest blank one in the list. */
+static Chat *
+find_blank_chat (void)
+{
+  if (chat_is_blank (app->chat))
+    return app->chat;
+
+  Chat *best = NULL;
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      Chat *chat = g_ptr_array_index (app->chats, i);
+      if (!chat_is_blank (chat))
+        continue;
+      if (best == NULL || chat->created > best->created)
+        best = chat;
+    }
+  return best;
+}
+
+void
+on_new_chat (void)
+{
+  if (app->busy || adw_application_window_get_visible_dialog (
+                       ADW_APPLICATION_WINDOW (app->window)) != NULL)
+    {
+      return;
+    }
+  gtk_editable_set_text (GTK_EDITABLE (app->search), "");
+  Chat *blank = find_blank_chat ();
+  if (blank != NULL)
+    {
+      if (blank != app->chat)
+        {
+          if (!ensure_chat_loaded (blank))
+            {
+              activate_new_chat (chat_new_empty ());
+              return;
+            }
+          blank->created = g_get_real_time () / 1000;
+          blank->dirty = TRUE;
+          app->chat = blank;
+          rebuild_sidebar ();
+          render_chat ();
+          save_session ();
+        }
+      gtk_widget_grab_focus (app->input);
+      return;
+    }
+  activate_new_chat (chat_new_empty ());
+}
+
+static void
+on_new_chat_clicked (GtkButton *button G_GNUC_UNUSED,
+                     gpointer   data G_GNUC_UNUSED)
+{
+  on_new_chat ();
+}
+
+static Chat *
+find_chat_by_id (const gchar *id)
+{
+  if (id == NULL || app == NULL || app->chats == NULL)
+    return NULL;
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      Chat *chat = g_ptr_array_index (app->chats, i);
+      if (g_str_equal (chat->id, id))
+        return chat;
+    }
+  return NULL;
+}
+
+static void
+on_rename_response (AdwAlertDialog *dialog,
+                    const gchar    *response,
+                    gpointer        data G_GNUC_UNUSED)
+{
+  if (!g_str_equal (response, "save"))
+    return;
+  Chat *chat = find_chat_by_id (g_object_get_data (G_OBJECT (dialog),
+                                                   "chat-id"));
+  if (chat == NULL)
+    return;
+  GtkWidget *entry = adw_alert_dialog_get_extra_child (dialog);
+  const gchar *text =
+      entry != NULL ? gtk_editable_get_text (GTK_EDITABLE (entry)) : NULL;
+  if (text == NULL || !*text)
+    return;
+
+  g_free (chat->title);
+  chat->title = g_strdup (text);
+  chat->dirty = TRUE;
+  rebuild_sidebar ();
+  if (chat == app->chat)
+    update_title ();
+  save_session ();
+}
+
+static void
+on_rename_activate (GtkEntry *entry G_GNUC_UNUSED,
+                    gpointer  data)
+{
+  AdwAlertDialog *dialog = data;
+  on_rename_response (dialog, "save", NULL);
+  adw_dialog_close (ADW_DIALOG (dialog));
+}
+
+static void
+on_row_rename (GtkButton *button G_GNUC_UNUSED,
+               gpointer   data)
+{
+  Chat *chat = data;
+  if (app->busy)
+    return;
+
+  AdwAlertDialog *dialog =
+      ADW_ALERT_DIALOG (adw_alert_dialog_new (_ ("Rename conversation"), NULL));
+  GtkWidget *entry = gtk_entry_new ();
+  gtk_editable_set_text (GTK_EDITABLE (entry), chat->title);
+  gtk_widget_set_size_request (entry, 320, -1);
+  g_object_set_data_full (G_OBJECT (dialog), "chat-id", g_strdup (chat->id),
+                          g_free);
+  g_signal_connect (entry, "activate", G_CALLBACK (on_rename_activate), dialog);
+  adw_alert_dialog_set_extra_child (ADW_ALERT_DIALOG (dialog), entry);
+  adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog), "cancel",
+                                  _ ("Cancel"), "save", _ ("Save"), NULL);
+  adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "save",
+                                            ADW_RESPONSE_SUGGESTED);
+  adw_alert_dialog_set_default_response (ADW_ALERT_DIALOG (dialog), "save");
+  g_signal_connect (dialog, "response", G_CALLBACK (on_rename_response), NULL);
+  adw_dialog_present (ADW_DIALOG (dialog), app->window);
+}
+
+static void
+on_row_pin (GtkButton *button G_GNUC_UNUSED,
+            gpointer   data)
+{
+  Chat *chat = data;
+  if (app->busy)
+    return;
+  chat->pinned = !chat->pinned;
+  chat->dirty = TRUE;
+  rebuild_sidebar ();
+  save_session ();
+}
+
+static void
+on_row_copy (GtkButton *button G_GNUC_UNUSED,
+             gpointer   data)
+{
+  Chat *source = data;
+  if (app->busy)
+    return;
+
+  if (!ensure_chat_loaded (source))
+    return;
+
+  g_autoptr (Chat) copy = chat_new_empty ();
+  g_free (copy->title);
+  copy->title = *source->title
+                    ? g_strdup_printf (_ ("%s (Copy)"), source->title)
+                    : g_strdup (_ ("Copy"));
+  g_free (copy->draft);
+  copy->draft = g_strdup (source->draft);
+  copy->draft_images = image_list_copy (source->draft_images);
+  copy->edit_images = image_list_copy (source->edit_images);
+  copy->edit_from = source->edit_from;
+  g_free (copy->edit_text);
+  copy->edit_text = g_strdup (source->edit_text);
+  copy_messages (copy->messages, source->messages, source->messages->len);
+  copy_context (copy, source);
+  activate_new_chat (g_steal_pointer (&copy));
+}
+
+static void
+on_row_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
+             int              n_press G_GNUC_UNUSED,
+             double           x,
+             double           y,
+             gpointer         data)
+{
+  GtkWidget *row = data;
+  Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
+  if (chat == NULL || app->busy)
+    return;
+  GtkPopover *old = g_object_get_data (G_OBJECT (row), "context-menu");
+  if (old != NULL)
+    close_row_menu (old, NULL);
+  GtkWidget *popover = gtk_popover_new ();
+  gtk_widget_set_parent (popover, row);
+  g_object_set_data (G_OBJECT (row), "context-menu", popover);
+  GdkRectangle rect = { (int) x, (int) y, 1, 1 };
+  gtk_popover_set_pointing_to (GTK_POPOVER (popover), &rect);
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  const gchar *labels[] = { chat->pinned ? _ ("Unpin") : _ ("Pin"),
+                            _ ("Copy"), _ ("Rename") };
+  GCallback callbacks[] = { G_CALLBACK (on_row_pin), G_CALLBACK (on_row_copy),
+                            G_CALLBACK (on_row_rename) };
+  for (guint i = 0; i < G_N_ELEMENTS (labels); i++)
+    {
+      GtkWidget *button = gtk_button_new_with_label (labels[i]);
+      gtk_widget_add_css_class (button, "flat");
+      g_signal_connect_swapped (button, "clicked",
+                                G_CALLBACK (gtk_popover_popdown), popover);
+      g_signal_connect (button, "clicked", callbacks[i], chat);
+      gtk_box_append (GTK_BOX (box), button);
+    }
+  gtk_popover_set_child (GTK_POPOVER (popover), box);
+  attach_macos_click_guard (popover);
+  g_signal_connect (popover, "closed", G_CALLBACK (close_row_menu), NULL);
+  gtk_popover_popup (GTK_POPOVER (popover));
+}
+
+void
+delete_chat (const gchar *id)
+{
+  if (app->busy || id == NULL)
+    return;
+  guint index;
+  for (index = 0; index < app->chats->len; index++)
+    {
+      if (g_str_equal (((Chat *) g_ptr_array_index (app->chats, index))->id,
+                       id))
+        break;
+    }
+  if (index == app->chats->len)
+    return;
+  Chat *chat = g_ptr_array_index (app->chats, index);
+  gboolean was_current = (chat == app->chat);
+  if (was_current)
+    app->chat = NULL;
+  if (chat == app->context_cache.chat)
+    invalidate_context_cache ();
+  g_ptr_array_add (app->deleted_chat_ids, g_strdup (chat->id));
+  g_ptr_array_remove_index (app->chats, index); /* This also frees the chat. */
+  if (was_current)
+    {
+      Chat *next = NULL;
+      if (app->chats->len > 0)
+        {
+          Chat *candidate = g_ptr_array_index (
+              app->chats, MIN (index, app->chats->len - 1));
+          if (ensure_chat_loaded (candidate))
+            next = candidate;
+        }
+      if (next == NULL)
+        {
+          next = chat_new_empty ();
+          g_ptr_array_add (app->chats, next);
+        }
+      app->chat = next;
+      render_chat ();
+    }
+  rebuild_sidebar ();
+  save_session ();
+}
+
+static void
+on_delete_chat_response (AdwAlertDialog *dialog,
+                         const gchar    *response,
+                         gpointer        data G_GNUC_UNUSED)
+{
+  if (g_str_equal (response, "delete"))
+    delete_chat (g_object_get_data (G_OBJECT (dialog), "chat-id"));
+}
+
+static void
+on_delete_chat (GtkButton *button G_GNUC_UNUSED,
+                gpointer   data)
+{
+  if (app->busy)
+    return;
+  Chat *chat = data;
+  if (!app->confirm_delete_chat)
+    {
+      delete_chat (chat->id);
+      return;
+    }
+  g_autofree gchar *body = g_strdup_printf (
+      _ ("Delete “%s” and all its messages and drafts? This cannot be undone"),
+      *chat->title ? chat->title : _ ("New chat"));
+  AdwAlertDialog *dialog = ADW_ALERT_DIALOG (
+      adw_alert_dialog_new (_ ("Delete conversation?"), body));
+  adw_alert_dialog_add_responses (dialog, "cancel", _ ("Cancel"), "delete",
+                                  _ ("Delete"), NULL);
+  adw_alert_dialog_set_response_appearance (dialog, "delete",
+                                            ADW_RESPONSE_DESTRUCTIVE);
+  adw_alert_dialog_set_default_response (dialog, "cancel");
+  adw_alert_dialog_set_close_response (dialog, "cancel");
+  g_object_set_data_full (G_OBJECT (dialog), "chat-id", g_strdup (chat->id),
+                          g_free);
+  g_signal_connect (dialog, "response", G_CALLBACK (on_delete_chat_response),
+                    NULL);
+  adw_dialog_present (ADW_DIALOG (dialog), app->window);
+}
+
+static GtkWidget *
+sidebar_chat_row (Chat        *chat,
+                  const gchar *preview)
+{
+  GtkWidget *row = gtk_list_box_row_new ();
+  gtk_widget_add_css_class (row, "sidebar-row");
+
+  GtkWidget *overlay = gtk_overlay_new ();
+  GtkWidget *title =
+      gtk_label_new (chat->title[0] ? chat->title : _ ("New chat"));
+  gtk_label_set_xalign (GTK_LABEL (title), 0);
+  gtk_label_set_ellipsize (GTK_LABEL (title), PANGO_ELLIPSIZE_END);
+  g_object_set (title, "margin-start", 10, "margin-end", 26, NULL);
+
+  GtkWidget *del = icon_button ("user-trash-symbolic", 13, TRUE,
+                                _ ("Delete conversation"));
+  gtk_widget_add_css_class (del, "row-del");
+  gtk_widget_set_halign (del, GTK_ALIGN_END);
+  gtk_widget_set_valign (del, GTK_ALIGN_CENTER);
+  gtk_widget_set_margin_end (del, 6);
+  g_signal_connect (del, "clicked", G_CALLBACK (on_delete_chat), chat);
+
+  GtkWidget *labels = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  gtk_widget_set_valign (labels, GTK_ALIGN_CENTER);
+  gtk_box_append (GTK_BOX (labels), title);
+  if (preview != NULL && *preview)
+    {
+      GtkWidget *snippet = gtk_label_new (preview);
+      gtk_label_set_xalign (GTK_LABEL (snippet), 0);
+      gtk_label_set_single_line_mode (GTK_LABEL (snippet), TRUE);
+      gtk_label_set_ellipsize (GTK_LABEL (snippet), PANGO_ELLIPSIZE_END);
+      gtk_widget_add_css_class (snippet, "caption");
+      gtk_widget_add_css_class (snippet, "dimmed");
+      g_object_set (snippet, "margin-start", 10, "margin-end", 26, NULL);
+      gtk_widget_set_tooltip_text (snippet, preview);
+      gtk_box_append (GTK_BOX (labels), snippet);
+    }
+  gtk_overlay_set_child (GTK_OVERLAY (overlay), labels);
+  gtk_overlay_add_overlay (GTK_OVERLAY (overlay), del);
+  gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), overlay);
+  g_object_set_data (G_OBJECT (row), "chat", chat);
+  g_signal_connect (row, "unmap", G_CALLBACK (on_row_unmap), NULL);
+  gtk_widget_set_tooltip_text (row, _ ("Right-click for conversation menu"));
+  GtkGesture *secondary = gtk_gesture_click_new ();
+  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (secondary),
+                                 GDK_BUTTON_SECONDARY);
+  g_signal_connect (secondary, "pressed", G_CALLBACK (on_row_menu), row);
+  gtk_widget_add_controller (row, GTK_EVENT_CONTROLLER (secondary));
+  return row;
+}
+
+void
+rebuild_sidebar (void)
+{
+  app->syncing = TRUE;
+  g_autofree gchar *query = g_strstrip (
+      g_strdup (gtk_editable_get_text (GTK_EDITABLE (app->search))));
+  g_autofree gchar *pattern = g_regex_escape_string (query, -1);
+  g_autoptr (GRegex) regex =
+      *query
+          ? g_regex_new (pattern, G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, NULL)
+          : NULL;
+  GtkWidget *child = gtk_widget_get_first_child (app->sidebar_list);
+  while (child != NULL)
+    {
+      GtkWidget *next = gtk_widget_get_next_sibling (child);
+      if (GTK_IS_LIST_BOX_ROW (child))
+        {
+          GtkPopover *popover = g_object_get_data (G_OBJECT (child),
+                                                   "context-menu");
+          if (popover != NULL)
+            close_row_menu (popover, NULL);
+          gtk_list_box_remove (GTK_LIST_BOX (app->sidebar_list), child);
+        }
+      child = next;
+    }
+
+  /* Put pinned sessions first, then sort each group by creation time. */
+  g_autoptr (GArray) sorted = g_array_new (FALSE, FALSE, sizeof (Chat *));
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      Chat *chat = g_ptr_array_index (app->chats, i);
+      g_array_append_val (sorted, chat);
+    }
+  g_array_sort (sorted, cmp_chat_desc);
+
+  g_autoptr (GDateTime) now = g_date_time_new_now_local ();
+  g_autoptr (GDateTime) yday = g_date_time_add_days (now, -1);
+  const gchar *group = NULL;
+  GtkListBoxRow *current_row = NULL;
+  for (guint i = 0; i < sorted->len; i++)
+    {
+      Chat *chat = g_array_index (sorted, Chat *, i);
+      g_autofree gchar *preview =
+          regex != NULL ? search_preview (chat, regex) : NULL;
+      if (regex != NULL && preview == NULL)
+        continue;
+
+      const gchar *label_text =
+          chat->pinned ? _ ("Pinned")
+                       : chat_group_label (chat->created, now, yday);
+      if (group == NULL || !g_str_equal (group, label_text))
+        {
+          sidebar_add_group (label_text);
+          group = label_text;
+        }
+
+      GtkWidget *row = sidebar_chat_row (chat, preview);
+      gtk_list_box_append (GTK_LIST_BOX (app->sidebar_list), row);
+      if (chat == app->chat)
+        current_row = GTK_LIST_BOX_ROW (row);
+    }
+  if (current_row != NULL)
+    gtk_list_box_select_row (GTK_LIST_BOX (app->sidebar_list), current_row);
+  app->syncing = FALSE;
+}
+
+static void
+select_sidebar_chat (Chat *chat)
+{
+  if (app->sidebar_list == NULL)
+    return;
+  app->syncing = TRUE;
+  for (GtkWidget *child = gtk_widget_get_first_child (app->sidebar_list);
+       child != NULL; child = gtk_widget_get_next_sibling (child))
+    {
+      if (GTK_IS_LIST_BOX_ROW (child) &&
+          g_object_get_data (G_OBJECT (child), "chat") == chat)
+        {
+          gtk_list_box_select_row (GTK_LIST_BOX (app->sidebar_list),
+                                   GTK_LIST_BOX_ROW (child));
+          break;
+        }
+    }
+  app->syncing = FALSE;
+}
+
+void
+on_row_selected (GtkListBox    *list G_GNUC_UNUSED,
+                 GtkListBoxRow *row,
+                 gpointer       data G_GNUC_UNUSED)
+{
+  if (app->syncing || row == NULL || app->busy)
+    return;
+  Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
+  if (chat == NULL || chat == app->chat)
+    return;
+  if (!ensure_chat_loaded (chat))
+    {
+      select_sidebar_chat (app->chat);
+      return;
+    }
+  app->chat = chat;
+  render_chat ();
+  save_session ();
+  if (adw_overlay_split_view_get_collapsed (
+          ADW_OVERLAY_SPLIT_VIEW (app->split)))
+    {
+      adw_overlay_split_view_set_show_sidebar (
+          ADW_OVERLAY_SPLIT_VIEW (app->split), FALSE);
+    }
+}
+
+static void
+on_web_toggled (GtkToggleButton *button,
+                gpointer         data G_GNUC_UNUSED)
+{
+  gboolean enabled = gtk_toggle_button_get_active (button);
+  gboolean previous = app->web_enabled;
+
+  if (enabled == previous)
+    return;
+  app->web_enabled = enabled;
+  if (!config_set ("web_enabled", enabled ? "true" : "false"))
+    {
+      app->web_enabled = previous;
+      gtk_toggle_button_set_active (button, previous);
+      app_toast (_ ("Failed to save setting"));
+    }
+  refresh_context ();
+}
+
+static void refresh_choices (void);
+
+static void
+select_choice (gchar       **target,
+               const gchar  *value)
+{
+  g_free (*target);
+  *target = g_strdup (value);
+  gtk_popover_popdown (GTK_POPOVER (app->choice_popover));
+  refresh_choices ();
+  refresh_context ();
+  save_session ();
+}
+
+void
+on_model_choice (GtkButton *button G_GNUC_UNUSED,
+                 gpointer   value)
+{
+  select_choice (&app->model, value);
+}
+
+static void
+on_effort_choice (GtkButton *button G_GNUC_UNUSED,
+                  gpointer   value)
+{
+  select_choice (&app->effort, value);
+}
+
+static GtkWidget *
+section_title (const gchar *text)
+{
+  GtkWidget *label = gtk_label_new (text);
+  gtk_widget_add_css_class (label, "caption");
+  gtk_widget_add_css_class (label, "dimmed");
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  g_object_set (label, "margin-start", 10, "margin-top", 6, "margin-bottom", 2,
+                NULL);
+  return label;
+}
+
+static GtkWidget *
+choice_row (const gchar *text,
+            GCallback    callback,
+            const gchar *value,
+            gboolean     active)
+{
+  GtkWidget *row = gtk_button_new ();
+  gtk_widget_add_css_class (row, "flat");
+
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *label = gtk_label_new (text);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_widget_set_hexpand (label, TRUE);
+  gtk_box_append (GTK_BOX (box), label);
+
+  if (active)
+    {
+      GtkWidget *check =
+          gtk_image_new_from_icon_name ("object-select-symbolic");
+      gtk_image_set_pixel_size (GTK_IMAGE (check), 14);
+      gtk_box_append (GTK_BOX (box), check);
+    }
+
+  gtk_button_set_child (GTK_BUTTON (row), box);
+  g_signal_connect (row, "clicked", callback, (gpointer) value);
+  return row;
+}
+
+static void
+refresh_choices (void)
+{
+  const Choice *model = find_choice (MODELS, G_N_ELEMENTS (MODELS), app->model);
+  const Choice *effort =
+      find_choice (EFFORTS, G_N_ELEMENTS (EFFORTS), app->effort);
+  gtk_label_set_text (GTK_LABEL (app->chip_model), model->label);
+  gtk_label_set_text (GTK_LABEL (app->chip_effort), _ (effort->label));
+  gtk_widget_set_visible (app->web_toggle, web_tools_supported ());
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  g_object_set (box, "margin-top", 6, "margin-bottom", 6, "margin-start", 6,
+                "margin-end", 6, NULL);
+
+  gtk_box_append (GTK_BOX (box), section_title (_ ("Model")));
+  for (guint i = 0; i < G_N_ELEMENTS (MODELS); i++)
+    {
+      gtk_box_append (GTK_BOX (box),
+                      choice_row (MODELS[i].label,
+                                  G_CALLBACK (on_model_choice), MODELS[i].value,
+                                  g_str_equal (app->model, MODELS[i].value)));
+    }
+
+  GtkWidget *sep = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
+  g_object_set (sep, "margin-top", 4, "margin-bottom", 4, NULL);
+  gtk_box_append (GTK_BOX (box), sep);
+
+  gtk_box_append (GTK_BOX (box), section_title (_ ("Reasoning level")));
+  for (guint i = 0; i < G_N_ELEMENTS (EFFORTS); i++)
+    {
+      gtk_box_append (GTK_BOX (box),
+                      choice_row (_ (EFFORTS[i].label),
+                                  G_CALLBACK (on_effort_choice),
+                                  EFFORTS[i].value,
+                                  g_str_equal (app->effort, EFFORTS[i].value)));
+    }
+
+  gtk_popover_set_child (GTK_POPOVER (app->choice_popover), box);
+}
+
+static void
+on_toggle_sidebar (GtkButton *button G_GNUC_UNUSED,
+                   gpointer   data G_GNUC_UNUSED)
+{
+  AdwOverlaySplitView *split = ADW_OVERLAY_SPLIT_VIEW (app->split);
+  adw_overlay_split_view_set_show_sidebar (
+      split, !adw_overlay_split_view_get_show_sidebar (split));
+}
+
+/* ---------- input ---------- */
+
+static void
+kill_or_yank_input (guint keyval)
+{
+  GtkTextView *view = GTK_TEXT_VIEW (app->input);
+  if (!gtk_text_view_get_editable (view))
+    return;
+
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+  GtkTextIter start, end;
+  gboolean selected = gtk_text_buffer_get_selection_bounds (buffer, &start,
+                                                            &end);
+  if (keyval == GDK_KEY_k)
+    {
+      if (!selected)
+        {
+          if (gtk_text_iter_ends_line (&end))
+            gtk_text_iter_forward_line (&end);
+          else
+            gtk_text_iter_forward_to_line_end (&end);
+        }
+      if (gtk_text_iter_equal (&start, &end))
+        return;
+
+      g_autofree gchar *text =
+          gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+      g_autofree gchar *previous = g_steal_pointer (&app->kill_text);
+      if (app->append_kill)
+        app->kill_text = g_strconcat (previous, text, NULL);
+      else
+        app->kill_text = g_steal_pointer (&text);
+
+      gtk_text_buffer_begin_user_action (buffer);
+      gtk_text_buffer_delete (buffer, &start, &end);
+      gtk_text_buffer_end_user_action (buffer);
+      app->append_kill = TRUE;
+    }
+  else if (app->kill_text != NULL)
+    {
+      gtk_text_buffer_begin_user_action (buffer);
+      if (selected)
+        gtk_text_buffer_delete (buffer, &start, &end);
+      gtk_text_buffer_insert_at_cursor (buffer, app->kill_text, -1);
+      gtk_text_buffer_end_user_action (buffer);
+    }
+  gtk_text_view_scroll_mark_onscreen (view,
+                                      gtk_text_buffer_get_insert (buffer));
+}
+
+static void
+on_input_mark_set (GtkTextBuffer     *buffer,
+                   const GtkTextIter *location G_GNUC_UNUSED,
+                   GtkTextMark       *mark,
+                   gpointer           data G_GNUC_UNUSED)
+{
+  if (mark == gtk_text_buffer_get_insert (buffer) ||
+      mark == gtk_text_buffer_get_selection_bound (buffer))
+    {
+      app->append_kill = FALSE;
+    }
+}
+
+static gboolean
+on_input_key (GtkEventControllerKey *controller,
+              guint                  keyval,
+              guint                  keycode G_GNUC_UNUSED,
+              GdkModifierType        state,
+              gpointer               data G_GNUC_UNUSED)
+{
+  GdkModifierType mods = state & gtk_accelerator_get_default_mod_mask ();
+  guint lower = gdk_keyval_to_lower (keyval);
+  if (app->append_kill && (lower != GDK_KEY_k || mods != GDK_CONTROL_MASK))
+    {
+      GdkEvent *event = NULL;
+      if (controller != NULL)
+        {
+          event = gtk_event_controller_get_current_event (
+              GTK_EVENT_CONTROLLER (controller));
+        }
+      if (event == NULL || !gdk_key_event_is_modifier (event))
+        app->append_kill = FALSE;
+    }
+  if (keyval == GDK_KEY_Escape && !app->preedit &&
+      app->chat->edit_from != G_MAXUINT)
+    {
+      on_cancel_edit (NULL, NULL);
+      return GDK_EVENT_STOP;
+    }
+  if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) &&
+      !(state & GDK_SHIFT_MASK))
+    {
+      /* This controller runs before the one GtkTextView installs (event
+         controllers run in the order they were added). Enter during composition
+         commits the text, so pass it on to the input method. */
+      if (app->preedit)
+        return GDK_EVENT_PROPAGATE;
+      if (app->busy)
+        {
+          app_toast (app->compacting
+                         ? _ ("Compressing context. Click ■ to stop")
+                         : _ ("Generating. Click ■ to stop"));
+        }
+      else
+        {
+          send_message ();
+        }
+      return GDK_EVENT_STOP;
+    }
+  if (!app->preedit && mods == GDK_CONTROL_MASK && uses_command_shortcuts ())
+    {
+      if (lower == GDK_KEY_k || lower == GDK_KEY_y)
+        {
+          kill_or_yank_input (lower);
+          return GDK_EVENT_STOP;
+        }
+      static const struct
+      {
+        guint           key;
+        GtkMovementStep step;
+        gint            count;
+      } moves[] = {
+        { GDK_KEY_f, GTK_MOVEMENT_LOGICAL_POSITIONS, 1 },
+        { GDK_KEY_b, GTK_MOVEMENT_LOGICAL_POSITIONS, -1 },
+        { GDK_KEY_p, GTK_MOVEMENT_DISPLAY_LINES, -1 },
+        { GDK_KEY_n, GTK_MOVEMENT_DISPLAY_LINES, 1 },
+        { GDK_KEY_a, GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1 },
+        { GDK_KEY_e, GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1 },
+      };
+      for (guint i = 0; i < G_N_ELEMENTS (moves); i++)
+        {
+          if (lower == moves[i].key)
+            {
+              g_signal_emit_by_name (app->input, "move-cursor", moves[i].step,
+                                     moves[i].count, FALSE);
+              return GDK_EVENT_STOP;
+            }
+        }
+    }
+  return GDK_EVENT_PROPAGATE;
+}
+
+static void
+on_input_preedit (GtkTextView *view G_GNUC_UNUSED,
+                  const gchar *preedit,
+                  gpointer     data G_GNUC_UNUSED)
+{
+  app->preedit = preedit != NULL && *preedit;
+  if (app->preedit)
+    app->append_kill = FALSE;
+  update_send_state ();
+}
+
+static gboolean
+caret_at_end (void)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
+  GtkTextIter insert, end;
+  gtk_text_buffer_get_iter_at_mark (buffer, &insert,
+                                    gtk_text_buffer_get_insert (buffer));
+  gtk_text_buffer_get_end_iter (buffer, &end);
+  return gtk_text_iter_equal (&insert, &end);
+}
+
+/* Stick to the bottom whenever the content height changes (only with the cursor
+   at the end, otherwise the user edits in the middle), until the user scrolls
+   up. A paste inserts a whole block, and the height settles only after a few
+   frames, so an event-driven check is more reliable than a timer. */
+static void
+on_input_content_changed (GtkAdjustment *adj G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing)
+    return;
+  if (app->input_stick.follow && caret_at_end ())
+    stick_queue_scroll (&app->input_stick);
+}
+
+static void
+on_input_value_changed (GtkAdjustment *adj G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing)
+    return;
+  stick_on_value_changed (&app->input_stick);
+}
+
+static gboolean
+save_drafts (gpointer data G_GNUC_UNUSED)
+{
+  if (app == NULL)
+    return G_SOURCE_REMOVE;
+  app->draft_save_source = 0;
+  if (!app->closing)
+    save_session ();
+  return G_SOURCE_REMOVE;
+}
+
+static void
+on_input_changed (GtkTextBuffer *buffer,
+                  gpointer       data G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing)
+    return;
+  app->append_kill = FALSE;
+  if (!app->restoring_input)
+    {
+      GtkTextIter start, end;
+      gtk_text_buffer_get_bounds (buffer, &start, &end);
+      gchar **draft = app->chat->edit_from == G_MAXUINT ? &app->chat->draft
+                                                        : &app->chat->edit_text;
+      g_free (*draft);
+      *draft = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+      app->chat->dirty = TRUE;
+      if (app->draft_save_source)
+        g_source_remove (app->draft_save_source);
+      app->draft_save_source = g_timeout_add (750, save_drafts, NULL);
+    }
+  refresh_input (!app->restoring_input);
+}
+
+static void
+on_frame_width (GObject    *frame G_GNUC_UNUSED,
+                GParamSpec *pspec G_GNUC_UNUSED,
+                gpointer    data G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing)
+    return;
+  fit_input_height ();
+  schedule_geometry_sync ();
+}
+
+/* ---------- lifecycle ---------- */
+
+void
+cancel_ui_updates (void)
+{
+  cancel_stream_update ();
+  clear_reflow_timers ();
+  stop_preserve_scroll ();
+  clear_deferred_jump ();
+  g_clear_handle_id (&app->earlier_load_source, g_source_remove);
+  g_clear_handle_id (&app->draft_save_source, g_source_remove);
+  stick_stop_smooth (&app->chat_stick);
+  g_clear_handle_id (&app->chat_stick.scroll_source, g_source_remove);
+  g_clear_handle_id (&app->input_stick.scroll_source, g_source_remove);
+  g_clear_handle_id (&app->chat_bar_timer, g_source_remove);
+  g_clear_handle_id (&app->fit_retry_timer, g_source_remove);
+  g_clear_handle_id (&app->sync_retry_timer, g_source_remove);
+  g_clear_handle_id (&app->fit_source, g_source_remove);
+  g_clear_handle_id (&app->focus_source, g_source_remove);
+  if (app->sync_tick && app->input != NULL)
+    gtk_widget_remove_tick_callback (app->input, app->sync_tick);
+  app->sync_tick = app->sync_frames_left = 0;
+}
+
+gboolean
+on_close (GtkWindow *window G_GNUC_UNUSED,
+          gpointer   data G_GNUC_UNUSED)
+{
+  if (app->closing)
+    return FALSE;
+  if (app->cancel != NULL)
+    g_cancellable_cancel (app->cancel);
+  if (app->image_cancel != NULL)
+    g_cancellable_cancel (app->image_cancel);
+  if (app->compacting)
+    end_compression ();
+  else if (app->encoding)
+    end_encoding ();
+  else
+    flush_stream ();
+  if (!save_session ())
+    return TRUE; /* The draft is still in memory; do not lose it on a close. */
+  app->closing = TRUE;
+  cancel_ui_updates ();
+  g_queue_clear_full (&app->pending_toasts, g_object_unref);
+  return FALSE;
+}
+
+static void
+on_send_clicked (GtkButton *button G_GNUC_UNUSED,
+                 gpointer   data G_GNUC_UNUSED)
+{
+  send_message ();
+}
+
+static void
+on_shutdown (GApplication *application G_GNUC_UNUSED,
+             gpointer      data G_GNUC_UNUSED)
+{
+  if (app->window != NULL && !app->closing && on_close (NULL, NULL))
+    {
+      g_printerr ("%s\n", _ ("Failed to save conversation"));
+      app->save_failed = TRUE;
+      app->closing = TRUE;
+      cancel_ui_updates ();
+    }
+}
+
+static void
+on_search_preedit (GtkText     *text G_GNUC_UNUSED,
+                   const gchar *preedit,
+                   gpointer     context)
+{
+  g_object_set_data (context, "search-preedit",
+                     GINT_TO_POINTER (preedit != NULL && *preedit));
+}
+
+static gboolean
+sync_search_preedit (GSignalInvocationHint *hint G_GNUC_UNUSED,
+                     guint                  n_values G_GNUC_UNUSED,
+                     const GValue          *values,
+                     gpointer               context)
+{
+  if (g_value_get_object (values) == context &&
+      g_object_get_data (context, "search-preedit") != NULL)
+    {
+      g_autofree gchar *preedit = NULL;
+      gtk_im_context_get_preedit_string (context, &preedit, NULL, NULL);
+      /* macOS can clear the preedit text before the commit, so GtkText must
+         drop the old preedit cursor first. */
+      if (preedit != NULL && !*preedit)
+        g_signal_emit_by_name (context, "preedit-changed");
+    }
+  return TRUE;
+}
+
+static void
+on_search_context_gone (gpointer hook,
+                        GObject *context G_GNUC_UNUSED)
+{
+  g_signal_remove_emission_hook (
+      g_signal_lookup ("commit", GTK_TYPE_IM_CONTEXT), GPOINTER_TO_SIZE (hook));
+}
+
+static void
+connect_search_ime (GtkWidget *search)
+{
+  GtkWidget *text =
+      GTK_WIDGET (gtk_editable_get_delegate (GTK_EDITABLE (search)));
+  g_autoptr (GListModel) controllers = gtk_widget_observe_controllers (text);
+  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
+    {
+      g_autoptr (GObject) controller = g_list_model_get_item (controllers, i);
+      GtkIMContext *context = GTK_IS_EVENT_CONTROLLER_KEY (controller)
+                                  ? gtk_event_controller_key_get_im_context (
+                                        GTK_EVENT_CONTROLLER_KEY (controller))
+                                  : NULL;
+      if (context != NULL)
+        {
+          g_signal_connect (text, "preedit-changed",
+                            G_CALLBACK (on_search_preedit), context);
+          /* The emission hook runs before the GtkText commit handler and dies
+             with the input method context. */
+          gulong hook = g_signal_add_emission_hook (
+              g_signal_lookup ("commit", GTK_TYPE_IM_CONTEXT), 0,
+              sync_search_preedit, context, NULL);
+          g_object_weak_ref (G_OBJECT (context), on_search_context_gone,
+                             GSIZE_TO_POINTER (hook));
+          break;
+        }
+    }
+}
+
+static void
+on_search_changed (GtkSearchEntry *entry G_GNUC_UNUSED,
+                   gpointer        data G_GNUC_UNUSED)
+{
+  rebuild_sidebar ();
+}
+
+static void
+on_search_stop (GtkSearchEntry *entry,
+                gpointer        data G_GNUC_UNUSED)
+{
+  gtk_editable_set_text (GTK_EDITABLE (entry), "");
+  gtk_widget_grab_focus (app->input);
+}
+
+static GtkWidget *
+build_sidebar (void)
+{
+  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
+      "/cc/arthur63/gchat/sidebar.ui");
+  GtkWidget *view = GTK_WIDGET (gtk_builder_get_object (builder, "sidebar"));
+  GtkWidget *new_row =
+      GTK_WIDGET (gtk_builder_get_object (builder, "new_chat"));
+  GtkWidget *settings =
+      GTK_WIDGET (gtk_builder_get_object (builder, "settings"));
+  app->search = GTK_WIDGET (gtk_builder_get_object (builder, "search"));
+  app->sidebar_list =
+      GTK_WIDGET (gtk_builder_get_object (builder, "sidebar_list"));
+  app->new_btn = new_row;
+
+  set_shortcut_tooltip (new_row, _ ("New chat (%s+N)"));
+  set_shortcut_tooltip (app->search, _ ("Search conversations (%s+F)"));
+  set_shortcut_tooltip (settings, _ ("Settings (%s+,)"));
+  g_signal_connect (new_row, "clicked", G_CALLBACK (on_new_chat_clicked), NULL);
+  g_signal_connect (settings, "clicked", G_CALLBACK (on_settings_clicked),
+                    NULL);
+  connect_search_ime (app->search);
+  gtk_accessible_update_property (GTK_ACCESSIBLE (app->search),
+                                  GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                  _ ("Search conversations"), -1);
+  g_signal_connect (app->search, "search-changed",
+                    G_CALLBACK (on_search_changed), NULL);
+  g_signal_connect (app->search, "stop-search", G_CALLBACK (on_search_stop),
+                    NULL);
+
+  GtkWidget *no_results = gtk_label_new (_ ("No conversations found"));
+  gtk_widget_add_css_class (no_results, "dimmed");
+  g_object_set (no_results, "margin-top", 16, "margin-bottom", 16, NULL);
+  gtk_list_box_set_placeholder (GTK_LIST_BOX (app->sidebar_list), no_results);
+  g_signal_connect (app->sidebar_list, "row-selected",
+                    G_CALLBACK (on_row_selected), NULL);
+  GtkWidget *sidebar_scroller =
+      gtk_widget_get_ancestor (app->sidebar_list, GTK_TYPE_SCROLLED_WINDOW);
+  if (sidebar_scroller != NULL)
+    attach_macos_surface_scroll (GTK_SCROLLED_WINDOW (sidebar_scroller));
+
+  return floating_builder_widget (g_steal_pointer (&builder), view);
+}
+
+static GtkWidget *
+build_content (void)
+{
+  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
+      "/cc/arthur63/gchat/content.ui");
+  GtkWidget *view = GTK_WIDGET (gtk_builder_get_object (builder, "content"));
+  GtkWidget *toggle =
+      GTK_WIDGET (gtk_builder_get_object (builder, "toggle_sidebar"));
+  GtkWidget *cancel_edit =
+      GTK_WIDGET (gtk_builder_get_object (builder, "cancel_edit"));
+  app->title_label =
+      GTK_WIDGET (gtk_builder_get_object (builder, "title_label"));
+  app->stack = GTK_WIDGET (gtk_builder_get_object (builder, "stack"));
+  app->scroller = GTK_WIDGET (gtk_builder_get_object (builder, "scroller"));
+  app->messages = GTK_WIDGET (gtk_builder_get_object (builder, "messages"));
+  app->message_nav =
+      GTK_WIDGET (gtk_builder_get_object (builder, "message_nav"));
+  app->message_nav_list =
+      GTK_WIDGET (gtk_builder_get_object (builder, "message_nav_list"));
+  app->message_nav_search =
+      GTK_WIDGET (gtk_builder_get_object (builder, "message_nav_search"));
+  app->message_nav_scroller =
+      GTK_WIDGET (gtk_builder_get_object (builder, "message_nav_scroller"));
+  app->message_nav_empty =
+      GTK_WIDGET (gtk_builder_get_object (builder, "message_nav_empty"));
+  app->context_menu =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_menu"));
+  app->context_ring =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_ring"));
+  app->context_progress =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_progress"));
+  app->context_percent =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_percent"));
+  app->context_prompt_info =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_prompt_info"));
+  app->context_summary_info =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_summary_info"));
+  app->context_messages_info =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_messages_info"));
+  app->context_auto_info =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_auto_info"));
+  app->context_usage_requests =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_usage_requests"));
+  app->context_usage_tokens_row =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_usage_tokens_row"));
+  app->context_usage_tokens =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_usage_tokens"));
+  app->context_usage_cache_row =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_usage_cache_row"));
+  app->context_usage_cache =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_usage_cache"));
+  app->context_usage_reasoning_row = GTK_WIDGET (
+      gtk_builder_get_object (builder, "context_usage_reasoning_row"));
+  app->context_usage_reasoning =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_usage_reasoning"));
+  gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (app->context_ring),
+                                  draw_context_ring, NULL, NULL);
+  app->compress_button =
+      GTK_WIDGET (gtk_builder_get_object (builder, "compress_context"));
+  app->context_status =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_status"));
+  GtkWidget *message_nav_latest =
+      GTK_WIDGET (gtk_builder_get_object (builder, "message_nav_latest"));
+  app->chat_bar = GTK_WIDGET (gtk_builder_get_object (builder, "chat_bar"));
+  app->edit_bar = GTK_WIDGET (gtk_builder_get_object (builder, "edit_bar"));
+  app->image_bar = GTK_WIDGET (gtk_builder_get_object (builder, "image_bar"));
+  app->image_preview =
+      GTK_WIDGET (gtk_builder_get_object (builder, "image_preview"));
+  app->attach = GTK_WIDGET (gtk_builder_get_object (builder, "attach"));
+  app->input_frame =
+      GTK_WIDGET (gtk_builder_get_object (builder, "input_frame"));
+  app->input = GTK_WIDGET (gtk_builder_get_object (builder, "input"));
+  app->placeholder =
+      GTK_WIDGET (gtk_builder_get_object (builder, "placeholder"));
+  app->send = GTK_WIDGET (gtk_builder_get_object (builder, "send"));
+  app->choice_popover =
+      GTK_WIDGET (gtk_builder_get_object (builder, "choice_popover"));
+  app->model_chip = GTK_WIDGET (gtk_builder_get_object (builder, "model_chip"));
+  app->chip_model = GTK_WIDGET (gtk_builder_get_object (builder, "chip_model"));
+  app->chip_effort =
+      GTK_WIDGET (gtk_builder_get_object (builder, "chip_effort"));
+  app->web_toggle =
+      GTK_WIDGET (gtk_builder_get_object (builder, "web_toggle"));
+
+  AdwStatusPage *empty = ADW_STATUS_PAGE (
+      gtk_builder_get_object (builder, "empty_status"));
+  g_autofree gchar *hint = format_shortcut_hint (
+      _ ("Enter to send · Shift+Enter for a new line · %s+N for a new chat"));
+  adw_status_page_set_description (empty, hint);
+
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (app->web_toggle),
+                                app->web_enabled);
+  g_signal_connect (app->web_toggle, "toggled", G_CALLBACK (on_web_toggled),
+                    NULL);
+
+  wrap_chat_width (ADW_BIN (gtk_builder_get_object (builder,
+                                                    "messages_width")));
+  wrap_chat_width (ADW_BIN (gtk_builder_get_object (builder, "input_width")));
+
+  gtk_image_set_pixel_size (
+      GTK_IMAGE (gtk_button_get_child (GTK_BUTTON (toggle))), 15);
+  g_signal_connect (toggle, "clicked", G_CALLBACK (on_toggle_sidebar), NULL);
+  GtkWidget *context_popover =
+      GTK_WIDGET (gtk_builder_get_object (builder, "context_popover"));
+  g_signal_connect (context_popover, "show",
+                    G_CALLBACK (on_context_popover_show), NULL);
+  attach_macos_click_guard (context_popover);
+  attach_macos_click_guard (app->choice_popover);
+  GtkWidget *nav_popover = GTK_WIDGET (
+      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->message_nav)));
+  g_signal_connect (nav_popover, "show",
+                    G_CALLBACK (on_message_nav_popover_show), NULL);
+  attach_macos_click_guard (nav_popover);
+  g_signal_connect (gtk_builder_get_object (builder, "system_prompt"),
+                    "clicked", G_CALLBACK (on_prompt_clicked), NULL);
+  g_signal_connect (app->compress_button, "clicked",
+                    G_CALLBACK (on_compress_clicked), NULL);
+
+  g_signal_connect (app->message_nav_list, "row-activated",
+                    G_CALLBACK (on_message_nav_activate), NULL);
+  connect_search_ime (app->message_nav_search);
+  g_signal_connect (app->message_nav_search, "changed",
+                    G_CALLBACK (on_message_nav_search_changed), NULL);
+  g_signal_connect (app->message_nav_search, "activate",
+                    G_CALLBACK (on_message_nav_search_activate), NULL);
+  g_signal_connect_swapped (app->message_nav_search, "stop-search",
+                            G_CALLBACK (gtk_menu_button_popdown),
+                            app->message_nav);
+  g_signal_connect (message_nav_latest, "clicked",
+                    G_CALLBACK (on_message_nav_latest), NULL);
+
+  GtkScrolledWindow *scroller = GTK_SCROLLED_WINDOW (app->scroller);
+  GtkWidget *viewport = gtk_scrolled_window_get_child (scroller);
+  gtk_viewport_set_scroll_to_focus (GTK_VIEWPORT (viewport), FALSE);
+  g_signal_connect_object (app->window, "notify::focus-widget",
+                           G_CALLBACK (on_chat_focus_changed), viewport, 0);
+  attach_chat_blank_selection (viewport, app->messages);
+  attach_macos_surface_scroll (scroller);
+  attach_macos_surface_scroll (GTK_SCROLLED_WINDOW (app->message_nav_scroller));
+  attach_macos_surface_scroll (GTK_SCROLLED_WINDOW (app->input_frame));
+
+  /* The external scrollbar floats above the content without shifting it. */
+  GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (scroller);
+  gtk_scrollbar_set_adjustment (GTK_SCROLLBAR (app->chat_bar), vadj);
+  GtkEventController *hover = gtk_event_controller_motion_new ();
+  g_signal_connect (hover, "enter", G_CALLBACK (on_chat_bar_enter), NULL);
+  gtk_widget_add_controller (app->chat_bar, hover);
+  app->chat_stick.adj = vadj;
+  g_signal_connect (vadj, "changed", G_CALLBACK (on_content_changed), NULL);
+  g_signal_connect (vadj, "value-changed", G_CALLBACK (on_value_changed), NULL);
+
+  g_signal_connect (cancel_edit, "clicked", G_CALLBACK (on_cancel_edit), NULL);
+  g_signal_connect (app->attach, "clicked", G_CALLBACK (on_attach_image), NULL);
+  gtk_widget_set_size_request (app->input_frame, -1, INPUT_MIN_HEIGHT);
+  gtk_accessible_update_property (
+      GTK_ACCESSIBLE (app->input), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
+      _ ("Message DeepSeek. Enter to send, Shift+Enter for a new line"), -1);
+  GtkEventController *keys = gtk_event_controller_key_new ();
+  g_signal_connect (keys, "key-pressed", G_CALLBACK (on_input_key), NULL);
+  gtk_widget_add_controller (app->input, keys);
+  g_signal_connect (app->input, "preedit-changed",
+                    G_CALLBACK (on_input_preedit), NULL);
+  g_signal_connect (app->input, "paste-clipboard", G_CALLBACK (on_input_paste),
+                    NULL);
+
+  GtkAdjustment *input_adj = gtk_scrolled_window_get_vadjustment (
+      GTK_SCROLLED_WINDOW (app->input_frame));
+  app->input_stick.adj = input_adj;
+  g_signal_connect (input_adj, "changed", G_CALLBACK (on_input_content_changed),
+                    NULL);
+  g_signal_connect (input_adj, "value-changed",
+                    G_CALLBACK (on_input_value_changed), NULL);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
+  g_signal_connect (buffer, "changed", G_CALLBACK (on_input_changed), NULL);
+  g_signal_connect (buffer, "mark-set", G_CALLBACK (on_input_mark_set), NULL);
+  g_signal_connect (app->input_frame, "notify::width",
+                    G_CALLBACK (on_frame_width), NULL);
+
+  gtk_image_set_pixel_size (
+      GTK_IMAGE (gtk_button_get_child (GTK_BUTTON (app->send))), 15);
+  g_signal_connect (app->send, "clicked", G_CALLBACK (on_send_clicked), NULL);
+  refresh_choices ();
+
+  return floating_builder_widget (g_steal_pointer (&builder), view);
+}
+
+static void
+on_window_pressed (GtkGestureClick *gesture G_GNUC_UNUSED,
+                   int              n_press G_GNUC_UNUSED,
+                   double           x G_GNUC_UNUSED,
+                   double           y G_GNUC_UNUSED,
+                   GtkWindow       *window)
+{
+  /* GTK keeps keyboard focus rings on when a click moves focus. */
+  gtk_window_set_focus_visible (window, FALSE);
+}
+
+void
+build_shell (void)
+{
+  g_signal_connect (app->window, "notify::visible-dialog",
+                    G_CALLBACK (on_visible_dialog_changed), NULL);
+  gtk_widget_set_size_request (app->window, 640, 480);
+  GtkGesture *press = gtk_gesture_click_new ();
+  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (press), 0);
+  GtkEventController *controller = GTK_EVENT_CONTROLLER (press);
+  gtk_event_controller_set_static_name (controller, "gchat-pointer-focus");
+  gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
+  gtk_event_controller_set_propagation_limit (controller, GTK_LIMIT_NONE);
+  g_signal_connect (press, "pressed", G_CALLBACK (on_window_pressed),
+                    app->window);
+  gtk_widget_add_controller (app->window, controller);
+  attach_macos_click_guard (app->window);
+
+  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
+      "/cc/arthur63/gchat/shell.ui");
+  app->toasts = GTK_WIDGET (gtk_builder_get_object (builder, "shell"));
+  app->split = GTK_WIDGET (gtk_builder_get_object (builder, "split"));
+  adw_overlay_split_view_set_sidebar (ADW_OVERLAY_SPLIT_VIEW (app->split),
+                                      build_sidebar ());
+  adw_overlay_split_view_set_content (ADW_OVERLAY_SPLIT_VIEW (app->split),
+                                      build_content ());
+  adw_application_window_set_content (ADW_APPLICATION_WINDOW (app->window),
+                                      app->toasts);
+}
+
+static void
+on_retry_action (GSimpleAction *action G_GNUC_UNUSED,
+                 GVariant      *param,
+                 gpointer       data G_GNUC_UNUSED)
+{
+  /* A toast can outlive its session, so it must not retry a prompt from another
+     session. */
+  if (param == NULL ||
+      !g_str_equal (g_variant_get_string (param, NULL), app->chat->id))
+    {
+      return;
+    }
+  guint len = app->chat->messages->len;
+  const Message *last =
+      len ? g_ptr_array_index (app->chat->messages, len - 1) : NULL;
+  if (last != NULL && last->role == MESSAGE_ROLE_USER)
+    regenerate ();
+}
+
+static void
+on_new_chat_action (GSimpleAction *action G_GNUC_UNUSED,
+                    GVariant      *param G_GNUC_UNUSED,
+                    gpointer       data G_GNUC_UNUSED)
+{
+  on_new_chat ();
+}
+
+static void
+on_focus_input_action (GSimpleAction *action G_GNUC_UNUSED,
+                       GVariant      *param G_GNUC_UNUSED,
+                       gpointer       data G_GNUC_UNUSED)
+{
+  if (adw_application_window_get_visible_dialog (
+          ADW_APPLICATION_WINDOW (app->window)) == NULL)
+    {
+      gtk_widget_grab_focus (app->input);
+    }
+}
+
+static void
+on_search_action (GSimpleAction *action G_GNUC_UNUSED,
+                  GVariant      *param G_GNUC_UNUSED,
+                  gpointer       data G_GNUC_UNUSED)
+{
+  if (app->busy || adw_application_window_get_visible_dialog (
+                       ADW_APPLICATION_WINDOW (app->window)) != NULL)
+    {
+      return;
+    }
+  adw_overlay_split_view_set_show_sidebar (ADW_OVERLAY_SPLIT_VIEW (app->split),
+                                           TRUE);
+  gtk_widget_grab_focus (app->search);
+}
+
+static void
+on_settings_action (GSimpleAction *action G_GNUC_UNUSED,
+                    GVariant      *param G_GNUC_UNUSED,
+                    gpointer       data G_GNUC_UNUSED)
+{
+  if (adw_application_window_get_visible_dialog (
+          ADW_APPLICATION_WINDOW (app->window)) == NULL)
+    {
+      on_settings_clicked (NULL, NULL);
+    }
+}
+
+static void
+on_stop_action (GSimpleAction *action G_GNUC_UNUSED,
+                GVariant      *param G_GNUC_UNUSED,
+                gpointer       data G_GNUC_UNUSED)
+{
+  if (app->busy && app->cancel != NULL)
+    g_cancellable_cancel (app->cancel);
+}
+
+static void
+on_close_action (GSimpleAction *action G_GNUC_UNUSED,
+                 GVariant      *param G_GNUC_UNUSED,
+                 gpointer       data G_GNUC_UNUSED)
+{
+  gtk_window_close (GTK_WINDOW (app->window));
+}
+
+static void
+on_quit_action (GSimpleAction *action G_GNUC_UNUSED,
+                GVariant      *param G_GNUC_UNUSED,
+                gpointer       data G_GNUC_UNUSED)
+{
+  g_application_quit (G_APPLICATION (gtk_window_get_application (
+      GTK_WINDOW (app->window))));
+}
+
+static void
+register_actions (GtkApplication *gtk_app)
+{
+  const GActionEntry actions[] = {
+    { .name = "new-chat", .activate = on_new_chat_action },
+    { .name = "retry", .parameter_type = "s", .activate = on_retry_action },
+    { .name = "focus-input", .activate = on_focus_input_action },
+    { .name = "search", .activate = on_search_action },
+    { .name = "settings", .activate = on_settings_action },
+    { .name = "stop", .activate = on_stop_action },
+    { .name = "close", .activate = on_close_action },
+  };
+  const GActionEntry app_actions[] = {
+    { .name = "quit", .activate = on_quit_action },
+  };
+  g_action_map_add_action_entries (G_ACTION_MAP (app->window), actions,
+                                   G_N_ELEMENTS (actions), NULL);
+  g_action_map_add_action_entries (G_ACTION_MAP (gtk_app), app_actions,
+                                   G_N_ELEMENTS (app_actions), NULL);
+  const struct
+  {
+    const gchar *action, *key;
+  } shortcuts[] = {
+    { "win.new-chat", "n" },  { "win.focus-input", "l" },
+    { "win.search", "f" },    { "win.settings", "comma" },
+    { "win.stop", "period" }, { "win.close", "w" },
+    { "app.quit", "q" },
+  };
+  /* GTK 4 parses <Primary> as Ctrl, even on macOS. */
+  const gchar *modifier = uses_command_shortcuts () ? "<Meta>" : "<Control>";
+  for (guint i = 0; i < G_N_ELEMENTS (shortcuts); i++)
+    {
+      g_autofree gchar *accel = g_strconcat (modifier, shortcuts[i].key, NULL);
+      const gchar *accels[] = { accel, NULL };
+      gtk_application_set_accels_for_action (gtk_app, shortcuts[i].action,
+                                             accels);
+    }
+}
+
+static void
+activate (GtkApplication *gtk_app,
+          gpointer        data G_GNUC_UNUSED)
+{
+  if (app->window != NULL && !app->closing)
+    {
+      gtk_window_present (GTK_WINDOW (app->window));
+      return;
+    }
+
+#ifdef __APPLE__
+  macos_bundle_bind_domains ();
+#endif
+  g_autofree gchar *theme = config_get ("theme");
+  apply_theme (theme);
+
+  g_clear_object (&app->window);
+  app->closing = FALSE;
+  app->input_height_request = 0;
+  app->window = adw_application_window_new (gtk_app);
+  g_object_ref (app->window);
+  gtk_window_set_default_size (GTK_WINDOW (app->window), 940, 800);
+  g_signal_connect (app->window, "close-request", G_CALLBACK (on_close), NULL);
+
+  build_shell ();
+
+  register_actions (gtk_app);
+
+  load_css ();
+  rebuild_sidebar ();
+  render_chat ();
+  update_send_state ();
+  gtk_window_present (GTK_WINDOW (app->window));
+  fit_input_height ();
+  gtk_widget_grab_focus (app->input);
+  app->focus_source = g_idle_add (grab_input_focus, NULL);
+
+  if (app->api_key == NULL)
+    prompt_api_key ();
+}
+
+int
+gchat_main (int     argc,
+            gchar **argv)
+{
+  g_autofree gchar *language = config_get ("language");
+  i18n_init (language);
+
+  g_autoptr (GError) error = NULL;
+#ifdef __APPLE__
+  if (!macos_bundle_init (&error))
+    {
+      g_printerr ("%s\n", error->message);
+      return 1;
+    }
+#endif
+  g_autofree gchar *current_id = NULL;
+  g_autofree gchar *model = NULL;
+  g_autofree gchar *effort = NULL;
+  g_autofree gchar *path = store_session_path ();
+  gint lock = store_lock (path, &error);
+  if (lock < 0)
+    {
+      g_printerr ("%s\n", error->message);
+      return 1;
+    }
+  g_autoptr (sqlite3) db = store_open (path, &error);
+  g_autoptr (GPtrArray) chats = NULL;
+  if (db != NULL)
+    chats = store_load (db, &current_id, &model, &effort, &error);
+  if (chats == NULL)
+    {
+      g_printerr (_ ("Unable to open conversation database: %s\n"),
+                  error->message);
+      g_clear_pointer (&db, sqlite3_close);
+      close (lock);
+      return 1;
+    }
+
+  store_cleanup_images (db, path);
+  app = g_new0 (App, 1);
+  app->db = g_steal_pointer (&db);
+  app->deleted_chat_ids = g_ptr_array_new_with_free_func (g_free);
+  app->answer = g_string_new (NULL);
+  app->reasoning = g_string_new (NULL);
+  app->chats = g_steal_pointer (&chats);
+  app->model = g_steal_pointer (&model);
+  app->effort = g_steal_pointer (&effort);
+  app->auto_title = load_enabled_preference ("auto_title");
+  app->confirm_delete_chat = load_enabled_preference ("confirm_delete_chat");
+  app->web_enabled = load_disabled_preference ("web_enabled");
+  app->latest_reminder = load_disabled_preference ("latest_reminder");
+  app->auto_compact = load_disabled_preference ("auto_compact");
+  app->context_threshold = load_context_threshold ();
+  app->context_keep_turns = load_context_keep_turns ();
+  app->default_system_prompt = config_get ("default_system_prompt");
+
+  /* The configuration accepts only the supported options; an unknown value
+     falls back to the default. */
+  if (find_choice (MODELS, G_N_ELEMENTS (MODELS), app->model) == NULL)
+    {
+      g_free (app->model);
+      app->model = g_strdup (MODELS[0].value);
+    }
+  if (find_choice (EFFORTS, G_N_ELEMENTS (EFFORTS), app->effort) == NULL)
+    {
+      g_free (app->effort);
+      app->effort = g_strdup ("high");
+    }
+
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      Chat *chat = g_ptr_array_index (app->chats, i);
+      if (g_str_equal (chat->id, current_id))
+        {
+          app->chat = chat;
+          break;
+        }
+    }
+  if (app->chat == NULL)
+    {
+      g_assert_cmpuint (app->chats->len, ==, 0);
+      app->chat = chat_new_empty ();
+      g_ptr_array_add (app->chats, app->chat);
+    }
+  app->chat->last_used = ++app->chat_use_seq;
+  const gchar *env_key = g_getenv ("DEEPSEEK_API_KEY");
+  app->api_key = (env_key != NULL && *env_key)
+                     ? g_strdup (env_key)
+                     : config_get ("api_key");
+  app->session = soup_session_new_with_options ("user-agent",
+                                                "gchat/" GCHAT_VERSION, NULL);
+
+  gtk_disable_setlocale ();
+  g_autoptr (AdwApplication) gtk_app = adw_application_new (
+      GCHAT_APPLICATION_ID, G_APPLICATION_DEFAULT_FLAGS);
+  g_signal_connect (gtk_app, "activate", G_CALLBACK (activate), NULL);
+  g_signal_connect (gtk_app, "shutdown", G_CALLBACK (on_shutdown), NULL);
+
+  int status = g_application_run (G_APPLICATION (gtk_app), argc, argv);
+
+  if (app->window != NULL)
+    {
+      if (!app->closing || app->save_failed)
+        status = 1;
+      app->closing = TRUE;
+      cancel_ui_updates ();
+      gtk_window_destroy (GTK_WINDOW (app->window));
+      cancel_ui_updates ();
+      g_clear_object (&app->window);
+    }
+  g_clear_object (&gtk_app);
+  g_object_unref (app->session);
+  g_clear_object (&app->cancel);
+  g_clear_object (&app->image_cancel);
+  g_clear_pointer (&app->reply_stream, md_stream_free);
+  g_ptr_array_unref (app->chats);
+  g_ptr_array_unref (app->deleted_chat_ids);
+  sqlite3_close (app->db);
+  g_string_free (app->answer, TRUE);
+  g_string_free (app->reasoning, TRUE);
+  g_free (app->model);
+  g_free (app->effort);
+  g_free (app->api_key);
+  g_free (app->default_system_prompt);
+  g_free (app->kill_text);
+  g_free (app->reply_title);
+  g_free (app->reply_usage_model);
+  g_queue_clear_full (&app->pending_toasts, g_object_unref);
+  clear_image_caches ();
+  g_free (app);
+  app = NULL;
+  close (lock);
+  return status;
+}

@@ -67,9 +67,19 @@ md_deps = [
   dependency('libsoup-3.0'),
   math_dep,
 ]
+app_core_sources = files(
+  'app.c',
+  'chat-view.c',
+  'image-cache.c',
+  'net.c',
+  'selection.c',
+  'settings.c',
+)
+md_sources = files('md-widgets.c', 'md-view.c', 'md-stream.c')
 app_deps = store_deps + md_deps
 
-gchat = executable('gchat', ['main.c', 'md.c', 'store.c', resources],
+gchat = executable('gchat',
+  ['main.c', 'store.c', resources] + app_core_sources + md_sources,
   dependencies: app_deps + [i18n_dep],
   link_depends: translations,
   install: flatpak,
@@ -112,12 +122,12 @@ store_tests = executable('test-store', ['tests/test-store.c', 'store.c'],
   install: false,
 )
 app_tests = executable('test-app',
-  ['tests/test-app.c', 'md.c', 'store.c', resources],
+  ['tests/test-app.c', 'store.c', resources] + app_core_sources + md_sources,
   dependencies: app_deps + [i18n_dep],
   link_depends: translations,
   install: false,
 )
-md_tests = executable('test-md', 'tests/test-md.c',
+md_tests = executable('test-md', ['tests/test-md.c'] + md_sources,
   dependencies: md_deps + [i18n_dep],
   link_depends: translations,
   install: false,

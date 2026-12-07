@@ -2,11 +2,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-/* Include the implementation to check the buffer lifetime without adding a test
-   interface to production code. */
 #include "config.h"
 
-#include "../md.c"
+#include "i18n.h"
+#include "md-private.h"
+
+#include <adwaita.h>
+#include <stdlib.h>
 
 void
 app_toast (const gchar *msg G_GNUC_UNUSED)
@@ -90,7 +92,7 @@ text_tags (gconstpointer data)
     }
   g_assert_true (found);
   clear_box (box);
-  g_assert_cmpuint (code_buffers != NULL ? code_buffers->len : 0, ==, 0);
+  g_assert_cmpuint (md_code_buffer_count (), ==, 0);
 }
 
 static void
@@ -153,7 +155,7 @@ quote_style (void)
   g_assert_false (foreground_set);
   g_assert_cmpint (margin, ==, QUOTE_INDENT);
   MdTextViewPrivate *priv =
-      md_text_view_get_instance_private ((MdTextView *) view);
+      md_text_view_get_private ((MdTextView *) view);
   g_assert_true (priv->has_quotes);
   GtkTextIter start, end;
   gtk_text_buffer_get_bounds (buffer, &start, &end);
@@ -172,14 +174,14 @@ quote_style (void)
   GtkTextIter iter;
   int depth = 0, base = 0;
   gtk_text_buffer_get_iter_at_line (buffer, &iter, 0);
-  line_quote_info (&iter, &depth, &base);
+  md_line_quote_info (&iter, &depth, &base);
   g_assert_cmpint (depth, ==, 1);
   g_assert_cmpint (base, ==, 0);
   gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
-  line_quote_info (&iter, &depth, &base);
+  md_line_quote_info (&iter, &depth, &base);
   g_assert_cmpint (depth, ==, 1);
   gtk_text_buffer_get_iter_at_line (buffer, &iter, 3);
-  line_quote_info (&iter, &depth, &base);
+  md_line_quote_info (&iter, &depth, &base);
   g_assert_cmpint (depth, ==, 2);
 
   /* Refreshing fonts keeps quoted list items indented past the quote bar. */
@@ -202,7 +204,7 @@ quote_style (void)
   view = gtk_widget_get_first_child (box);
   buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
   gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
-  line_quote_info (&iter, &depth, &base);
+  md_line_quote_info (&iter, &depth, &base);
   g_assert_cmpint (depth, ==, 1);
   g_assert_cmpint (base, >, 0);
   clear_box (box);
@@ -287,7 +289,7 @@ quote_selection_invalidation (void)
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  g_assert_cmpuint (text_views != NULL ? text_views->len : 0, ==, 0);
+  g_assert_cmpuint (md_text_view_count (), ==, 0);
 }
 
 typedef struct
@@ -323,8 +325,10 @@ collect_rounded_color_nodes (GskRenderNode     *node,
       {
         guint n = gsk_container_node_get_n_children (node);
         for (guint i = 0; i < n; i++)
-          collect_rounded_color_nodes (gsk_container_node_get_child (node, i),
-                                       clip_radius, stats);
+          {
+            collect_rounded_color_nodes (gsk_container_node_get_child (node, i),
+                                         clip_radius, stats);
+          }
       }
       return;
     case GSK_TRANSFORM_NODE:
@@ -411,8 +415,10 @@ theme_text_styles (void)
   g_autoptr (GSList) tags = gtk_text_iter_get_tags (&link_iter);
   GtkTextTag *link_tag = NULL;
   for (GSList *l = tags; l != NULL; l = l->next)
-    if (g_object_get_data (G_OBJECT (l->data), "href") != NULL)
-      link_tag = l->data;
+    {
+      if (g_object_get_data (G_OBJECT (l->data), "href") != NULL)
+        link_tag = l->data;
+    }
   g_assert_nonnull (link_tag);
 
   g_autoptr (GdkRGBA) light_fg = NULL;
@@ -450,7 +456,7 @@ theme_text_styles (void)
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  g_assert_cmpuint (text_views != NULL ? text_views->len : 0, ==, 0);
+  g_assert_cmpuint (md_text_view_count (), ==, 0);
 }
 
 static void
@@ -583,7 +589,7 @@ table_wide_horizontal_scroll (void)
                       NULL, NULL);
   gtk_widget_allocate (box, 500, box_nat, -1, NULL);
 
-  MdHScrollPrivate *priv = md_hscroll_get_instance_private ((MdHScroll *) area);
+  MdHScrollPrivate *priv = md_hscroll_get_private ((MdHScroll *) area);
   g_assert_cmpfloat (gtk_adjustment_get_page_size (priv->hadjustment), ==, 500);
   g_assert_cmpfloat (gtk_adjustment_get_upper (priv->hadjustment), >, 500);
 
@@ -609,9 +615,9 @@ code_buffers_released (void)
   for (guint i = 0; i < 10; i++)
     {
       md_render (GTK_BOX (box), "```c\nint x;\n```\n");
-      g_assert_cmpuint (code_buffers->len, ==, 1);
+      g_assert_cmpuint (md_code_buffer_count (), ==, 1);
       clear_box (box);
-      g_assert_cmpuint (code_buffers->len, ==, 0);
+      g_assert_cmpuint (md_code_buffer_count (), ==, 0);
     }
 }
 
@@ -631,7 +637,7 @@ open_scopes_released (void)
       .cell = g_string_new (NULL),
       .code = g_string_new (NULL),
     };
-    push_scope (&ctx, "item0-12-0");
+    md_push_scope (&ctx, "item0-12-0");
     mark = g_array_index (ctx.scopes, Scope, 0).mark;
     g_object_add_weak_pointer (G_OBJECT (mark), (gpointer *) &mark);
   }
@@ -693,8 +699,10 @@ table_cells (gconstpointer data)
   g_assert_nonnull (strstr (gtk_label_get_label (GTK_LABEL (header)),
                             "weight=\"medium\""));
   if (test->body_markup != NULL)
-    g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (body)), ==,
-                     test->body_markup);
+    {
+      g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (body)), ==,
+                       test->body_markup);
+    }
   clear_box (box);
 }
 
@@ -734,8 +742,10 @@ link_targets (gconstpointer data)
   g_autoptr (GSList) tags = gtk_text_iter_get_tags (&start);
   const gchar *href = NULL;
   for (GSList *it = tags; it != NULL; it = it->next)
-    if (g_object_get_data (G_OBJECT (it->data), "href") != NULL)
-      href = g_object_get_data (G_OBJECT (it->data), "href");
+    {
+      if (g_object_get_data (G_OBJECT (it->data), "href") != NULL)
+        href = g_object_get_data (G_OBJECT (it->data), "href");
+    }
   g_assert_cmpstr (href, ==, test->expected);
   clear_box (box);
 }
@@ -756,8 +766,8 @@ code_block_content (gconstpointer data)
   g_assert_true (gtk_widget_has_css_class (card, "code-card"));
   GtkWidget *copy =
       gtk_widget_get_last_child (gtk_widget_get_first_child (card));
-  g_assert_cmpstr (g_object_get_data (G_OBJECT (copy), "code"), ==,
-                   test->content);
+  g_autofree gchar *copied = md_code_card_copy_text (copy);
+  g_assert_cmpstr (copied, ==, test->content);
   GtkWidget *area = gtk_widget_get_last_child (card);
   GtkScrolledWindow *scroller =
       GTK_SCROLLED_WINDOW (gtk_widget_get_first_child (area));
@@ -818,7 +828,7 @@ image_thumbnail_size (gconstpointer data)
   g_autoptr (GdkPixbuf) original = gdk_pixbuf_new (
       GDK_COLORSPACE_RGB, TRUE, 8, test->width, test->height);
   gdk_pixbuf_fill (original, 0xff0000ff);
-  g_autoptr (GdkPixbuf) thumbnail = image_thumbnail (original);
+  g_autoptr (GdkPixbuf) thumbnail = md_image_thumbnail (original);
   g_assert_nonnull (thumbnail);
   g_assert_cmpint (gdk_pixbuf_get_width (thumbnail), ==, test->expected_width);
   g_assert_cmpint (gdk_pixbuf_get_height (thumbnail), ==,
@@ -828,13 +838,13 @@ image_thumbnail_size (gconstpointer data)
 static void
 image_urls (void)
 {
-  g_assert_true (image_url_allowed ("https://example.com/image.png"));
-  g_assert_true (image_url_allowed ("HTTPS://example.com/a?x=1&y=2"));
-  g_assert_false (image_url_allowed ("http://example.com/image.png"));
-  g_assert_false (image_url_allowed ("file:///tmp/image.png"));
-  g_assert_false (image_url_allowed ("data:image/png;base64,abc"));
-  g_assert_false (image_url_allowed ("/image.png"));
-  g_assert_false (image_url_allowed ("https://user:pass@example.com/x"));
+  g_assert_true (md_image_url_allowed ("https://example.com/image.png"));
+  g_assert_true (md_image_url_allowed ("HTTPS://example.com/a?x=1&y=2"));
+  g_assert_false (md_image_url_allowed ("http://example.com/image.png"));
+  g_assert_false (md_image_url_allowed ("file:///tmp/image.png"));
+  g_assert_false (md_image_url_allowed ("data:image/png;base64,abc"));
+  g_assert_false (md_image_url_allowed ("/image.png"));
+  g_assert_false (md_image_url_allowed ("https://user:pass@example.com/x"));
 }
 
 static void
@@ -842,9 +852,9 @@ image_pixel_limit (void)
 {
   g_autoptr (GdkPixbufLoader) loader = gdk_pixbuf_loader_new ();
   gboolean too_large = FALSE;
-  image_size_prepared (loader, 4000, 4000, &too_large);
+  md_image_size_prepared (loader, 4000, 4000, &too_large);
   g_assert_false (too_large);
-  image_size_prepared (loader, 4001, 4000, &too_large);
+  md_image_size_prepared (loader, 4001, 4000, &too_large);
   g_assert_true (too_large);
   gdk_pixbuf_loader_close (loader, NULL);
 }
@@ -854,7 +864,7 @@ image_timeout (void)
 {
   g_autoptr (GCancellable) cancel = g_cancellable_new ();
   ImageRequest request = { .cancel = cancel, .timeout = 1 };
-  g_assert_false (image_timed_out (&request));
+  g_assert_false (md_image_timed_out (&request));
   g_assert_true (g_cancellable_is_cancelled (cancel));
   g_assert_cmpuint (request.timeout, ==, 0);
 }
@@ -863,8 +873,8 @@ static void
 image_cancel_on_destroy (void)
 {
   GtkWidget *widget = g_object_ref_sink (
-      image_widget ("file:///not-loaded", "alt", TRUE));
-  start_image_request (widget, "http://127.0.0.1:1/image.png");
+      md_image_widget ("file:///not-loaded", "alt", TRUE));
+  md_start_image_request (widget, "http://127.0.0.1:1/image.png");
   GCancellable *cancel = g_object_ref (
       g_object_get_data (G_OBJECT (widget), "image-cancel"));
   g_object_unref (widget);
@@ -911,7 +921,7 @@ stream_incremental (void)
   gtk_text_buffer_get_iter_at_offset (prose_buf, &iter, 20);
   g_assert_true (gtk_text_iter_has_tag (&iter, bold));
   MdTextViewPrivate *priv =
-      md_text_view_get_instance_private ((MdTextView *) prose);
+      md_text_view_get_private ((MdTextView *) prose);
   g_assert_true (priv->streaming_cursor);
 
   /* Select inside the committed heading and verify tail updates keep it. */
@@ -965,13 +975,13 @@ stream_incremental (void)
 
   g_autofree gchar *c_final = text_view_content (code_widget);
   g_assert_cmpstr (c_final, ==, "print(1)\nprint(2)");
-  const gchar *copied = g_object_get_data (
-      G_OBJECT (code_card_copy_button (card)), "code");
+  g_autofree gchar *copied =
+      md_code_card_copy_text (code_card_copy_button (card));
   g_assert_cmpstr (copied, ==, "print(1)\nprint(2)\n");
   g_autofree gchar *after_text = text_view_content (after);
   g_assert_cmpstr (after_text, ==, "After code.");
   MdTextViewPrivate *after_priv =
-      md_text_view_get_instance_private ((MdTextView *) after);
+      md_text_view_get_private ((MdTextView *) after);
   g_assert_false (after_priv->streaming_cursor);
 
   /* Compare against a fresh full md_render of the same document. */
@@ -989,7 +999,7 @@ stream_incremental (void)
 
   clear_box (box);
   clear_box (ref_box);
-  g_assert_cmpuint (code_buffers != NULL ? code_buffers->len : 0, ==, 0);
+  g_assert_cmpuint (md_code_buffer_count (), ==, 0);
 }
 
 static void
@@ -1027,6 +1037,135 @@ stream_reference_links (void)
 }
 
 static void
+stream_link_tag_reuse (void)
+{
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  const gchar *markdown =
+      "Read [One](https://example.com/1), [Two](https://example.com/2), and "
+      "[Three](https://example.com/3) while streaming extra words across many "
+      "incremental updates without committing the paragraph.";
+  gsize total = strlen (markdown);
+  for (gsize pos = 3; pos < total; pos += 3)
+    md_stream_update (stream, markdown, pos, TRUE);
+  md_stream_finish (stream, markdown);
+
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  g_assert_true (GTK_IS_TEXT_VIEW (view));
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
+  g_assert_cmpint (gtk_text_tag_table_get_size (table), <=, 10);
+
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 6);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
+  const gchar *href = NULL;
+  for (GSList *l = tags; l != NULL; l = l->next)
+    {
+      const gchar *candidate = g_object_get_data (G_OBJECT (l->data), "href");
+      if (candidate != NULL)
+        href = candidate;
+    }
+  g_assert_cmpstr (href, ==, "https://example.com/1");
+  clear_box (box);
+}
+
+static void
+stream_containers_reuse (void)
+{
+  /* Verify streaming table reuse, nested code-card reuse, and top-level list
+     item freezing match a full md_render without widget churn or tag bloat. */
+  const gchar *table_md =
+      "| Col1 | Col2 | Col3 |\n"
+      "| --- | --- | --- |\n"
+      "| A1 | **B1** | `C1` |\n"
+      "| A2 | **B2** | `C2` |\n"
+      "| A3 | **B3** | `C3` |\n";
+  g_autoptr (GtkWidget) tbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *ts = md_stream_new (GTK_BOX (tbox));
+  GtkWidget *first_table = NULL;
+  const gchar *body_start = strstr (table_md, "| A1");
+  gsize header_ready = (gsize) (body_start - table_md);
+  for (gsize pos = 10; pos < strlen (table_md); pos += 7)
+    {
+      md_stream_update (ts, table_md, pos, TRUE);
+      if (pos < header_ready)
+        continue;
+      for (GtkWidget *child = gtk_widget_get_first_child (tbox); child != NULL;
+           child = gtk_widget_get_next_sibling (child))
+        {
+          if (gtk_widget_has_css_class (child, "table-card"))
+            {
+              if (first_table == NULL)
+                first_table = child;
+              else
+                g_assert_true (child == first_table);
+            }
+        }
+    }
+  md_stream_finish (ts, table_md);
+  g_assert_nonnull (first_table);
+  g_assert_true (gtk_widget_get_first_child (tbox) == first_table);
+  clear_box (tbox);
+
+  const gchar *nested_md =
+      "- Step 1\n\n  ```c\n  int a = 1;\n  int b = 2;\n  int c = 3;\n  ```\n";
+  g_autoptr (GtkWidget) nbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *ns = md_stream_new (GTK_BOX (nbox));
+  GtkWidget *first_card = NULL;
+  for (gsize pos = 12; pos < strlen (nested_md); pos += 5)
+    {
+      md_stream_update (ns, nested_md, pos, TRUE);
+      for (GtkWidget *c = gtk_widget_get_first_child (nbox); c != NULL;
+           c = gtk_widget_get_next_sibling (c))
+        {
+          if (gtk_widget_has_css_class (c, "code-card"))
+            {
+              if (first_card == NULL)
+                first_card = c;
+              else
+                g_assert_true (c == first_card);
+            }
+        }
+    }
+  md_stream_finish (ns, nested_md);
+  g_assert_nonnull (first_card);
+  g_autofree gchar *code_text =
+      text_view_content (code_card_source_view (first_card));
+  g_assert_cmpstr (code_text, ==, "int a = 1;\nint b = 2;\nint c = 3;");
+  clear_box (nbox);
+
+  g_autoptr (GString) list_md = g_string_new ("");
+  for (int i = 1; i <= 20; i++)
+    g_string_append_printf (list_md, "%d. Item %d with **bold**\n", i, i);
+  g_autoptr (GtkWidget) lbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *ls = md_stream_new (GTK_BOX (lbox));
+  for (gsize pos = 8; pos < list_md->len; pos += 11)
+    md_stream_update (ls, list_md->str, pos, TRUE);
+  md_stream_finish (ls, list_md->str);
+
+  g_autoptr (GtkWidget) ref_lbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (ref_lbox), list_md->str);
+  GtkWidget *lview = gtk_widget_get_first_child (lbox);
+  GtkWidget *rview = gtk_widget_get_first_child (ref_lbox);
+  g_autofree gchar *ltext = text_view_content (lview);
+  g_autofree gchar *rtext = text_view_content (rview);
+  g_assert_cmpstr (ltext, ==, rtext);
+  GtkTextBuffer *lbuf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (lview));
+  g_assert_cmpint (
+      gtk_text_tag_table_get_size (gtk_text_buffer_get_tag_table (lbuf)), <=,
+      12);
+  clear_box (lbox);
+  clear_box (ref_lbox);
+  g_assert_cmpuint (md_code_buffer_count (), ==, 0);
+}
+
+static void
 stream_unclosed_code_finish (void)
 {
   g_autoptr (GtkWidget) box =
@@ -1041,11 +1180,11 @@ stream_unclosed_code_finish (void)
   g_assert_true (gtk_widget_has_css_class (card, "code-card"));
   g_autofree gchar *shown = text_view_content (code_card_source_view (card));
   g_assert_cmpstr (shown, ==, "int x = 1;");
-  const gchar *copied = g_object_get_data (
-      G_OBJECT (code_card_copy_button (card)), "code");
+  g_autofree gchar *copied =
+      md_code_card_copy_text (code_card_copy_button (card));
   g_assert_cmpstr (copied, ==, "int x = 1;\n");
   clear_box (box);
-  g_assert_cmpuint (code_buffers != NULL ? code_buffers->len : 0, ==, 0);
+  g_assert_cmpuint (md_code_buffer_count (), ==, 0);
 }
 
 static void
@@ -1068,7 +1207,8 @@ stream_inline_closure (void)
   for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
     {
       g_autofree gchar *closed =
-          close_incomplete_tail (cases[i].markdown, strlen (cases[i].markdown));
+          md_close_incomplete_tail (cases[i].markdown,
+                                    strlen (cases[i].markdown));
       g_assert_cmpstr (closed, ==, cases[i].expected);
     }
 
@@ -1088,6 +1228,90 @@ stream_inline_closure (void)
   gtk_text_buffer_get_iter_at_offset (buffer, &iter, 6);
   g_assert_true (gtk_text_iter_has_tag (&iter, italic));
   md_stream_finish (stream, "Lead *emph*");
+  clear_box (box);
+}
+
+static void
+stream_hr_between_lists (void)
+{
+  gchar kind = 0;
+  gint64 num = 0;
+  g_assert_true (md_is_thematic_break ("- - -", 5));
+  g_assert_true (md_is_thematic_break ("* * *", 5));
+  g_assert_true (md_is_thematic_break ("  ___  ", 7));
+  g_assert_false (md_is_thematic_break ("- item", 6));
+  g_assert_false (md_parse_top_list_item ("- - -", 5, &kind, &num));
+  g_assert_false (md_parse_top_list_item ("* * *", 5, &kind, &num));
+
+  const gchar *md = "- item 1\n- - -\n\npara\n\n- item 2\n";
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  gsize len = strlen (md);
+  for (gsize n = 1; n <= len; n++)
+    md_stream_update (stream, md, n, n < len);
+  md_stream_finish (stream, md);
+
+  /* Expect: text view ("• item 1"), separator, text view ("para\n• item 2"). */
+  GtkWidget *first = gtk_widget_get_first_child (box);
+  g_assert_nonnull (first);
+  g_assert_true (GTK_IS_TEXT_VIEW (first));
+  GtkWidget *sep = gtk_widget_get_next_sibling (first);
+  g_assert_nonnull (sep);
+  g_assert_true (GTK_IS_SEPARATOR (sep));
+  GtkWidget *after = gtk_widget_get_next_sibling (sep);
+  g_assert_nonnull (after);
+  g_assert_true (GTK_IS_TEXT_VIEW (after));
+  g_autofree gchar *after_text = text_view_content (after);
+  g_assert_cmpstr (after_text, ==, "para\n• item 2");
+
+  GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (after));
+  GtkTextTag *gap10 = gtk_text_tag_table_lookup (
+      gtk_text_buffer_get_tag_table (buf), "gap10");
+  g_assert_nonnull (gap10);
+  GtkTextIter nl;
+  gtk_text_buffer_get_iter_at_offset (buf, &nl, 4);
+  g_assert_true (gtk_text_iter_has_tag (&nl, gap10));
+  clear_box (box);
+}
+
+static void
+list_quote_tag_priority (void)
+{
+  const gchar *md = "- outer\n"
+                    "  - inner\n"
+                    "    > quoted text\n"
+                    "\n"
+                    "100. wider outer\n"
+                    "     - inner\n";
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (box), md);
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  g_assert_nonnull (view);
+  g_assert_true (GTK_IS_TEXT_VIEW (view));
+  GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  g_autofree gchar *text = text_view_content (view);
+  const gchar *hit = strstr (text, "quoted text");
+  g_assert_nonnull (hit);
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_offset (
+      buf, &iter, (gint) g_utf8_pointer_to_offset (text, hit));
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
+  g_autofree gchar *winning_margin = NULL;
+  for (GSList *l = tags; l != NULL; l = l->next)
+    {
+      g_autofree gchar *name = NULL;
+      g_object_get (l->data, "name", &name, NULL);
+      if (name != NULL &&
+          (g_str_has_prefix (name, "item") || g_str_has_prefix (name, "quote")))
+        {
+          g_free (winning_margin);
+          winning_margin = g_steal_pointer (&name);
+        }
+    }
+  g_assert_nonnull (winning_margin);
+  g_assert_true (g_str_has_prefix (winning_margin, "quote"));
   clear_box (box);
 }
 
@@ -1112,12 +1336,216 @@ language_aliases (void)
       GtkSourceLanguage *expected =
           gtk_source_language_manager_get_language (manager, names[i][1]);
       g_assert_nonnull (expected);
-      g_assert_true (lookup_language (names[i][0]) == expected);
+      g_assert_true (md_lookup_language (names[i][0]) == expected);
     }
-  g_assert_null (lookup_language (NULL));
-  g_assert_null (lookup_language (""));
+  g_assert_null (md_lookup_language (NULL));
+  g_assert_null (md_lookup_language (""));
   g_assert_null (
-      lookup_language ("gchat-unknown-language-that-does-not-exist"));
+      md_lookup_language ("gchat-unknown-language-that-does-not-exist"));
+}
+
+static void
+tight_list_after_card (void)
+{
+  const gchar *md = "- before\n  ```c\n  int x;\n  ```\n  **after** plain\n"
+                    "- second\n  ---\n  `code` tail\n";
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (box), md);
+
+  g_autoptr (GString) all_text = g_string_new ("");
+  gboolean found_bold_after = FALSE;
+  gboolean found_code_tail = FALSE;
+  for (GtkWidget *c = gtk_widget_get_first_child (box); c != NULL;
+       c = gtk_widget_get_next_sibling (c))
+    {
+      if (!GTK_IS_TEXT_VIEW (c))
+        continue;
+      g_autofree gchar *text = text_view_content (c);
+      g_string_append (all_text, text);
+      GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (c));
+      GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buf);
+      const gchar *after = strstr (text, "after");
+      if (after != NULL)
+        {
+          GtkTextTag *bold = gtk_text_tag_table_lookup (table, "bold");
+          g_assert_nonnull (bold);
+          GtkTextIter it;
+          gtk_text_buffer_get_iter_at_offset (
+              buf, &it, (gint) g_utf8_pointer_to_offset (text, after));
+          g_assert_true (gtk_text_iter_has_tag (&it, bold));
+          found_bold_after = TRUE;
+        }
+      const gchar *code = strstr (text, "code");
+      if (code != NULL)
+        {
+          GtkTextTag *code_tag = gtk_text_tag_table_lookup (table, "code");
+          g_assert_nonnull (code_tag);
+          GtkTextIter it;
+          gtk_text_buffer_get_iter_at_offset (
+              buf, &it, (gint) g_utf8_pointer_to_offset (text, code));
+          g_assert_true (gtk_text_iter_has_tag (&it, code_tag));
+          found_code_tail = TRUE;
+        }
+    }
+  g_assert_true (found_bold_after);
+  g_assert_true (found_code_tail);
+  g_assert_nonnull (strstr (all_text->str, "plain"));
+  g_assert_nonnull (strstr (all_text->str, "tail"));
+  clear_box (box);
+  g_assert_cmpuint (md_code_buffer_count (), ==, 0);
+}
+
+static void
+stream_edge_cases (void)
+{
+  /* Unclosed nested fence must not receive inline backticks. */
+  const gchar *nested = "- Step 1\n\n  ```c\n  int a = 1;";
+  g_assert_null (md_close_incomplete_tail (nested, strlen (nested)));
+  g_autoptr (GtkWidget) nbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *ns = md_stream_new (GTK_BOX (nbox));
+  md_stream_update (ns, nested, strlen (nested), TRUE);
+  GtkWidget *card = NULL;
+  for (GtkWidget *c = gtk_widget_get_first_child (nbox); c != NULL;
+       c = gtk_widget_get_next_sibling (c))
+    {
+      if (gtk_widget_has_css_class (c, "code-card"))
+        card = c;
+    }
+  g_assert_nonnull (card);
+  g_autofree gchar *mid = text_view_content (code_card_source_view (card));
+  g_assert_cmpstr (mid, ==, "int a = 1;");
+  md_stream_finish (ns, nested);
+  clear_box (nbox);
+
+  /* Cross-chunk last_block preserves heading-to-heading gap8 and table+HR. */
+  const gchar *headings = "# H1\n\n## H2\n";
+  g_autoptr (GtkWidget) hbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *hs = md_stream_new (GTK_BOX (hbox));
+  md_stream_update (hs, headings, 8, TRUE);
+  md_stream_finish (hs, headings);
+  GtkWidget *hview = gtk_widget_get_first_child (hbox);
+  g_assert_true (GTK_IS_TEXT_VIEW (hview));
+  GtkTextBuffer *hbuf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (hview));
+  GtkTextTag *gap8 = gtk_text_tag_table_lookup (
+      gtk_text_buffer_get_tag_table (hbuf), "gap8");
+  g_assert_nonnull (gap8);
+  GtkTextIter hiter;
+  gtk_text_buffer_get_iter_at_line (hbuf, &hiter, 0);
+  gtk_text_iter_forward_to_line_end (&hiter);
+  g_assert_true (gtk_text_iter_has_tag (&hiter, gap8));
+  clear_box (hbox);
+
+  /* Non-1 ordered marker cannot interrupt a paragraph. */
+  const gchar *para = "In the year\n2. two\n3. three\n";
+  g_autoptr (GtkWidget) pbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  g_autoptr (GtkWidget) rbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *ps = md_stream_new (GTK_BOX (pbox));
+  for (gsize pos = 4; pos < strlen (para); pos += 5)
+    md_stream_update (ps, para, pos, TRUE);
+  md_stream_finish (ps, para);
+  md_render (GTK_BOX (rbox), para);
+  g_autofree gchar *ptext =
+      text_view_content (gtk_widget_get_first_child (pbox));
+  g_autofree gchar *rtext =
+      text_view_content (gtk_widget_get_first_child (rbox));
+  g_assert_cmpstr (ptext, ==, rtext);
+  clear_box (pbox);
+  clear_box (rbox);
+
+  /* In-place header cell update keeps medium font weight. */
+  g_autoptr (GtkWidget) tbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *ts = md_stream_new (GTK_BOX (tbox));
+  const gchar *t1 = "| H1 |\n| --- |\n| a |\n";
+  const gchar *t2 = "| H1 updated |\n| --- |\n| a |\n";
+  md_stream_update (ts, t1, strlen (t1), TRUE);
+  md_stream_update (ts, t2, strlen (t2), TRUE);
+  md_stream_finish (ts, t2);
+  GtkWidget *area = gtk_widget_get_first_child (tbox);
+  GtkWidget *tcard = gtk_widget_get_first_child (area);
+  GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (tcard));
+  GtkLabel *hdr = GTK_LABEL (gtk_grid_get_child_at (grid, 0, 0));
+  g_assert_nonnull (hdr);
+  g_assert_cmpstr (gtk_label_get_label (hdr), ==,
+                   "<span weight=\"medium\">H1 updated</span>");
+  clear_box (tbox);
+
+  /* Indented top-level fence strips fence indent and normalizes CRLF. */
+  const gchar *indented =
+      "  ```c\r\n  int a = 1;\r\n    int b = 2;\r\n  ```\r\n";
+  g_autoptr (GtkWidget) ibox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *is = md_stream_new (GTK_BOX (ibox));
+  md_stream_update (is, indented, 22, TRUE);
+  md_stream_finish (is, indented);
+  GtkWidget *icard = gtk_widget_get_first_child (ibox);
+  g_assert_true (gtk_widget_has_css_class (icard, "code-card"));
+  g_autofree gchar *itext = text_view_content (code_card_source_view (icard));
+  g_assert_cmpstr (itext, ==, "int a = 1;\n  int b = 2;");
+  clear_box (ibox);
+
+  /* Table and trailing HR in the same tail detach cleanly without UAF. */
+  const gchar *table_hr = "| A |\n| --- |\n| 1 |\n---\n";
+  g_autoptr (GtkWidget) thbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *ths = md_stream_new (GTK_BOX (thbox));
+  md_stream_update (ths, table_hr, strlen (table_hr) - 1, TRUE);
+  md_stream_update (ths, table_hr, strlen (table_hr), TRUE);
+  md_stream_finish (ths, table_hr);
+  g_assert_nonnull (gtk_widget_get_first_child (thbox));
+  clear_box (thbox);
+
+  /* Live code card moving from LF fast path to CRLF must not duplicate. */
+  const gchar *crlf_code = "```c\nint x = 1;\r\nint y = 2;\r\n```\n";
+  g_autoptr (GtkWidget) crlf_box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *cs = md_stream_new (GTK_BOX (crlf_box));
+  md_stream_update (cs, crlf_code, 15, TRUE);
+  md_stream_update (cs, crlf_code, 27, TRUE);
+  md_stream_finish (cs, crlf_code);
+  GtkWidget *ccard = gtk_widget_get_first_child (crlf_box);
+  g_assert_true (gtk_widget_has_css_class (ccard, "code-card"));
+  g_autofree gchar *ctext = text_view_content (code_card_source_view (ccard));
+  g_assert_cmpstr (ctext, ==, "int x = 1;\nint y = 2;");
+  clear_box (crlf_box);
+
+  /* Repeated ordered markers preserve CommonMark numbering across stream. */
+  const gchar *ord = "1. first\n1. second\n2. third\n";
+  g_autoptr (GtkWidget) obox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  g_autoptr (GtkWidget) orbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *os = md_stream_new (GTK_BOX (obox));
+  for (gsize pos = 3; pos < strlen (ord); pos += 4)
+    md_stream_update (os, ord, pos, TRUE);
+  md_stream_finish (os, ord);
+  md_render (GTK_BOX (orbox), ord);
+  g_autofree gchar *otext =
+      text_view_content (gtk_widget_get_first_child (obox));
+  g_autofree gchar *ortext =
+      text_view_content (gtk_widget_get_first_child (orbox));
+  g_assert_cmpstr (otext, ==, ortext);
+  clear_box (obox);
+  clear_box (orbox);
+
+  /* Starting prose turning into a table drops the empty ghost text view. */
+  const gchar *table_start = "| Col |\n| --- |\n| val |\n";
+  g_autoptr (GtkWidget) gbox =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  MdStream *gs = md_stream_new (GTK_BOX (gbox));
+  md_stream_update (gs, table_start, 7, TRUE);
+  g_assert_true (GTK_IS_TEXT_VIEW (gtk_widget_get_first_child (gbox)));
+  md_stream_update (gs, table_start, strlen (table_start), TRUE);
+  g_assert_false (GTK_IS_TEXT_VIEW (gtk_widget_get_first_child (gbox)));
+  md_stream_finish (gs, table_start);
+  clear_box (gbox);
+
+  g_assert_cmpuint (md_code_buffer_count (), ==, 0);
 }
 
 int
@@ -1300,7 +1728,15 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/incremental", stream_incremental);
   g_test_add_func ("/markdown/stream/inline-closure", stream_inline_closure);
   g_test_add_func ("/markdown/stream/reference-links", stream_reference_links);
+  g_test_add_func ("/markdown/stream/link-tag-reuse", stream_link_tag_reuse);
+  g_test_add_func ("/markdown/stream/containers-reuse",
+                   stream_containers_reuse);
+  g_test_add_func ("/markdown/stream/hr-between-lists",
+                   stream_hr_between_lists);
+  g_test_add_func ("/markdown/list-quote-priority", list_quote_tag_priority);
   g_test_add_func ("/markdown/stream/unclosed-code-finish",
                    stream_unclosed_code_finish);
+  g_test_add_func ("/markdown/tight-list-after-card", tight_list_after_card);
+  g_test_add_func ("/markdown/stream/edge-cases", stream_edge_cases);
   return g_test_run ();
 }

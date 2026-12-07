@@ -37,9 +37,9 @@
 | `message_font`, `code_font` | Font family name; empty or absent uses the default family |
 | `message_font_size`, `code_font_size` | Decimal size in logical pixels (`6`–`72`; defaults: `14` for prose, `13` for code) |
 
-## Database schema (version 3)
+## Database schema (version 1)
 
-[`store.c`](../store.c) defines three SQLite `STRICT` tables.
+[`store.c`](../store.c) defines four SQLite `STRICT` tables.
 
 ### `chats`
 
@@ -47,17 +47,27 @@
 | --- | --- |
 | `id`, `title` | Nonempty text primary key; title string (can be empty) |
 | `created`, `pinned` | Nonnegative Unix timestamp in milliseconds; `0` or `1` integer |
-| `draft`, `draft_images` | Normal draft text; optional ordered JSON array of image UUIDs |
-| `edit_from`, `edit_text`, `edit_images` | Zero-based user-message index, edit draft text, and optional ordered JSON array of image UUIDs |
-| `messages` | Ordered JSON array of message objects |
+| `draft`, `draft_images` | Normal draft text; optional nonempty ordered JSON array of image UUIDs |
+| `edit_from`, `edit_text`, `edit_images` | Zero-based user-message index, edit draft text, and optional nonempty ordered JSON array of image UUIDs |
 | `system_prompt` | `NULL` to inherit, `""` to omit, or nonempty text to override |
 | `summary`, `summary_until` | Optional summary text and covered original message count (`NULL` and `0` without a summary) |
 | `summary_position` | Count of messages before the visible summary marker (`NULL` without a summary) |
 
-- When not editing a message, `edit_from` and `edit_images` are `NULL` and `edit_text` is `""`. When a draft has no images, `draft_images` is `NULL`.
-- Each element in `messages` must include `role` (`"user"` or `"assistant"`) and string `content`.
-- Assistant messages can include `reasoning` (text), `duration` (nonnegative seconds), `annotations` (citations), `server_tool_calls`, and `usage` (object with nonempty `model` and nonnegative integer `prompt_tokens`, `cache_hit_tokens`, `cache_miss_tokens`, `completion_tokens`, and `reasoning_tokens`).
-- User messages can include `images` (a nonempty array of attachment UUID strings) and `latest_reminder` (a metadata string).
+- When not editing a message, `edit_from` and `edit_images` are `NULL` and `edit_text` is `""`. When a normal draft or edit draft has no images, `draft_images` or `edit_images` is `NULL`.
+
+### `messages`
+
+Each row stores one message belonging to a session (`PRIMARY KEY (chat_id, idx)` with `ON DELETE CASCADE` on `chats.id`).
+
+| Column | Data |
+| --- | --- |
+| `chat_id`, `idx` | Foreign key to `chats.id`; contiguous zero-based message index |
+| `role`, `content` | `"user"` or `"assistant"`; message text |
+| `reasoning`, `duration` | Optional assistant reasoning text; nonnegative reasoning seconds (`NULL` when absent) |
+| `latest_reminder` | Optional user metadata string (`NULL` when absent) |
+| `images` | Optional nonempty JSON array of attachment UUID strings (`user` messages only; `NULL` otherwise) |
+| `annotations`, `server_tool_calls` | Optional JSON arrays storing assistant citations and replayed web tool calls (`NULL` when absent) |
+| `usage_model`, `usage_prompt`, `usage_cache_hit`, `usage_cache_miss`, `usage_completion`, `usage_reasoning` | Optional per-reply usage snapshot on assistant messages (all `NULL` when absent; otherwise nonempty model ID and nonnegative integers) |
 
 ### `session_state`
 
@@ -79,19 +89,19 @@ Each row records one API request independently of `chats` so deleting a session 
 
 `gchat` keeps one SQLite connection using the default rollback journal (WAL is disabled).
 
-- **Locking**: `main.c` acquires `session.db.lock` before opening the database and holds it until shutdown. If another instance holds the lock, the new process exits immediately.
-- **Startup and cleanup**: `store_open` enables foreign keys and verifies or migrates the schema before `store_load` reads all sessions into memory. After a full load succeeds, `gchat` removes unreferenced UUID files from `attachments/`, checking all messages, normal drafts, and edit drafts across sessions.
-- **Incremental saves**: `gchat` marks modified sessions dirty and queues deleted session IDs. `store_save` runs one transaction that upserts dirty rows in `chats`, updates `session_state`, and deletes queued rows from `chats` to keep foreign keys valid. After the transaction commits, `gchat` clears the dirty flags and deletion queue.
+- **Locking**: `app.c` acquires `session.db.lock` before opening the database and holds it until shutdown. If another instance holds the lock, the new process exits immediately.
+- **Startup and cleanup**: `store_open` enables foreign keys and verifies or initializes the schema before `store_load` reads session metadata and loads messages for the active session. After a successful load, `store_cleanup_images` queries `chats` and `messages` directly in SQLite and removes unreferenced UUID files from `attachments/`.
+- **Incremental saves**: `gchat` marks modified sessions dirty, tracks the lowest modified message index per session, and queues deleted session IDs. `store_save` runs one transaction that upserts dirty rows in `chats`, upserts or trims only modified rows in `messages`, updates `session_state`, and deletes queued rows from `chats` (cascading to `messages`). After the transaction commits, `gchat` clears the dirty flags and deletion queue.
 
 ## Schema migrations
 
-`PRAGMA user_version` tracks the schema version (currently `3`). `store_open` accepts version `0` only on an empty database and rejects any `user_version` newer than supported without downgrading. Upgrading from version `1` preserves all sessions with no summary and an inherited system prompt; upgrading from version `2` adds `usage_events` without altering existing sessions.
+`PRAGMA user_version` tracks the schema version (currently `1`). `store_open` accepts version `0` only on an empty database and rejects any `user_version` newer than supported without downgrading.
 
 To add a schema migration:
 
 1. Append a migration function to `upgrade_schema` in [`store.c`](../store.c), where index `n` upgrades version `n` to `n + 1`. Do not edit released steps or add version branches to normal read/write paths.
-2. Run all SQL and JSON conversions inside the `BEGIN IMMEDIATE` transaction started by `store_open`. Do not commit, set `user_version`, or delete files in `attachments/` inside a migration step.
-3. Add regression fixtures in [`tests/test-store.c`](../tests/test-store.c) for single-step upgrades, multi-step upgrades, and rollback on failure, then run:
+2. Run all SQL conversions inside the `BEGIN IMMEDIATE` transaction started by `store_open`. Do not commit, set `user_version`, or delete files in `attachments/` inside a migration step.
+3. Add regression fixtures in [`tests/test-store.c`](../tests/test-store.c) for upgrades and rollback on failure, then run:
 
 ```sh
 meson test -C build store --print-errorlogs

@@ -37,9 +37,9 @@
 | `message_font`、`code_font` | 字体族名称；为空或缺失时使用默认字体 |
 | `message_font_size`、`code_font_size` | 逻辑像素十进制字号（`6`–`72`；正文默认 `14`，代码默认 `13`） |
 
-## 数据库结构（版本 3）
+## 数据库结构（版本 1）
 
-[`store.c`](../store.c) 定义了三张 SQLite `STRICT` 表。
+[`store.c`](../store.c) 定义了四张 SQLite `STRICT` 表。
 
 ### `chats`
 
@@ -47,17 +47,27 @@
 | --- | --- |
 | `id`、`title` | 非空文本主键；标题文本（可以为空字符串） |
 | `created`、`pinned` | 非负 Unix 毫秒时间戳；`0` 或 `1` 的整数 |
-| `draft`、`draft_images` | 普通草稿正文；可选的有序图片 UUID JSON 数组 |
-| `edit_from`、`edit_text`、`edit_images` | 从 0 开始的用户消息索引、编辑草稿正文与可选的有序图片 UUID JSON 数组 |
-| `messages` | 有序的消息对象 JSON 数组 |
+| `draft`、`draft_images` | 普通草稿正文；可选的非空有序图片 UUID JSON 数组 |
+| `edit_from`、`edit_text`、`edit_images` | 从 0 开始的用户消息索引、编辑草稿正文与可选的非空有序图片 UUID JSON 数组 |
 | `system_prompt` | `NULL` 表示继承，`""` 表示省略，非空文本表示自定义 |
 | `summary`、`summary_until` | 可选摘要文本及其在请求中替换的原始消息数（无摘要时为 `NULL` 和 `0`） |
 | `summary_position` | 可见摘要标记之前的消息数（无摘要时为 `NULL`） |
 
-- 未处于编辑状态时，`edit_from` 与 `edit_images` 为 `NULL`，`edit_text` 为 `""`。普通草稿无图片时，`draft_images` 为 `NULL`。
-- `messages` 中的每条记录必须包含 `role`（`"user"` 或 `"assistant"`）与字符串 `content`。
-- 助手消息可以包含 `reasoning`（推理内容）、`duration`（非负秒数）、`annotations`（引用来源）、`server_tool_calls`（联网工具记录）和 `usage`（包含非空 `model` 及非负整数 `prompt_tokens`、`cache_hit_tokens`、`cache_miss_tokens`、`completion_tokens`、`reasoning_tokens` 的对象）。
-- 用户消息可以包含非空的 `images` 数组（附件 UUID 字符串列表）和 `latest_reminder`（元信息字符串）。
+- 未处于编辑状态时，`edit_from` 与 `edit_images` 为 `NULL`，`edit_text` 为 `""`。普通草稿或编辑草稿无图片时，`draft_images` 或 `edit_images` 为 `NULL`。
+
+### `messages`
+
+每行保存一条会话消息（主键 `(chat_id, idx)`，外键 `chat_id` 引用 `chats.id` 并启用 `ON DELETE CASCADE`）。
+
+| 列 | 数据 |
+| --- | --- |
+| `chat_id`、`idx` | 引用 `chats.id` 的外键；从 0 开始的连续消息索引 |
+| `role`、`content` | `"user"` 或 `"assistant"`；消息正文 |
+| `reasoning`、`duration` | 可选的助手推理内容与非负推理耗时秒数（无推理时为 `NULL`） |
+| `latest_reminder` | 可选的用户元信息字符串（未记录时为 `NULL`） |
+| `images` | 可选的非空附件 UUID JSON 数组（仅用户消息使用，否则为 `NULL`） |
+| `annotations`、`server_tool_calls` | 可选的 JSON 数组，分别保存助手引用来源与回传的联网工具记录（无记录时为 `NULL`） |
+| `usage_model`、`usage_prompt`、`usage_cache_hit`、`usage_cache_miss`、`usage_completion`、`usage_reasoning` | 可选的助手单条回复用量快照（无用量时均为 `NULL`；否则为非空模型 ID 与非负整数） |
 
 ### `session_state`
 
@@ -79,19 +89,19 @@
 
 `gchat` 保持单条 SQLite 连接并使用默认回滚日志（不启用 WAL）。
 
-- **进程锁**：`main.c` 在打开数据库前获取 `session.db.lock` 并持有至退出。另一个实例持有锁时，新进程立即退出。
-- **启动与清理**：`store_open` 启用外键并在 `store_load` 载入全部会话前校验或升级表结构。完整读出数据库后，`gchat` 扫描全部会话的消息、普通草稿和编辑草稿，并删除 `attachments/` 中没有引用的 UUID 文件。
-- **增量保存**：`gchat` 将改动的会话标记为脏，并将待删除的会话 ID 加入队列。`store_save` 在单个事务内依次更新或插入脏 `chats` 行、更新 `session_state`、删除队列中的 `chats` 行以维持外键有效。事务提交成功后，`gchat` 清空脏标记和删除队列。
+- **进程锁**：`app.c` 在打开数据库前获取 `session.db.lock` 并持有至退出。另一个实例持有锁时，新进程立即退出。
+- **启动与清理**：`store_open` 启用外键并在 `store_load` 载入会话元数据与当前会话消息前校验或初始化表结构。加载成功后，`store_cleanup_images` 直接查询 SQLite 中的 `chats` 与 `messages` 表，删除 `attachments/` 中没有引用的 UUID 文件。
+- **增量保存**：`gchat` 将改动的会话标记为脏、记录各会话修改的最小消息索引，并将待删除的会话 ID 加入队列。`store_save` 在单个事务内更新或插入脏 `chats` 行、增量更新或裁剪 `messages` 表中变动的消息行、更新 `session_state`，并删除队列中的 `chats` 行（级联删除其 `messages` 行）。事务提交成功后，`gchat` 清空脏标记和删除队列。
 
 ## 格式升级
 
-`PRAGMA user_version` 记录数据库结构版本（当前为 `3`）。`store_open` 仅在空数据库上接受版本 `0`，并拒绝高于当前支持版本的数据库，不做降级读取。从版本 `1` 升级后，原有会话保持完整，新字段默认为无摘要和继承系统提示词；从版本 `2` 升级会新增 `usage_events` 表且不影响已有会话。
+`PRAGMA user_version` 记录数据库结构版本（当前为 `1`）。`store_open` 仅在空数据库上接受版本 `0`，并拒绝高于当前支持版本的数据库，不做降级读取。
 
 新增格式升级步骤：
 
 1. 在 [`store.c`](../store.c) 的 `upgrade_schema` 末尾追加升级函数（下标 `n` 将版本 `n` 升级为 `n + 1`）。不得修改已发布的步骤，也不得在日常读写路径中添加版本分支。
-2. 所有 SQL 与 JSON 转换必须在 `store_open` 开启的 `BEGIN IMMEDIATE` 事务中执行。单步函数内不得提交事务、修改 `user_version` 或删除 `attachments/` 中的文件。
-3. 在 [`tests/test-store.c`](../tests/test-store.c) 中补充测试夹具，覆盖单步升级、跨版本升级和失败回滚，再运行：
+2. 所有 SQL 转换必须在 `store_open` 开启的 `BEGIN IMMEDIATE` 事务中执行。单步函数内不得提交事务、修改 `user_version` 或删除 `attachments/` 中的文件。
+3. 在 [`tests/test-store.c`](../tests/test-store.c) 中补充测试夹具，覆盖格式升级和失败回滚，再运行：
 
 ```sh
 meson test -C build store --print-errorlogs
