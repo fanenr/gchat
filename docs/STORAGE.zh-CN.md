@@ -99,8 +99,8 @@
 
 新增格式升级步骤：
 
-1. 在 [`store.c`](../store.c) 的 `upgrade_schema` 末尾追加升级函数（下标 `n` 将版本 `n` 升级为 `n + 1`）。不得修改已发布的步骤，也不得在日常读写路径中添加版本分支。
-2. 所有 SQL 转换必须在 `store_open` 开启的 `BEGIN IMMEDIATE` 事务中执行。单步函数内不得提交事务、修改 `user_version` 或删除 `attachments/` 中的文件。
+1. 在 [`store.c`](../store.c) 的 `upgrade_schema` 末尾追加新的升级函数（下标 `n` 将版本 `n` 升级为 `n + 1`）；已发布步骤保持不可变，日常读写路径只面向最新表结构。
+2. 所有 SQL 转换在 `store_open` 开启的 `BEGIN IMMEDIATE` 事务内执行，由 `store_open` 统一负责提交事务与更新 `PRAGMA user_version`，由启动后的 `store_cleanup_images` 统一清理未引用的附件。
 3. 在 [`tests/test-store.c`](../tests/test-store.c) 中补充测试夹具，覆盖格式升级和失败回滚，再运行：
 
 ```sh

@@ -99,8 +99,8 @@ Each row records one API request independently of `chats` so deleting a session 
 
 To add a schema migration:
 
-1. Append a migration function to `upgrade_schema` in [`store.c`](../store.c), where index `n` upgrades version `n` to `n + 1`. Do not edit released steps or add version branches to normal read/write paths.
-2. Run all SQL conversions inside the `BEGIN IMMEDIATE` transaction started by `store_open`. Do not commit, set `user_version`, or delete files in `attachments/` inside a migration step.
+1. Append a new migration function to `upgrade_schema` in [`store.c`](../store.c), where index `n` upgrades version `n` to `n + 1`; keep released steps immutable and keep normal read/write paths targeting only the latest schema.
+2. Run all SQL conversions inside the `BEGIN IMMEDIATE` transaction started by `store_open`, leaving `COMMIT` and `PRAGMA user_version` updates to `store_open` and unreferenced file cleanup to startup `store_cleanup_images`.
 3. Add regression fixtures in [`tests/test-store.c`](../tests/test-store.c) for upgrades and rollback on failure, then run:
 
 ```sh
