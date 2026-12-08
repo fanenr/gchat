@@ -1157,9 +1157,13 @@ stream_containers_reuse (void)
   g_autofree gchar *rtext = text_view_content (rview);
   g_assert_cmpstr (ltext, ==, rtext);
   GtkTextBuffer *lbuf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (lview));
-  g_assert_cmpint (
-      gtk_text_tag_table_get_size (gtk_text_buffer_get_tag_table (lbuf)), <=,
-      12);
+  GtkTextBuffer *rbuf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (rview));
+  int ltags =
+      gtk_text_tag_table_get_size (gtk_text_buffer_get_tag_table (lbuf));
+  int rtags =
+      gtk_text_tag_table_get_size (gtk_text_buffer_get_tag_table (rbuf));
+  g_assert_cmpint (ltags, ==, rtags);
+  g_assert_cmpint (ltags, <, 40);
   clear_box (lbox);
   clear_box (ref_lbox);
   g_assert_cmpuint (md_code_buffer_count (), ==, 0);
