@@ -138,6 +138,8 @@ link_href (const MD_ATTRIBUTE *attribute)
 
 G_DEFINE_TYPE_WITH_PRIVATE (MdTextView, md_text_view, GTK_TYPE_TEXT_VIEW)
 
+/* GtkTextView does not auto-scroll an enclosing GtkViewport when dragging a
+   selection past its edges; scroll the viewport manually while dragging. */
 static gboolean
 scroll_selection (GtkTextView            *view,
                   GtkWidget              *viewport,
@@ -1445,7 +1447,9 @@ marker_width (GtkWidget   *view,
         return GPOINTER_TO_INT (cached) - 1;
     }
 
-  /* Match GtkTextView's separate marker run, including symbol fallback. */
+  /* Match GtkTextView's separate marker run, including symbol fallback: append
+     a sentinel and attach a no-op attribute to the prefix to force a Pango run
+     boundary after the marker. */
   g_autofree gchar *probe = g_strconcat (prefix, "x", NULL);
   g_autoptr (PangoLayout) layout =
       gtk_widget_create_pango_layout (view, probe);

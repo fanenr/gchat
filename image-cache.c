@@ -84,13 +84,15 @@ image_size_prepared (GdkPixbufLoader *loader,
   ImageDimensions *dimensions = data;
   dimensions->longest_side = MAX (width, height);
   dimensions->invalid = !image_dimensions_valid (width, height);
-  /* Decode a small preview, not the original-sized bitmap. */
   if (dimensions->invalid)
     {
+      /* GdkPixbufLoader cannot abort inside size-prepared; shrink to 1x1 to
+         avoid allocating the full oversized bitmap before rejecting it. */
       gdk_pixbuf_loader_set_size (loader, 1, 1);
     }
   else if (width > 320 || height > 240)
     {
+      /* Decode a small preview, not the original-sized bitmap. */
       gdouble scale = MIN (320.0 / width, 240.0 / height);
       gdk_pixbuf_loader_set_size (loader, MAX (1, (gint) (width * scale)),
                                   MAX (1, (gint) (height * scale)));
@@ -556,6 +558,7 @@ start_file_import (GPtrArray *files,
   pick->files = g_ptr_array_ref (files);
   g_autoptr (GTask) task =
       g_task_new (NULL, pick->cancel, import_image_done, NULL);
+  /* Keep the UUIDs visible when cancellation races with the file write. */
   g_task_set_check_cancellable (task, FALSE);
   g_task_set_task_data (task, pick, (GDestroyNotify) image_pick_free);
   g_task_run_in_thread (task, import_image_thread);

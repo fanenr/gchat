@@ -463,7 +463,9 @@ reset_message_nav_scroll (void)
   gtk_adjustment_set_value (adj, 0);
 }
 
-/* Disable vertical scrolling when the list is shorter than the scrollbar. */
+/* Disable vertical scrolling when the list is shorter than the scrollbar,
+   or GTK_POLICY_AUTOMATIC reserves the scrollbar's natural height as blank
+   space below the list. */
 static void
 update_message_nav_scroller (void)
 {
@@ -628,6 +630,8 @@ on_message_nav_activate (GtkListBox    *list G_GNUC_UNUSED,
       guint target_from = index > 4 ? index - 4 : 0;
       prepend_earlier_messages (target_from, FALSE);
       prepended = TRUE;
+      /* Force one allocation while unmapped (e.g., in headless tests) so
+         the prepended bubble has bounds for the immediate jump below. */
       if (app->scroller != NULL && !gtk_widget_get_mapped (app->scroller))
         {
           int width = gtk_widget_get_width (app->scroller);
@@ -641,6 +645,8 @@ on_message_nav_activate (GtkListBox    *list G_GNUC_UNUSED,
   if (bubble == NULL)
     return;
   jump_to_chat_widget (bubble);
+  /* Prepended bubbles settle their wrapped heights over a few frames; retry
+     the jump across three frame ticks so the target stays anchored. */
   if (prepended && app->scroller != NULL &&
       gtk_widget_get_mapped (app->scroller))
     {
@@ -1401,6 +1407,8 @@ draw_fork_icon (GtkDrawingArea *area,
 void
 add_fork_action (GtkWidget *bubble)
 {
+  /* Adwaita has no standard fork icon; create a compact action button with a
+     placeholder icon and replace its child with a custom Cairo drawing. */
   GtkWidget *button = add_bubble_action (bubble, "list-add-symbolic",
                                          _ ("Fork conversation"),
                                          G_CALLBACK (on_fork_message));
@@ -1713,6 +1721,8 @@ clear_reflow_timers (void)
     g_clear_handle_id (&app->reflow_timers[i], g_source_remove);
 }
 
+/* GtkTextView measure caches can lag behind initial history layout across
+   multiple frames; schedule staged resize passes so wrapped heights settle. */
 static gboolean
 render_reflow_cb (gpointer data)
 {

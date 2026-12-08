@@ -1168,6 +1168,8 @@ on_input_key (GtkEventControllerKey *controller,
         }
       return GDK_EVENT_STOP;
     }
+  /* GTK 4 on macOS does not implement Cocoa Control-key text navigation or
+     kill/yank bindings in GtkTextView. */
   if (!app->preedit && mods == GDK_CONTROL_MASK && uses_command_shortcuts ())
     {
       if (lower == GDK_KEY_k || lower == GDK_KEY_y)
@@ -1614,6 +1616,8 @@ build_content (void)
 
   GtkScrolledWindow *scroller = GTK_SCROLLED_WINDOW (app->scroller);
   GtkWidget *viewport = gtk_scrolled_window_get_child (scroller);
+  /* Manage focus scrolling manually so clicking visible text to start a
+     selection does not make GtkViewport jump-scroll the bubble. */
   gtk_viewport_set_scroll_to_focus (GTK_VIEWPORT (viewport), FALSE);
   g_signal_connect_object (app->window, "notify::focus-widget",
                            G_CALLBACK (on_chat_focus_changed), viewport, 0);
@@ -1873,6 +1877,8 @@ activate (GtkApplication *gtk_app,
   gtk_window_present (GTK_WINDOW (app->window));
   fit_input_height ();
   gtk_widget_grab_focus (app->input);
+  /* Initial window presentation can override the immediate focus request; grab
+     focus again once startup layout goes idle. */
   app->focus_source = g_idle_add (grab_input_focus, NULL);
 
   if (app->api_key == NULL)
@@ -1971,6 +1977,8 @@ gchat_main (int     argc,
   app->session = soup_session_new_with_options ("user-agent",
                                                 "gchat/" GCHAT_VERSION, NULL);
 
+  /* Prevent GTK initialization from resetting the locale prepared by
+     i18n_init(). */
   gtk_disable_setlocale ();
   g_autoptr (AdwApplication) gtk_app = adw_application_new (
       GCHAT_APPLICATION_ID, G_APPLICATION_DEFAULT_FLAGS);

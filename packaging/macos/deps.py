@@ -250,6 +250,8 @@ def build_env(prefix, deployment_target):
     return env
 
 
+# The macOS SDK ships these libraries without .pc files; synthesize them so
+# Meson and CMake resolve the system libraries inside the isolated prefix.
 def write_system_pcs(prefix):
     sdk = sdk_path()
     pcdir = prefix / "lib/pkgconfig"
@@ -488,6 +490,8 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
                     "-Dselinux=disabled",
                     "-Dsysprof=disabled",
                 ], env, ncpu, logf)
+                # GLib's generated pkg-config file omits the prefix libdir
+                # before -lintl, breaking downstream link checks.
                 pc = prefix / "lib/pkgconfig/glib-2.0.pc"
                 txt = pc.read_text(encoding="utf-8")
                 if f"-L{prefix}/lib" not in txt and "-lintl" in txt:
@@ -736,6 +740,8 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
                            cwd=src_dir, env=env, logf=logf)
 
             elif name == "glib-networking":
+                # Avoid failing on -Werror=declaration-after-statement with
+                # Clang and macOS SDK headers in glib-networking.
                 gn_env = env.copy()
                 gn_env["CFLAGS"] = (
                     env["CFLAGS"] + " -Wno-error=declaration-after-statement"

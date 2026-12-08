@@ -315,6 +315,8 @@ def package(source, output, cache, deployment_target, run_tests):
 
         version = info["CFBundleShortVersionString"]
         dmg = work / f"gchat-{version}-{ARCH}.dmg"
+        # Prefer diskutil image create on newer macOS and fall back to hdiutil
+        # on older releases that lack the subcommand.
         create = ("diskutil", "image", "create", "from")
         supported = subprocess.run((*create, "--help"), capture_output=True)
         if supported.returncode == 0:

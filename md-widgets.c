@@ -182,6 +182,9 @@ md_lookup_language (const gchar *lang)
   return found;
 }
 
+/* Nested horizontal scrollers can steal vertical or diagonal trackpad scrolls
+   from the outer chat viewport. Capture scroll events and lock to horizontal
+   scrolling only when horizontal motion dominates. */
 typedef struct
 {
   GtkAdjustment *adjustment;
@@ -723,6 +726,8 @@ md_image_size_prepared (GdkPixbufLoader *loader,
   if (width <= 0 || height <= 0 ||
       (guint64) width * (guint64) height > IMAGE_MAX_PIXELS)
     {
+      /* GdkPixbufLoader cannot abort inside size-prepared; shrink to 1x1 to
+         avoid allocating the full oversized bitmap before rejecting it. */
       *too_large = TRUE;
       gdk_pixbuf_loader_set_size (loader, 1, 1);
       return;

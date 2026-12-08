@@ -1564,10 +1564,6 @@ update_send_state (void)
     gtk_widget_set_visible (app->placeholder, !has_text && !app->preedit);
 }
 
-/* After a multi-line paste, the text view layout updates only on the next
-   frame. Measuring at once returns the old height, so measure from an idle
-   callback. */
-
 /* With the EXTERNAL policy, GtkScrolledWindow sometimes does not update
    page-size: the computed max is larger than the real one, so the view scrolls
    past the end (blank space below, or a list that does not scroll further).
@@ -1664,6 +1660,8 @@ schedule_geometry_sync (void)
 {
   if (app == NULL || app->closing)
     return;
+  /* Keep a delayed fallback pass in case GTK finishes laying out after the
+     three immediate frame ticks. */
   if (app->sync_retry_timer)
     g_source_remove (app->sync_retry_timer);
   app->sync_retry_timer = g_timeout_add (250, geometry_sync_retry_cb, NULL);
@@ -1686,6 +1684,9 @@ fit_input_height_retry (gpointer data G_GNUC_UNUSED)
   return G_SOURCE_REMOVE;
 }
 
+/* After a multi-line paste, the text view layout updates only on the next
+   frame. Measuring at once returns the old height, so measure from an idle
+   callback. */
 static gboolean
 fit_input_height_idle (gpointer data G_GNUC_UNUSED)
 {
