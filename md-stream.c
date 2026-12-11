@@ -1559,9 +1559,9 @@ md_stream_finish (MdStream    *stream,
   const gchar *input = markdown != NULL ? markdown : "";
   gsize len = strlen (input);
 
-  /* Reference link definitions can retroactively affect committed paragraphs;
-     fall back to a full render in that uncommon case. */
-  if (stream->committed > 0 && has_link_reference_def (input, len))
+  /* Reference link definitions can apply across blocks that incremental
+     commits split apart; fall back to a full render in that uncommon case. */
+  if (has_link_reference_def (input, len))
     {
       stream_clear_rendered (stream);
       md_render (stream->box, input);

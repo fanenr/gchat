@@ -709,6 +709,39 @@ show_reply_status (void)
   gtk_label_set_text (GTK_LABEL (app->reply_label), status);
 }
 
+/* Return an owned error message when an SSE payload carries a top-level error,
+   or NULL otherwise. */
+static gchar *
+sse_error_message (JsonObject *response)
+{
+  if (response == NULL)
+    return NULL;
+  JsonNode *node = json_object_get_member (response, "error");
+  if (node == NULL || JSON_NODE_HOLDS_NULL (node))
+    return NULL;
+  if (JSON_NODE_HOLDS_VALUE (node) &&
+      json_node_get_value_type (node) == G_TYPE_STRING)
+    {
+      const gchar *text = json_node_get_string (node);
+      return text != NULL && *text ? g_strdup (text)
+                                   : g_strdup (_ ("Request failed"));
+    }
+  if (JSON_NODE_HOLDS_OBJECT (node))
+    {
+      JsonObject *err = json_node_get_object (node);
+      const gchar *message = member_string (err, "message");
+      if (message != NULL && *message)
+        return g_strdup (message);
+      const gchar *code = member_string (err, "code");
+      const gchar *type = member_string (err, "type");
+      const gchar *detail = code != NULL && *code ? code : type;
+      if (detail != NULL && *detail)
+        return g_strdup (detail);
+      return g_strdup (_ ("Request failed"));
+    }
+  return g_strdup (_ ("Request failed"));
+}
+
 /* Apply one complete DeepSeek event to the current reply. */
 void
 process_sse_event (const gchar *event)
@@ -729,6 +762,12 @@ process_sse_event (const gchar *event)
           chat->estimated_tokens = app->request_token_estimate;
           refresh_context ();
         }
+    }
+  g_autofree gchar *stream_error = sse_error_message (response);
+  if (stream_error != NULL)
+    {
+      fail_stream (stream_error);
+      return;
     }
   JsonObject *choice = first_choice (response);
   if (choice == NULL)
@@ -871,6 +910,8 @@ stream_line_cb (GObject      *src,
         }
       process_sse_event (event->str);
       g_string_truncate (event, 0);
+      if (app == NULL || !app->busy || app->cancel != cancel)
+        return;
     }
 
   g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT, cancel,
@@ -973,6 +1014,178 @@ send_request (SoupMessage *request)
                           g_object_ref (app->cancel), g_object_unref);
   soup_session_send_async (app->session, request, G_PRIORITY_DEFAULT,
                            app->cancel, response_cb, request);
+}
+
+typedef struct
+{
+  GByteArray *buffer;
+  gsize       max_bytes;
+} BoundedRead;
+
+static void
+bounded_read_free (gpointer data)
+{
+  BoundedRead *state = data;
+  g_clear_pointer (&state->buffer, g_byte_array_unref);
+  g_free (state);
+}
+
+static void read_stream_bounded_chunk (GTask        *task,
+                                       GInputStream *stream);
+
+static void
+read_stream_bounded_cb (GObject      *source,
+                        GAsyncResult *result,
+                        gpointer      data)
+{
+  g_autoptr (GTask) task = G_TASK (data);
+  GInputStream *stream = G_INPUT_STREAM (source);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GBytes) chunk =
+      g_input_stream_read_bytes_finish (stream, result, &error);
+  if (chunk == NULL)
+    {
+      g_task_return_error (task, g_steal_pointer (&error));
+      return;
+    }
+  gsize len = 0;
+  const guint8 *bytes = g_bytes_get_data (chunk, &len);
+  BoundedRead *state = g_task_get_task_data (task);
+  if (len == 0)
+    {
+      GBytes *out = g_byte_array_free_to_bytes (
+          g_steal_pointer (&state->buffer));
+      g_task_return_pointer (task, out, (GDestroyNotify) g_bytes_unref);
+      return;
+    }
+  if (len > state->max_bytes - state->buffer->len)
+    {
+      g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                               "Response exceeds %zu bytes", state->max_bytes);
+      return;
+    }
+  g_byte_array_append (state->buffer, bytes, (guint) len);
+  read_stream_bounded_chunk (g_steal_pointer (&task), stream);
+}
+
+static void
+read_stream_bounded_chunk (GTask        *task,
+                           GInputStream *stream)
+{
+  BoundedRead *state = g_task_get_task_data (task);
+  gsize remaining = state->max_bytes - state->buffer->len;
+  gsize want = remaining >= 16384 ? 16384 : remaining + 1;
+  g_input_stream_read_bytes_async (stream, want, G_PRIORITY_DEFAULT,
+                                   g_task_get_cancellable (task),
+                                   read_stream_bounded_cb, task);
+}
+
+void
+read_stream_bounded_async (GInputStream        *stream,
+                           gsize                max_bytes,
+                           GCancellable        *cancellable,
+                           GAsyncReadyCallback  callback,
+                           gpointer             user_data)
+{
+  g_autoptr (GTask) task =
+      g_task_new (stream, cancellable, callback, user_data);
+  BoundedRead *state = g_new0 (BoundedRead, 1);
+  state->buffer = g_byte_array_new ();
+  state->max_bytes = max_bytes;
+  g_task_set_task_data (task, state, bounded_read_free);
+  read_stream_bounded_chunk (g_steal_pointer (&task), stream);
+}
+
+GBytes *
+read_stream_bounded_finish (GInputStream  *stream,
+                            GAsyncResult  *result,
+                            GError       **error)
+{
+  g_return_val_if_fail (g_task_is_valid (result, stream), NULL);
+  return g_task_propagate_pointer (G_TASK (result), error);
+}
+
+typedef struct
+{
+  SoupMessage *message;
+  gsize        max_bytes;
+} BoundedSoupRead;
+
+static void
+bounded_soup_read_free (gpointer data)
+{
+  BoundedSoupRead *state = data;
+  g_clear_object (&state->message);
+  g_free (state);
+}
+
+static void
+soup_bounded_body_cb (GObject      *source,
+                      GAsyncResult *result,
+                      gpointer      data)
+{
+  g_autoptr (GTask) task = G_TASK (data);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GBytes) bytes =
+      read_stream_bounded_finish (G_INPUT_STREAM (source), result, &error);
+  if (bytes == NULL)
+    g_task_return_error (task, g_steal_pointer (&error));
+  else
+    g_task_return_pointer (task, g_steal_pointer (&bytes),
+                           (GDestroyNotify) g_bytes_unref);
+}
+
+static void
+soup_bounded_headers_cb (GObject      *source,
+                         GAsyncResult *result,
+                         gpointer      data)
+{
+  g_autoptr (GTask) task = G_TASK (data);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GInputStream) stream =
+      soup_session_send_finish (SOUP_SESSION (source), result, &error);
+  if (stream == NULL)
+    {
+      g_task_return_error (task, g_steal_pointer (&error));
+      return;
+    }
+  BoundedSoupRead *state = g_task_get_task_data (task);
+  if (soup_message_get_status (state->message) != SOUP_STATUS_OK)
+    {
+      g_task_return_pointer (task, g_bytes_new ("", 0),
+                             (GDestroyNotify) g_bytes_unref);
+      return;
+    }
+  read_stream_bounded_async (stream, state->max_bytes,
+                             g_task_get_cancellable (task),
+                             soup_bounded_body_cb, g_steal_pointer (&task));
+}
+
+void
+soup_send_bounded_async (SoupSession         *session,
+                         SoupMessage         *msg,
+                         gsize                max_bytes,
+                         GCancellable        *cancellable,
+                         GAsyncReadyCallback  callback,
+                         gpointer             user_data)
+{
+  g_autoptr (GTask) task =
+      g_task_new (session, cancellable, callback, user_data);
+  BoundedSoupRead *state = g_new0 (BoundedSoupRead, 1);
+  state->message = g_object_ref (msg);
+  state->max_bytes = max_bytes;
+  g_task_set_task_data (task, state, bounded_soup_read_free);
+  soup_session_send_async (session, msg, G_PRIORITY_DEFAULT, cancellable,
+                           soup_bounded_headers_cb, g_steal_pointer (&task));
+}
+
+GBytes *
+soup_send_bounded_finish (SoupSession   *session,
+                          GAsyncResult  *result,
+                          GError       **error)
+{
+  g_return_val_if_fail (g_task_is_valid (result, session), NULL);
+  return g_task_propagate_pointer (G_TASK (result), error);
 }
 
 typedef struct
@@ -1696,7 +1909,7 @@ parse_summary_response (GBytes      *bytes,
     *has_usage = FALSE;
   gsize len;
   const gchar *data = g_bytes_get_data (bytes, &len);
-  if (len == 0 || len > 256 * 1024 || memchr (data, '\0', len) != NULL)
+  if (len == 0 || len > SUMMARY_MAX_BYTES || memchr (data, '\0', len) != NULL)
     return NULL;
   g_autoptr (JsonObject) response = parse_response (data, len);
   if (usage != NULL && has_usage != NULL)
@@ -1987,6 +2200,7 @@ commit_message (Message *user_msg)
     }
   g_ptr_array_add (app->chat->messages, message_ref (user_msg));
   chat_dirty_messages (app->chat, dirty_from);
+  invalidate_retry ();
   return TRUE;
 }
 
@@ -2093,8 +2307,7 @@ start_request (gchar   *body,
       return;
     }
 
-  g_clear_pointer (&app->retry_chat_id, g_free);
-  g_clear_pointer (&app->retry_last, message_unref);
+  invalidate_retry ();
   g_autoptr (Message) assistant_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
   prepare_reply_ui (assistant_msg, turns, rebuild);
 
@@ -2251,10 +2464,9 @@ request_build_done (GObject      *source G_GNUC_UNUSED,
       compression->turns = cont->turns;
       compression->until = cont->until;
       SoupMessage *message = compression->message;
-      soup_session_send_and_read_async (app->session, message,
-                                        G_PRIORITY_DEFAULT, app->cancel,
-                                        compression_done,
-                                        g_steal_pointer (&compression));
+      soup_send_bounded_async (app->session, message, SUMMARY_MAX_BYTES,
+                               app->cancel, compression_done,
+                               g_steal_pointer (&compression));
       return;
     }
 
@@ -2399,7 +2611,7 @@ compression_done (GObject      *source,
 {
   g_autoptr (Compression) compression = data;
   g_autoptr (GError) error = NULL;
-  g_autoptr (GBytes) bytes = soup_session_send_and_read_finish (
+  g_autoptr (GBytes) bytes = soup_send_bounded_finish (
       SOUP_SESSION (source), result, &error);
   if (app == NULL || !app->compacting || app->cancel != compression->cancel)
     return;
@@ -2411,7 +2623,11 @@ compression_done (GObject      *source,
     }
   if (bytes == NULL)
     {
-      compression_error (error != NULL ? error->message : _ ("Request failed"));
+      if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE))
+        compression_error (_ ("DeepSeek did not return a complete summary"));
+      else
+        compression_error (error != NULL ? error->message
+                                         : _ ("Request failed"));
       return;
     }
   guint status = soup_message_get_status (compression->message);
@@ -2488,9 +2704,9 @@ start_compression (ContextPrefix prefix,
   set_busy (TRUE);
 
   SoupMessage *message = compression->message;
-  soup_session_send_and_read_async (app->session, message, G_PRIORITY_DEFAULT,
-                                    app->cancel, compression_done,
-                                    g_steal_pointer (&compression));
+  soup_send_bounded_async (app->session, message, SUMMARY_MAX_BYTES,
+                           app->cancel, compression_done,
+                           g_steal_pointer (&compression));
 }
 
 void

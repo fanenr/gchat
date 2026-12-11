@@ -145,3 +145,6 @@ test('translations', find_program('msgfmt'), args: [
   '--check', '--check-format', '-o', meson.current_build_dir() / 'test-zh_CN.mo',
   files('po/zh_CN.po'),
 ])
+test('check-deps', find_program('python3'), args: [
+  '-B', files('tests/test-check-deps.py'),
+])

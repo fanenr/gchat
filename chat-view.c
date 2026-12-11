@@ -1199,15 +1199,22 @@ read_only_notice (void)
   app_toast (_ ("Messages before compression are read-only"));
 }
 
-/* Return the number of messages through the last user message, or zero. */
+/* Return the number of messages through the regenerable trailing user message,
+   or zero when the trailing reply has no immediately preceding user prompt. */
 guint
 last_user_count (const Chat *chat)
 {
-  for (guint count = chat->messages->len; count > 0; count--)
+  if (chat == NULL || chat->messages == NULL || chat->messages->len == 0)
+    return 0;
+  guint len = chat->messages->len;
+  const Message *last = g_ptr_array_index (chat->messages, len - 1);
+  if (last->role == MESSAGE_ROLE_USER)
+    return len;
+  if (len >= 2)
     {
-      const Message *msg = g_ptr_array_index (chat->messages, count - 1);
-      if (msg->role == MESSAGE_ROLE_USER)
-        return count;
+      const Message *prev = g_ptr_array_index (chat->messages, len - 2);
+      if (prev->role == MESSAGE_ROLE_USER)
+        return len - 1;
     }
   return 0;
 }
@@ -1279,6 +1286,7 @@ set_summary (Chat  *chat,
   chat->summary_until = until;
   chat->summary_position = position;
   chat->dirty = TRUE;
+  invalidate_retry ();
   reset_token_estimate (chat);
   invalidate_context_cache ();
 }
@@ -1295,6 +1303,7 @@ on_delete_message (GtkButton *button G_GNUC_UNUSED,
       read_only_notice ();
       return;
     }
+  invalidate_retry ();
   reset_token_estimate (app->chat);
   g_ptr_array_remove_index (app->chat->messages, index);
   chat_dirty_messages (app->chat, index);
@@ -1325,6 +1334,7 @@ on_edit_message (GtkButton *button G_GNUC_UNUSED,
 
   /* The normal draft and the edit draft are separate; truncate the history only
      on send. */
+  invalidate_retry ();
   app->chat->edit_from = index;
   app->chat->dirty = TRUE;
   g_free (app->chat->edit_text);
@@ -1605,13 +1615,19 @@ render_message_bubble_at (guint      index,
       md_render (body, content);
       render_citations (body, msg);
       render_truncated_notice (body, msg);
-      /* Only the last message is worth regenerating. */
-      if (index + 1 == count && app->chat->edit_from == G_MAXUINT)
+      /* Only the last message is worth regenerating, and only when it replies
+         directly to the preceding user message. */
+      if (index + 1 == count && app->chat->edit_from == G_MAXUINT && index > 0)
         {
-          add_bubble_change_action (bubble, "view-refresh-symbolic",
-                                    _ ("Regenerate"),
-                                    G_CALLBACK (on_regenerate_message),
-                                    REGENERATE_MESSAGE);
+          const Message *prev =
+              g_ptr_array_index (app->chat->messages, index - 1);
+          if (prev->role == MESSAGE_ROLE_USER)
+            {
+              add_bubble_change_action (bubble, "view-refresh-symbolic",
+                                        _ ("Regenerate"),
+                                        G_CALLBACK (on_regenerate_message),
+                                        REGENERATE_MESSAGE);
+            }
         }
     }
   add_fork_action (bubble);

@@ -326,7 +326,8 @@ stream_frame_batch (void)
 static void
 stream_pacing (void)
 {
-  g_autoptr (GString) text = g_string_new ("你好世界，这是一段测试流式平滑吐字的文本");
+  g_autoptr (GString) text =
+      g_string_new ("你好世界，这是一段测试流式平滑吐字的文本");
   gdouble carry = 0.0;
   gsize shown = 0;
 
@@ -2560,9 +2561,13 @@ deferred_window_toasts (void)
   AdwToast *retry = g_queue_peek_nth (&app->pending_toasts, 1);
   g_assert_cmpstr (adw_toast_get_button_label (retry), ==, "Retry");
   g_assert_cmpstr (adw_toast_get_action_name (retry), ==, "win.retry");
-  g_assert_cmpstr (g_variant_get_string (
-                       adw_toast_get_action_target_value (retry), NULL),
-                   ==, app->chat->id);
+  const gchar *retry_id = NULL;
+  guint64 retry_token = 0;
+  g_variant_get (adw_toast_get_action_target_value (retry), "(&st)", &retry_id,
+                 &retry_token);
+  g_assert_cmpstr (retry_id, ==, app->chat->id);
+  g_assert_cmpuint (retry_token, ==, app->retry_active);
+  g_assert_cmpuint (retry_token, >, 0);
   adw_dialog_close (alert);
   g_assert_cmpuint (g_queue_get_length (&app->pending_toasts), ==, 2);
   adw_dialog_close (settings);
@@ -3256,8 +3261,8 @@ regenerate_preserves_reply (void)
   /* Activating win.retry after a failed regeneration must invoke regenerate()
      even though the original assistant reply was restored. */
   g_clear_pointer (&app->api_key, g_free);
-  g_autoptr (GVariant) target =
-      g_variant_ref_sink (g_variant_new_string (app->chat->id));
+  g_autoptr (GVariant) target = g_variant_ref_sink (
+      g_variant_new ("(st)", app->chat->id, app->retry_active));
   on_retry_action (NULL, target, NULL);
   AdwDialog *key_dialog = adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window));
@@ -3600,6 +3605,335 @@ image_caches_lru (void)
   clear_image_caches ();
 }
 
+static gboolean
+bubble_has_regenerate_action (GtkWidget *bubble)
+{
+  BubbleState *state = bubble_state (bubble);
+  if (state == NULL || state->actions == NULL)
+    return FALSE;
+  for (GtkWidget *btn = gtk_widget_get_first_child (state->actions);
+       btn != NULL; btn = gtk_widget_get_next_sibling (btn))
+    {
+      gint change = GPOINTER_TO_INT (
+          g_object_get_data (G_OBJECT (btn), "message-change"));
+      if (change == REGENERATE_MESSAGE)
+        return TRUE;
+    }
+  return FALSE;
+}
+
+static void
+regenerate_after_deleted_user_prompt (void)
+{
+  if (!setup_ui ())
+    return;
+  add_message ("user", "question two");
+  add_message ("assistant", "answer two");
+  render_chat ();
+  g_assert_true (save_session ());
+
+  /* Deleting question two leaves two trailing assistant replies; answer two has
+     no preceding prompt and must not regenerate or truncate answer one. */
+  GtkWidget *q1 = gtk_widget_get_first_child (app->messages);
+  GtkWidget *a1 = gtk_widget_get_next_sibling (q1);
+  GtkWidget *q2 = gtk_widget_get_next_sibling (a1);
+  g_assert_nonnull (q2);
+  on_delete_message (NULL, q2);
+
+  g_assert_cmpuint (app->chat->messages->len, ==, 3);
+  g_assert_cmpuint (last_user_count (app->chat), ==, 0);
+  g_assert_false (can_regenerate_last_user (app->chat));
+  GtkWidget *tail = last_message_bubble (app->messages);
+  g_assert_nonnull (tail);
+  g_assert_false (bubble_has_regenerate_action (tail));
+
+  g_clear_pointer (&app->api_key, g_free);
+  regenerate ();
+  g_assert_null (adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (app->window)));
+  g_assert_false (app->busy);
+
+  /* Reloading SQLite must still contain answer one and answer two. */
+  g_autofree gchar *current = NULL;
+  g_autofree gchar *model = NULL;
+  g_autofree gchar *effort = NULL;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GPtrArray) chats =
+      store_load (app->db, &current, &model, &effort, &error);
+  g_assert_no_error (error);
+  Chat *reloaded = g_ptr_array_index (chats, 0);
+  g_assert_true (store_load_messages (app->db, reloaded, &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (reloaded->messages->len, ==, 3);
+  g_assert_cmpstr (((Message *) g_ptr_array_index (reloaded->messages, 1))
+                       ->content,
+                   ==, "answer one");
+  g_assert_cmpstr (((Message *) g_ptr_array_index (reloaded->messages, 2))
+                       ->content,
+                   ==, "answer two");
+
+  /* Deleting answer two restores a normal pair so answer one can regenerate. */
+  on_delete_message (NULL, tail);
+  g_assert_cmpuint (app->chat->messages->len, ==, 2);
+  g_assert_cmpuint (last_user_count (app->chat), ==, 1);
+  g_assert_true (can_regenerate_last_user (app->chat));
+  tail = last_message_bubble (app->messages);
+  g_assert_true (bubble_has_regenerate_action (tail));
+  teardown ();
+}
+
+static void
+stale_retry_toast_ignored (void)
+{
+  if (!setup_ui ())
+    return;
+  add_message ("user", "first prompt");
+  render_chat ();
+
+  /* Fail the first turn and capture its toast target. */
+  app_toast_retry ("First failure");
+  g_autoptr (GVariant) first_target = g_variant_ref_sink (
+      g_variant_new ("(st)", app->chat->id, app->retry_active));
+
+  /* Sending another user prompt invalidates the old toast even though the
+     session still ends with a user message. */
+  g_autoptr (Message) second = message_new (MESSAGE_ROLE_USER, "second prompt");
+  g_assert_true (commit_message (second));
+  render_chat ();
+  g_clear_pointer (&app->api_key, g_free);
+  on_retry_action (NULL, first_target, NULL);
+  g_assert_null (adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (app->window)));
+
+  /* A newer failure produces a fresh token; the old token stays rejected. */
+  app_toast_retry ("Second failure");
+  g_autoptr (GVariant) second_target = g_variant_ref_sink (
+      g_variant_new ("(st)", app->chat->id, app->retry_active));
+  on_retry_action (NULL, first_target, NULL);
+  g_assert_null (adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (app->window)));
+
+  /* Deleting the failed prompt leaves an earlier user prompt at the tail; the
+     second toast must not retry that earlier prompt either. */
+  GtkWidget *tail = last_message_bubble (app->messages);
+  on_delete_message (NULL, tail);
+  on_retry_action (NULL, second_target, NULL);
+  g_assert_null (adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (app->window)));
+  teardown ();
+}
+
+typedef struct
+{
+  SoupServer        *server;
+  SoupServerMessage *paused_old;
+  guint              requests;
+} BalanceServerState;
+
+static void
+balance_server_handler (SoupServer        *server G_GNUC_UNUSED,
+                        SoupServerMessage *msg,
+                        const char        *path G_GNUC_UNUSED,
+                        GHashTable        *query G_GNUC_UNUSED,
+                        gpointer           user_data)
+{
+  BalanceServerState *state = user_data;
+  state->requests++;
+  SoupMessageHeaders *headers = soup_server_message_get_request_headers (msg);
+  const gchar *auth = soup_message_headers_get_one (headers, "Authorization");
+  if (g_strcmp0 (auth, "Bearer key-old") == 0)
+    {
+      const gchar *body =
+          "{\"is_available\":true,\"balance_infos\":[{\"currency\":\"CNY\","
+          "\"total_balance\":\"10.00\"}]}";
+      soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
+      soup_server_message_set_response (msg, "application/json",
+                                        SOUP_MEMORY_COPY, body, strlen (body));
+      state->paused_old = g_object_ref (msg);
+      soup_server_message_pause (msg);
+      return;
+    }
+  const gchar *body =
+      "{\"is_available\":true,\"balance_infos\":[{\"currency\":\"CNY\","
+      "\"total_balance\":\"99.00\"}]}";
+  soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
+  soup_server_message_set_response (msg, "application/json", SOUP_MEMORY_COPY,
+                                    body, strlen (body));
+}
+
+static void
+balance_key_change_cancels_stale_fetch (void)
+{
+  if (!setup_ui ())
+    return;
+  app->session = soup_session_new ();
+  g_free (app->api_key);
+  app->api_key = g_strdup ("key-old");
+
+  BalanceServerState state = { 0 };
+  g_autoptr (SoupServer) server = soup_server_new (NULL, NULL);
+  state.server = server;
+  soup_server_add_handler (server, "/user/balance", balance_server_handler,
+                           &state, NULL);
+  g_autoptr (GError) error = NULL;
+  if (!soup_server_listen_local (server, 0, 0, &error))
+    {
+      g_test_skip (error != NULL ? error->message : "localhost listen failed");
+      teardown ();
+      return;
+    }
+  GSList *uris = soup_server_get_uris (server);
+  g_assert_nonnull (uris);
+  g_autofree gchar *base = g_uri_to_string (uris->data);
+  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
+  g_autofree gchar *url = g_strconcat (base, "user/balance", NULL);
+
+  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
+      "/cc/arthur63/gchat/settings.ui");
+  AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG (
+      gtk_builder_get_object (builder, "settings_dialog"));
+  UsagePageState *page = setup_usage_page (builder, dialog);
+  AdwEntryRow *key_row =
+      ADW_ENTRY_ROW (gtk_builder_get_object (builder, "key_row"));
+  adw_dialog_present (ADW_DIALOG (dialog), app->window);
+
+  /* Start fetching balance for key-old and wait until the server holds it. */
+  fetch_balance_url (page, url);
+  g_assert_nonnull (page->balance_cancel);
+  while (state.paused_old == NULL)
+    g_main_context_iteration (NULL, TRUE);
+
+  /* Switch to key-new while the old balance request is still in flight. */
+  gtk_editable_set_text (GTK_EDITABLE (key_row), "key-new");
+  on_settings_key_apply (key_row, NULL);
+  g_assert_null (page->balance_cancel);
+  g_assert_false (page->balance_loaded);
+  g_assert_cmpstr (adw_action_row_get_subtitle (page->balance_row), ==,
+                   "Click refresh to check");
+
+  /* Release the stale response; it must neither overwrite the UI nor mark
+     balance_loaded TRUE. */
+  soup_server_message_unpause (state.paused_old);
+  g_clear_object (&state.paused_old);
+  for (int i = 0; i < 20; i++)
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_false (page->balance_loaded);
+  g_assert_cmpstr (adw_action_row_get_subtitle (page->balance_row), ==,
+                   "Click refresh to check");
+
+  /* Fetching again uses key-new and populates the new balance. */
+  fetch_balance_url (page, url);
+  while (page->balance_cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_true (page->balance_loaded);
+  g_assert_cmpstr (adw_action_row_get_subtitle (page->balance_row), ==,
+                   "¥99.00");
+
+  adw_dialog_close (ADW_DIALOG (dialog));
+  g_clear_object (&builder);
+  soup_server_disconnect (server);
+  teardown ();
+}
+
+static void
+sse_stream_error_event (gconstpointer data)
+{
+  if (!setup_ui ())
+    return;
+  gboolean with_partial = GPOINTER_TO_INT (data) != 0;
+  begin_reply (FALSE);
+
+  const gchar *events = with_partial
+      ? "data: {\"choices\":[{\"delta\":{\"content\":\"partial text\"}}]}\n\n"
+        "data: {\"error\":{\"message\":\"upstream overload\"}}\n\n"
+        "data: [DONE]\n\n"
+      : "data: {\"error\":{\"message\":\"rate limited\"}}\n\n"
+        "data: [DONE]\n\n";
+  g_autoptr (GInputStream) input =
+      g_memory_input_stream_new_from_data (events, -1, NULL);
+  g_autoptr (GDataInputStream) lines = g_data_input_stream_new (input);
+  g_data_input_stream_set_newline_type (lines, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+  g_data_input_stream_read_line_async (g_object_ref (lines),
+                                       G_PRIORITY_DEFAULT, app->cancel,
+                                       stream_line_cb,
+                                       g_object_ref (app->cancel));
+  while (app->busy)
+    g_main_context_iteration (NULL, TRUE);
+
+  if (with_partial)
+    {
+      g_assert_cmpuint (app->chat->messages->len, ==, 3);
+      const Message *reply = g_ptr_array_index (app->chat->messages, 2);
+      g_assert_cmpstr (reply->content, ==, "partial text");
+      g_assert_true (widget_contains_label (app->toasts, "upstream overload"));
+    }
+  else
+    {
+      g_assert_cmpuint (app->chat->messages->len, ==, 2);
+      g_assert_cmpuint (app->retry_active, >, 0);
+      g_assert_true (widget_contains_label (app->toasts, "rate limited"));
+      g_assert_false (
+          widget_contains_label (app->toasts, "No response received"));
+    }
+  teardown ();
+}
+
+typedef struct
+{
+  gboolean  done;
+  GBytes   *bytes;
+  GError   *error;
+} BoundedTestResult;
+
+static void
+bounded_test_cb (GObject      *source,
+                 GAsyncResult *result,
+                 gpointer      data)
+{
+  BoundedTestResult *out = data;
+  out->bytes = read_stream_bounded_finish (G_INPUT_STREAM (source), result,
+                                           &out->error);
+  out->done = TRUE;
+}
+
+static void
+bounded_stream_read_limit (void)
+{
+  /* Exact-limit payload succeeds. */
+  gsize exact_len = 64 * 1024;
+  g_autofree gchar *exact_buf = g_malloc (exact_len);
+  memset (exact_buf, 'a', exact_len);
+  g_autoptr (GInputStream) exact_stream =
+      g_memory_input_stream_new_from_data (exact_buf, (gssize) exact_len, NULL);
+  BoundedTestResult ok = { 0 };
+  read_stream_bounded_async (exact_stream, exact_len, NULL, bounded_test_cb,
+                             &ok);
+  while (!ok.done)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_no_error (ok.error);
+  g_assert_nonnull (ok.bytes);
+  g_assert_cmpuint (g_bytes_get_size (ok.bytes), ==, exact_len);
+  g_clear_pointer (&ok.bytes, g_bytes_unref);
+
+  /* Oversized payload aborts as soon as it crosses the limit without draining
+     the full stream into memory. */
+  gsize over_len = 256 * 1024;
+  g_autofree gchar *over_buf = g_malloc (over_len);
+  memset (over_buf, 'b', over_len);
+  g_autoptr (GInputStream) over_stream =
+      g_memory_input_stream_new_from_data (over_buf, (gssize) over_len, NULL);
+  BoundedTestResult fail = { 0 };
+  read_stream_bounded_async (over_stream, exact_len, NULL, bounded_test_cb,
+                             &fail);
+  while (!fail.done)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_null (fail.bytes);
+  g_assert_error (fail.error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+  g_assert_cmpint (g_seekable_tell (G_SEEKABLE (over_stream)), <=,
+                   (goffset) (exact_len + 1));
+  g_clear_error (&fail.error);
+}
+
 int
 main (int    argc,
       char **argv)
@@ -3692,6 +4026,16 @@ main (int    argc,
                    flush_stream_keeps_ui_consistent);
   g_test_add_func ("/app/regenerate-preserves-reply",
                    regenerate_preserves_reply);
+  g_test_add_func ("/app/regenerate-after-deleted-user-prompt",
+                   regenerate_after_deleted_user_prompt);
+  g_test_add_func ("/app/stale-retry-toast-ignored", stale_retry_toast_ignored);
+  g_test_add_func ("/app/balance/key-change-cancels-stale-fetch",
+                   balance_key_change_cancels_stale_fetch);
+  g_test_add_data_func ("/app/sse-stream/error-empty", GINT_TO_POINTER (0),
+                        sse_stream_error_event);
+  g_test_add_data_func ("/app/sse-stream/error-partial", GINT_TO_POINTER (1),
+                        sse_stream_error_event);
+  g_test_add_func ("/app/bounded-stream-read-limit", bounded_stream_read_limit);
   g_test_add_func ("/app/send-no-empty-placeholder", send_no_empty_placeholder);
   g_test_add_func ("/app/stream/length-truncation", stream_length_truncation);
   g_test_add_func ("/app/image-filter-matches-loaders",

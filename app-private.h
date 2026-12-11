@@ -27,6 +27,8 @@
 #define INPUT_MAX_HEIGHT 210
 #define ATTACHMENT_THUMB_SIZE 64
 #define IMAGE_MAX_SIZE (8 * 1024 * 1024)
+#define BALANCE_MAX_BYTES (64 * 1024)
+#define SUMMARY_MAX_BYTES (256 * 1024)
 #define REQUEST_MAX_SIZE (48 * 1024 * 1024)
 #define REQUEST_MAX_IMAGES 600
 #define CONTEXT_DEFAULT_THRESHOLD 64000
@@ -105,6 +107,8 @@ typedef struct
   gboolean      reply_committed, reply_truncated;
   gchar        *retry_chat_id;
   Message      *retry_last; /* Owned ref to last message at retry toast. */
+  guint64       retry_token;
+  guint64       retry_active;
   SoupSession  *session;
   GCancellable *cancel, *image_cancel;
 
@@ -305,6 +309,7 @@ typedef struct
 
   GPtrArray            *model_rows; /* Borrowed rows owned by models_group. */
   GCancellable         *balance_cancel;
+  guint64               balance_seq;
   gboolean              balance_loaded;
 } UsagePageState;
 
@@ -336,6 +341,7 @@ GtkWidget    *floating_builder_widget  (GtkBuilder *builder,
                                         GtkWidget  *widget);
 int           gchat_main               (int     argc,
                                         gchar **argv);
+void          invalidate_retry         (void);
 gboolean      on_close                 (GtkWindow *window,
                                         gpointer   data);
 void          on_model_choice          (GtkButton *button,
@@ -652,6 +658,15 @@ void          prepare_reply_ui               (Message *reply_msg,
                                               guint    turns,
                                               gboolean rebuild);
 void          process_sse_event              (const gchar *event);
+void          read_stream_bounded_async      (GInputStream        *stream,
+                                              gsize                max_bytes,
+                                              GCancellable        *cancellable,
+                                              GAsyncReadyCallback  callback,
+                                              gpointer             user_data);
+/* Return owned bytes up to the bounded limit, or NULL on error. */
+GBytes       *read_stream_bounded_finish     (GInputStream  *stream,
+                                              GAsyncResult  *result,
+                                              GError       **error);
 void          refresh_chat_usage             (void);
 void          refresh_context                (void);
 void          regenerate                     (void);
@@ -659,6 +674,16 @@ gboolean      save_session                   (void);
 void          send_message                   (void);
 /* Return an owned shortened title string. */
 gchar        *short_title                    (const gchar *text);
+void          soup_send_bounded_async        (SoupSession         *session,
+                                              SoupMessage         *msg,
+                                              gsize                max_bytes,
+                                              GCancellable        *cancellable,
+                                              GAsyncReadyCallback  callback,
+                                              gpointer             user_data);
+/* Return owned response bytes up to max_bytes, or NULL on error. */
+GBytes       *soup_send_bounded_finish       (SoupSession   *session,
+                                              GAsyncResult  *result,
+                                              GError       **error);
 const gchar  *sse_data                       (const gchar *line);
 void          stream_line_cb                 (GObject      *src,
                                               GAsyncResult *res,
@@ -678,6 +703,8 @@ guint         usage_percent                  (gint64 part,
 
 /* settings.c */
 void               apply_theme                (const gchar *name);
+void               fetch_balance_url          (UsagePageState *page,
+                                               const gchar    *url);
 gboolean           font_family_valid          (const gchar *family);
 double             font_size                  (const FontSetting *setting);
 guint              load_context_keep_turns    (void);

@@ -761,6 +761,7 @@ typedef struct
   SoupMessage    *message;
   GCancellable   *cancel;
   UsagePageState *page; /* Borrowed; valid only while cancel is active. */
+  guint64         seq;
 } BalanceRequest;
 
 static void
@@ -833,7 +834,7 @@ parse_balance_response (GBytes *bytes)
 {
   gsize len;
   const gchar *data = g_bytes_get_data (bytes, &len);
-  if (len == 0 || len > 64 * 1024 || memchr (data, '\0', len) != NULL)
+  if (len == 0 || len > BALANCE_MAX_BYTES || memchr (data, '\0', len) != NULL)
     return NULL;
   g_autoptr (JsonObject) root = parse_response (data, len);
   if (root == NULL)
@@ -903,13 +904,28 @@ set_balance_loading (UsagePageState *page,
 }
 
 static void
+reset_balance_state (UsagePageState *page)
+{
+  page->balance_seq++;
+  if (page->balance_cancel != NULL)
+    g_cancellable_cancel (page->balance_cancel);
+  g_clear_object (&page->balance_cancel);
+  page->balance_loaded = FALSE;
+  set_balance_loading (page, FALSE);
+  adw_action_row_set_subtitle (
+      page->balance_row,
+      app->api_key != NULL ? _ ("Click refresh to check")
+                           : _ ("API key not configured"));
+}
+
+static void
 balance_done (GObject      *source,
               GAsyncResult *result,
               gpointer      data)
 {
   g_autoptr (BalanceRequest) request = data;
   g_autoptr (GError) error = NULL;
-  g_autoptr (GBytes) bytes = soup_session_send_and_read_finish (
+  g_autoptr (GBytes) bytes = soup_send_bounded_finish (
       SOUP_SESSION (source), result, &error);
   if (g_cancellable_is_cancelled (request->cancel) || app == NULL ||
       app->closing)
@@ -918,12 +934,23 @@ balance_done (GObject      *source,
     }
 
   UsagePageState *page = request->page;
-  if (page->balance_cancel == request->cancel)
-    g_clear_object (&page->balance_cancel);
+  if (page->balance_seq != request->seq ||
+      page->balance_cancel != request->cancel)
+    {
+      return;
+    }
+  g_clear_object (&page->balance_cancel);
   set_balance_loading (page, FALSE);
 
   if (bytes == NULL)
     {
+      if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE))
+        {
+          adw_action_row_set_subtitle (
+              page->balance_row,
+              _ ("Failed to check balance: invalid response"));
+          return;
+        }
       g_autofree gchar *msg = g_strdup_printf (
           _ ("Failed to check balance: %s"),
           error != NULL ? error->message : _ ("Request failed"));
@@ -952,8 +979,9 @@ balance_done (GObject      *source,
   adw_action_row_set_subtitle (page->balance_row, summary);
 }
 
-static void
-fetch_balance (UsagePageState *page)
+void
+fetch_balance_url (UsagePageState *page,
+                   const gchar    *url)
 {
   if (app == NULL || app->api_key == NULL)
     {
@@ -967,9 +995,10 @@ fetch_balance (UsagePageState *page)
   if (page->balance_cancel != NULL)
     g_cancellable_cancel (page->balance_cancel);
   g_clear_object (&page->balance_cancel);
+  page->balance_seq++;
 
   g_autoptr (BalanceRequest) request = g_new0 (BalanceRequest, 1);
-  request->message = soup_message_new (SOUP_METHOD_GET, BALANCE_URL);
+  request->message = soup_message_new (SOUP_METHOD_GET, url);
   g_autofree gchar *auth = g_strdup_printf ("Bearer %s", app->api_key);
   SoupMessageHeaders *headers =
       soup_message_get_request_headers (request->message);
@@ -977,15 +1006,21 @@ fetch_balance (UsagePageState *page)
   soup_message_headers_append (headers, "Accept", "application/json");
   request->cancel = g_cancellable_new ();
   request->page = page;
+  request->seq = page->balance_seq;
   page->balance_cancel = g_object_ref (request->cancel);
 
   set_balance_loading (page, TRUE);
   adw_action_row_set_subtitle (page->balance_row, _ ("Checking balance…"));
   SoupMessage *message = request->message;
   GCancellable *cancel = request->cancel;
-  soup_session_send_and_read_async (app->session, message, G_PRIORITY_DEFAULT,
-                                    cancel, balance_done,
-                                    g_steal_pointer (&request));
+  soup_send_bounded_async (app->session, message, BALANCE_MAX_BYTES, cancel,
+                           balance_done, g_steal_pointer (&request));
+}
+
+static void
+fetch_balance (UsagePageState *page)
+{
+  fetch_balance_url (page, BALANCE_URL);
 }
 
 static void
@@ -1305,6 +1340,7 @@ on_settings_key_apply (AdwEntryRow *row,
       settings_toast (GTK_WIDGET (row), _ ("API key cannot be empty"));
       return;
     }
+  g_autofree gchar *previous_key = g_strdup (app->api_key);
   if (save_api_key (gtk_editable_get_text (GTK_EDITABLE (row))))
     {
       GtkWidget *dialog = gtk_widget_get_ancestor (
@@ -1312,8 +1348,8 @@ on_settings_key_apply (AdwEntryRow *row,
       UsagePageState *page =
           dialog != NULL ? g_object_get_data (G_OBJECT (dialog), "usage-page")
                          : NULL;
-      if (page != NULL)
-        page->balance_loaded = FALSE;
+      if (page != NULL && g_strcmp0 (previous_key, app->api_key) != 0)
+        reset_balance_state (page);
       settings_toast (GTK_WIDGET (row), _ ("API key saved"));
     }
   else

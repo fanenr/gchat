@@ -562,7 +562,7 @@ def parse_expected_sha256(checksum_text: str, filename: str) -> Optional[str]:
         if match and Path(match.group(2).strip()).name == filename:
             return match.group(1).lower()
     if len(lines) == 1:
-        match = re.match(r"^([0-9a-fA-F]{64})(?:\s|$)", lines[0])
+        match = re.match(r"^([0-9a-fA-F]{64})$", lines[0])
         if match:
             return match.group(1).lower()
     return None

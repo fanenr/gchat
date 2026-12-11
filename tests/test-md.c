@@ -1037,6 +1037,51 @@ stream_reference_links (void)
 }
 
 static void
+stream_reference_links_before_first_commit (void)
+{
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  g_autoptr (GtkWidget) ref_box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  GtkWidget *anchor = gtk_label_new ("reasoning");
+  gtk_box_append (GTK_BOX (box), anchor);
+
+  const gchar *full =
+      "Visit [site][ref].\n\nNext paragraph\n\n[ref]: https://example.com\n";
+  md_render (GTK_BOX (ref_box), full);
+
+  /* Finish when nothing has been committed yet (stream->committed == 0). */
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  md_stream_update (stream, "Visi", 4, TRUE);
+  md_stream_finish (stream, full);
+
+  g_assert_true (gtk_widget_get_first_child (box) == anchor);
+  GtkWidget *view = gtk_widget_get_next_sibling (anchor);
+  GtkWidget *ref_view = gtk_widget_get_first_child (ref_box);
+  g_assert_true (GTK_IS_TEXT_VIEW (view));
+  g_assert_true (GTK_IS_TEXT_VIEW (ref_view));
+  g_autofree gchar *actual = text_view_content (view);
+  g_autofree gchar *expected = text_view_content (ref_view);
+  g_assert_cmpstr (actual, ==, expected);
+  g_assert_cmpstr (actual, ==, "Visit site.\nNext paragraph");
+
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 7);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
+  const gchar *href = NULL;
+  for (GSList *l = tags; l != NULL; l = l->next)
+    {
+      const gchar *candidate = g_object_get_data (G_OBJECT (l->data), "href");
+      if (candidate != NULL)
+        href = candidate;
+    }
+  g_assert_cmpstr (href, ==, "https://example.com");
+  clear_box (box);
+  clear_box (ref_box);
+}
+
+static void
 stream_link_tag_reuse (void)
 {
   g_autoptr (GtkWidget) box =
@@ -1732,6 +1777,8 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/incremental", stream_incremental);
   g_test_add_func ("/markdown/stream/inline-closure", stream_inline_closure);
   g_test_add_func ("/markdown/stream/reference-links", stream_reference_links);
+  g_test_add_func ("/markdown/stream/reference-links-before-first-commit",
+                   stream_reference_links_before_first_commit);
   g_test_add_func ("/markdown/stream/link-tag-reuse", stream_link_tag_reuse);
   g_test_add_func ("/markdown/stream/containers-reuse",
                    stream_containers_reuse);

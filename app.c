@@ -19,13 +19,17 @@
 /* Keep content aligned and transition smoothly from 85% to 65%. */
 typedef struct
 {
-  GtkWidget  parent_instance;
-  GtkWidget *child; /* Owned through GTK parenting. */
+  GtkWidget parent_instance;
 } ChatWidth;
+
+typedef struct
+{
+  GtkWidget *child; /* Owned through GTK parenting. */
+} ChatWidthPrivate;
 
 typedef GtkWidgetClass ChatWidthClass;
 
-G_DEFINE_TYPE (ChatWidth, chat_width, GTK_TYPE_WIDGET)
+G_DEFINE_TYPE_WITH_PRIVATE (ChatWidth, chat_width, GTK_TYPE_WIDGET)
 
 static int
 chat_width_for (int width)
@@ -51,12 +55,13 @@ chat_width_measure (GtkWidget      *widget,
                     int            *minimum_baseline,
                     int            *natural_baseline)
 {
-  ChatWidth *self = (ChatWidth *) widget;
-  if (self->child == NULL)
+  ChatWidthPrivate *priv = chat_width_get_instance_private (
+      (ChatWidth *) widget);
+  if (priv->child == NULL)
     return;
   if (orientation == GTK_ORIENTATION_VERTICAL && for_size >= 0)
     for_size = chat_width_for (for_size);
-  gtk_widget_measure (self->child, orientation, for_size, minimum, natural,
+  gtk_widget_measure (priv->child, orientation, for_size, minimum, natural,
                       minimum_baseline, natural_baseline);
 }
 
@@ -66,29 +71,32 @@ chat_width_size_allocate (GtkWidget *widget,
                           int        height,
                           int        baseline)
 {
-  ChatWidth *self = (ChatWidth *) widget;
-  if (self->child == NULL)
+  ChatWidthPrivate *priv = chat_width_get_instance_private (
+      (ChatWidth *) widget);
+  if (priv->child == NULL)
     return;
   int child_width = chat_width_for (width);
   GtkAllocation allocation = { (width - child_width) / 2, 0,
                                child_width, height };
-  gtk_widget_size_allocate (self->child, &allocation, baseline);
+  gtk_widget_size_allocate (priv->child, &allocation, baseline);
 }
 
 static void
 chat_width_snapshot (GtkWidget   *widget,
                      GtkSnapshot *snapshot)
 {
-  ChatWidth *self = (ChatWidth *) widget;
-  if (self->child != NULL)
-    gtk_widget_snapshot_child (widget, self->child, snapshot);
+  ChatWidthPrivate *priv = chat_width_get_instance_private (
+      (ChatWidth *) widget);
+  if (priv->child != NULL)
+    gtk_widget_snapshot_child (widget, priv->child, snapshot);
 }
 
 static void
 chat_width_dispose (GObject *object)
 {
-  ChatWidth *self = (ChatWidth *) object;
-  g_clear_pointer (&self->child, gtk_widget_unparent);
+  ChatWidthPrivate *priv = chat_width_get_instance_private (
+      (ChatWidth *) object);
+  g_clear_pointer (&priv->child, gtk_widget_unparent);
   G_OBJECT_CLASS (chat_width_parent_class)->dispose (object);
 }
 
@@ -115,7 +123,8 @@ wrap_chat_width (AdwBin *host)
   g_autoptr (GtkWidget) owned_child = g_object_ref (child);
   adw_bin_set_child (host, NULL);
   ChatWidth *wrapper = g_object_new (chat_width_get_type (), NULL);
-  wrapper->child = owned_child;
+  ChatWidthPrivate *priv = chat_width_get_instance_private (wrapper);
+  priv->child = owned_child;
   gtk_widget_set_parent (owned_child, GTK_WIDGET (wrapper));
   adw_bin_set_child (host, GTK_WIDGET (wrapper));
 }
@@ -286,12 +295,23 @@ toast_context_compressed (void)
   show_window_toast (g_steal_pointer (&toast));
 }
 
+void
+invalidate_retry (void)
+{
+  if (app == NULL)
+    return;
+  app->retry_active = 0;
+  g_clear_pointer (&app->retry_chat_id, g_free);
+  g_clear_pointer (&app->retry_last, message_unref);
+}
+
 /* Add a "Retry" button on failure so the user does not retype the prompt. */
 void
 app_toast_retry (const gchar *msg)
 {
   if (app == NULL || app->toasts == NULL)
     return;
+  app->retry_active = ++app->retry_token;
   g_free (app->retry_chat_id);
   app->retry_chat_id = g_strdup (app->chat->id);
   guint len = app->chat->messages != NULL ? app->chat->messages->len : 0;
@@ -302,8 +322,8 @@ app_toast_retry (const gchar *msg)
   adw_toast_set_use_markup (toast, FALSE);
   adw_toast_set_button_label (toast, _ ("Retry"));
   adw_toast_set_action_name (toast, "win.retry");
-  adw_toast_set_action_target_value (toast,
-                                     g_variant_new_string (app->chat->id));
+  adw_toast_set_action_target_value (
+      toast, g_variant_new ("(st)", app->chat->id, app->retry_active));
   adw_toast_set_timeout (toast, 8);
   show_window_toast (g_steal_pointer (&toast));
 }
@@ -1722,23 +1742,24 @@ on_retry_action (GSimpleAction *action G_GNUC_UNUSED,
                  GVariant      *param,
                  gpointer       data G_GNUC_UNUSED)
 {
-  /* A toast can outlive its session, so it must not retry a prompt from another
-     session. */
-  if (param == NULL ||
-      !g_str_equal (g_variant_get_string (param, NULL), app->chat->id))
+  /* A toast can outlive its session or failed turn, so require the exact
+     session, toast token, and trailing message from the failure. */
+  if (param == NULL || !g_variant_is_of_type (param, G_VARIANT_TYPE ("(st)")))
+    return;
+  const gchar *chat_id = NULL;
+  guint64 token = 0;
+  g_variant_get (param, "(&st)", &chat_id, &token);
+  if (token == 0 || token != app->retry_active || app->chat == NULL ||
+      !g_str_equal (chat_id, app->chat->id) ||
+      g_strcmp0 (app->retry_chat_id, app->chat->id) != 0)
     {
       return;
     }
   guint len = app->chat->messages->len;
   const Message *last =
       len ? g_ptr_array_index (app->chat->messages, len - 1) : NULL;
-  if (last != NULL &&
-      (last->role == MESSAGE_ROLE_USER ||
-       (app->retry_last == last &&
-        g_strcmp0 (app->retry_chat_id, app->chat->id) == 0)))
-    {
-      regenerate ();
-    }
+  if (last != NULL && app->retry_last == last)
+    regenerate ();
 }
 
 static void
@@ -1819,7 +1840,9 @@ register_actions (GtkApplication *gtk_app)
 {
   const GActionEntry actions[] = {
     { .name = "new-chat", .activate = on_new_chat_action },
-    { .name = "retry", .parameter_type = "s", .activate = on_retry_action },
+    { .name = "retry",
+      .parameter_type = "(st)",
+      .activate = on_retry_action },
     { .name = "focus-input", .activate = on_focus_input_action },
     { .name = "search", .activate = on_search_action },
     { .name = "settings", .activate = on_settings_action },

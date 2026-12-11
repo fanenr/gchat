@@ -22,7 +22,7 @@
 | `ui/` | Blueprint 界面定义、CSS 样式与 `GResource` 清单 |
 | `po/` | `gettext` 源文件清单（`POTFILES`）、翻译模板（`gchat.pot`）与简体中文词典（`zh_CN.po`） |
 | `packaging/` | macOS 构建与 DMG 打包脚本、Linux Flatpak 清单和元数据以及依赖版本检查脚本（`check-deps.py`） |
-| `tests/` | 回归测试套件（`test-app.c`、`test-store.c`、`test-md.c`、`test-i18n.c`） |
+| `tests/` | 回归测试套件（`test-app.c`、`test-store.c`、`test-md.c`、`test-i18n.c`、`test-check-deps.py`） |
 
 ## 核心机制
 
@@ -101,6 +101,7 @@
 - `test-store.c`：SQLite 初始化、格式升级、事务保存、进程锁、附件清理与 `config.json` 读写。
 - `test-md.c`：Markdown 控件渲染、增量流式更新、代码块、表格标记、链接过滤与图片辅助函数。
 - `test-i18n.c`：语言环境匹配、回退规则与词典加载。
+- `test-check-deps.py`：`packaging/check-deps.py` 的校验和清单解析。
 
 ## 已知限制
 

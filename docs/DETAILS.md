@@ -22,7 +22,7 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 | `ui/` | Blueprint UI definitions, CSS styles, and `GResource` manifest |
 | `po/` | `gettext` source list (`POTFILES`), template (`gchat.pot`), and Simplified Chinese catalog (`zh_CN.po`) |
 | `packaging/` | macOS build/DMG scripts, Linux Flatpak manifest and metadata, and dependency version checker (`check-deps.py`) |
-| `tests/` | Regression suites (`test-app.c`, `test-store.c`, `test-md.c`, `test-i18n.c`) |
+| `tests/` | Regression suites (`test-app.c`, `test-store.c`, `test-md.c`, `test-i18n.c`, `test-check-deps.py`) |
 
 ## Core mechanisms
 
@@ -101,6 +101,7 @@ The regression suite in `tests/` runs against temporary directories with no exte
 - `test-store.c`: SQLite initialization, migrations, transactional saves, process lock, attachment cleanup, and `config.json` handling.
 - `test-md.c`: Markdown widget rendering, incremental streaming, code blocks, table markup, link filtering, and image helpers.
 - `test-i18n.c`: Locale resolution, fallback rules, and catalog loading.
+- `test-check-deps.py`: Checksum manifest parsing in `packaging/check-deps.py`.
 
 ## Known limits
 
