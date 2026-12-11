@@ -34,6 +34,8 @@ typedef struct
   gchar        *annotations;       /* Owned JSON array string, or NULL. */
   gchar        *server_tool_calls; /* Owned JSON array string, or NULL. */
 
+  gboolean      truncated;
+
   gboolean      has_usage;
   MessageUsage  usage;
 } Message;

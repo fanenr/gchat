@@ -292,6 +292,12 @@ app_toast_retry (const gchar *msg)
 {
   if (app == NULL || app->toasts == NULL)
     return;
+  g_free (app->retry_chat_id);
+  app->retry_chat_id = g_strdup (app->chat->id);
+  guint len = app->chat->messages != NULL ? app->chat->messages->len : 0;
+  Message *last = len ? g_ptr_array_index (app->chat->messages, len - 1) : NULL;
+  g_clear_pointer (&app->retry_last, message_unref);
+  app->retry_last = message_ref (last);
   g_autoptr (AdwToast) toast = adw_toast_new (msg);
   adw_toast_set_use_markup (toast, FALSE);
   adw_toast_set_button_label (toast, _ ("Retry"));
@@ -1711,7 +1717,7 @@ build_shell (void)
                                       app->toasts);
 }
 
-static void
+void
 on_retry_action (GSimpleAction *action G_GNUC_UNUSED,
                  GVariant      *param,
                  gpointer       data G_GNUC_UNUSED)
@@ -1726,8 +1732,13 @@ on_retry_action (GSimpleAction *action G_GNUC_UNUSED,
   guint len = app->chat->messages->len;
   const Message *last =
       len ? g_ptr_array_index (app->chat->messages, len - 1) : NULL;
-  if (last != NULL && last->role == MESSAGE_ROLE_USER)
-    regenerate ();
+  if (last != NULL &&
+      (last->role == MESSAGE_ROLE_USER ||
+       (app->retry_last == last &&
+        g_strcmp0 (app->retry_chat_id, app->chat->id) == 0)))
+    {
+      regenerate ();
+    }
 }
 
 static void
@@ -2002,6 +2013,8 @@ gchat_main (int     argc,
   g_clear_object (&app->cancel);
   g_clear_object (&app->image_cancel);
   g_clear_pointer (&app->reply_stream, md_stream_free);
+  g_clear_pointer (&app->reply_msg, message_unref);
+  g_clear_pointer (&app->retry_last, message_unref);
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);
   sqlite3_close (app->db);
@@ -2014,6 +2027,7 @@ gchat_main (int     argc,
   g_free (app->kill_text);
   g_free (app->reply_title);
   g_free (app->reply_usage_model);
+  g_free (app->retry_chat_id);
   g_queue_clear_full (&app->pending_toasts, g_object_unref);
   clear_image_caches ();
   g_free (app);

@@ -85,6 +85,7 @@ message_copy (const Message *msg)
   copy->images = image_list_copy (msg->images);
   copy->annotations = g_strdup (msg->annotations);
   copy->server_tool_calls = g_strdup (msg->server_tool_calls);
+  copy->truncated = msg->truncated;
   copy->has_usage = msg->has_usage;
   if (msg->has_usage)
     {
@@ -390,12 +391,24 @@ create_v1 (sqlite3 *db,
 }
 
 static gboolean
+upgrade_v1_to_v2 (sqlite3 *db,
+                  GError **error)
+{
+  return db_exec (
+      db,
+      "ALTER TABLE messages ADD COLUMN truncated"
+      " INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1));",
+      error);
+}
+
+static gboolean
 upgrade_schema (sqlite3 *db,
                 GError **error)
 {
   /* The slot number is the version the step expects on entry. */
   static gboolean (*const upgrades[]) (sqlite3 *, GError **) = {
     create_v1,
+    upgrade_v1_to_v2,
   };
   const gint latest = G_N_ELEMENTS (upgrades);
   gint version;
@@ -768,7 +781,7 @@ read_messages (sqlite3     *db,
       db, "SELECT idx, role, content, reasoning, duration, latest_reminder,"
           " images, annotations, server_tool_calls, usage_model, usage_prompt,"
           " usage_cache_hit, usage_cache_miss, usage_completion,"
-          " usage_reasoning"
+          " usage_reasoning, truncated"
           " FROM messages WHERE chat_id = ? ORDER BY idx",
       error);
   if (stmt == NULL)
@@ -868,6 +881,19 @@ read_messages (sqlite3     *db,
           msg->has_usage = TRUE;
         }
 
+      if (sqlite3_column_type (stmt, 15) != SQLITE_INTEGER)
+        {
+          invalid_data (error);
+          return NULL;
+        }
+      gint64 truncated = sqlite3_column_int64 (stmt, 15);
+      if ((truncated != 0 && truncated != 1) || (truncated != 0 && user))
+        {
+          invalid_data (error);
+          return NULL;
+        }
+      msg->truncated = truncated != 0;
+
       g_ptr_array_add (messages, g_steal_pointer (&msg));
       expected++;
     }
@@ -962,6 +988,8 @@ write_message_row (sqlite3_stmt  *stmt,
                    const Message *msg,
                    GError       **error)
 {
+  if (msg->truncated && msg->role != MESSAGE_ROLE_ASSISTANT)
+    return invalid_data (error);
   g_autofree gchar *images = images_to_text (msg->images);
   gboolean has_duration = msg->duration > 0 ||
                           (msg->reasoning != NULL && *msg->reasoning);
@@ -1012,6 +1040,8 @@ write_message_row (sqlite3_stmt  *stmt,
             return db_error (sqlite3_db_handle (stmt), rc, error);
         }
     }
+  if ((rc = sqlite3_bind_int (stmt, 17, msg->truncated ? 1 : 0)) != SQLITE_OK)
+    return db_error (sqlite3_db_handle (stmt), rc, error);
   return write_row (stmt, error);
 }
 
@@ -1106,8 +1136,9 @@ write_changes (sqlite3     *db,
                       " reasoning, duration, latest_reminder, images,"
                       " annotations, server_tool_calls, usage_model,"
                       " usage_prompt, usage_cache_hit, usage_cache_miss,"
-                      " usage_completion, usage_reasoning)"
-                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                      " usage_completion, usage_reasoning, truncated)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                      " ?)"
                       " ON CONFLICT(chat_id, idx) DO UPDATE SET"
                       " role=excluded.role, content=excluded.content,"
                       " reasoning=excluded.reasoning,"
@@ -1121,7 +1152,8 @@ write_changes (sqlite3     *db,
                       " usage_cache_hit=excluded.usage_cache_hit,"
                       " usage_cache_miss=excluded.usage_cache_miss,"
                       " usage_completion=excluded.usage_completion,"
-                      " usage_reasoning=excluded.usage_reasoning",
+                      " usage_reasoning=excluded.usage_reasoning,"
+                      " truncated=excluded.truncated",
                   error);
             }
           if (upsert_msg == NULL)

@@ -140,7 +140,7 @@ roundtrip (Fixture      *f,
            gconstpointer data G_GNUC_UNUSED)
 {
   g_autoptr (sqlite3) db = open_db (f);
-  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 1);
+  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 2);
   g_autoptr (GPtrArray) empty = load (db, NULL);
   g_assert_cmpuint (empty->len, ==, 0);
   GStatBuf st;
@@ -416,7 +416,122 @@ upgrade_rollback (Fixture      *f,
   g_assert_cmpint (scalar_int (reader, "SELECT count(*) FROM sqlite_schema"),
                    ==, 0);
   g_autoptr (sqlite3) opened = open_db (f);
-  g_assert_cmpint (scalar_int (opened, "PRAGMA user_version"), ==, 1);
+  g_assert_cmpint (scalar_int (opened, "PRAGMA user_version"), ==, 2);
+}
+
+static void
+create_v1_fixture (sqlite3 *raw)
+{
+  exec_sql (
+      raw,
+      "CREATE TABLE chats ("
+      " id TEXT PRIMARY KEY NOT NULL CHECK (id <> ''),"
+      " title TEXT NOT NULL,"
+      " created INTEGER NOT NULL CHECK (created >= 0),"
+      " pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),"
+      " draft TEXT NOT NULL, draft_images TEXT,"
+      " edit_from INTEGER, edit_text TEXT NOT NULL, edit_images TEXT,"
+      " system_prompt TEXT, summary TEXT,"
+      " summary_until INTEGER NOT NULL DEFAULT 0 CHECK (summary_until >= 0),"
+      " summary_position INTEGER CHECK (summary_position > 0)"
+      ") STRICT;"
+      "CREATE TABLE messages ("
+      " chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,"
+      " idx INTEGER NOT NULL CHECK (idx >= 0),"
+      " role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),"
+      " content TEXT NOT NULL,"
+      " reasoning TEXT,"
+      " duration REAL CHECK (duration IS NULL OR duration >= 0),"
+      " latest_reminder TEXT,"
+      " images TEXT,"
+      " annotations TEXT,"
+      " server_tool_calls TEXT,"
+      " usage_model TEXT CHECK (usage_model IS NULL OR usage_model <> ''),"
+      " usage_prompt INTEGER"
+      "  CHECK (usage_prompt IS NULL OR usage_prompt >= 0),"
+      " usage_cache_hit INTEGER"
+      "  CHECK (usage_cache_hit IS NULL OR usage_cache_hit >= 0),"
+      " usage_cache_miss INTEGER"
+      "  CHECK (usage_cache_miss IS NULL OR usage_cache_miss >= 0),"
+      " usage_completion INTEGER"
+      "  CHECK (usage_completion IS NULL OR usage_completion >= 0),"
+      " usage_reasoning INTEGER"
+      "  CHECK (usage_reasoning IS NULL OR usage_reasoning >= 0),"
+      " PRIMARY KEY (chat_id, idx)"
+      ") STRICT;"
+      "CREATE TABLE session_state ("
+      " id INTEGER PRIMARY KEY CHECK (id = 1),"
+      " current_id TEXT REFERENCES chats(id),"
+      " model TEXT NOT NULL, effort TEXT NOT NULL"
+      ") STRICT;"
+      "CREATE TABLE usage_events ("
+      " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+      " created INTEGER NOT NULL CHECK (created >= 0),"
+      " chat_id TEXT,"
+      " model TEXT NOT NULL CHECK (model <> ''),"
+      " kind TEXT NOT NULL CHECK (kind IN ('chat', 'summary')),"
+      " prompt_tokens INTEGER NOT NULL CHECK (prompt_tokens >= 0),"
+      " cache_hit_tokens INTEGER NOT NULL CHECK (cache_hit_tokens >= 0),"
+      " cache_miss_tokens INTEGER NOT NULL CHECK (cache_miss_tokens >= 0),"
+      " completion_tokens INTEGER NOT NULL CHECK (completion_tokens >= 0),"
+      " reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0)"
+      ") STRICT;"
+      "INSERT INTO chats VALUES ('c1', 'v1', 1000, 0, '', NULL, NULL, '',"
+      " NULL, NULL, NULL, 0, NULL);"
+      "INSERT INTO messages VALUES ('c1', 0, 'user', 'hi', NULL, NULL, NULL,"
+      " NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);"
+      "INSERT INTO messages VALUES ('c1', 1, 'assistant', 'hello', NULL, NULL,"
+      " NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);"
+      "INSERT INTO session_state VALUES (1, 'c1', 'deepseek-flash', 'high');"
+      "PRAGMA user_version = 1;");
+}
+
+static void
+upgrade_v1_and_truncated (Fixture      *f,
+                          gconstpointer data G_GNUC_UNUSED)
+{
+  g_autoptr (sqlite3) raw = open_raw (f);
+  create_v1_fixture (raw);
+
+  /* A read lock prevents commit so the v1 -> v2 upgrade must roll back. */
+  exec_sql (raw, "BEGIN; SELECT count(*) FROM messages");
+  g_autoptr (GError) error = NULL;
+  g_autoptr (sqlite3) blocked = store_open (f->path, &error);
+  g_assert_null (blocked);
+  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_FAILED);
+  g_clear_error (&error);
+  exec_sql (raw, "COMMIT");
+  g_assert_cmpint (scalar_int (raw, "PRAGMA user_version"), ==, 1);
+
+  g_autoptr (sqlite3) db = open_db (f);
+  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 2);
+  g_autoptr (GPtrArray) chats = load (db, "c1");
+  g_assert_cmpuint (chats->len, ==, 1);
+  Chat *chat = g_ptr_array_index (chats, 0);
+  g_assert_cmpuint (chat->messages->len, ==, 2);
+  Message *reply = g_ptr_array_index (chat->messages, 1);
+  g_assert_cmpstr (reply->content, ==, "hello");
+  g_assert_false (reply->truncated);
+
+  reply->truncated = TRUE;
+  chat_dirty_messages (chat, 1);
+  g_assert_true (store_save (db, chats, f->deleted_ids, chat->id,
+                             "deepseek-flash", "high", &error));
+  g_assert_no_error (error);
+  g_autoptr (GPtrArray) reloaded = load (db, "c1");
+  Chat *saved = g_ptr_array_index (reloaded, 0);
+  Message *saved_reply = g_ptr_array_index (saved->messages, 1);
+  g_assert_true (saved_reply->truncated);
+  g_autoptr (Message) copied = message_copy (saved_reply);
+  g_assert_true (copied->truncated);
+
+  /* User messages may never persist truncated = TRUE. */
+  Message *user = g_ptr_array_index (saved->messages, 0);
+  user->truncated = TRUE;
+  chat_dirty_messages (saved, 0);
+  g_assert_false (store_save (db, reloaded, f->deleted_ids, saved->id,
+                              "deepseek-flash", "high", &error));
+  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
 }
 
 static void
@@ -522,13 +637,13 @@ unsupported_schema (Fixture      *f,
   exec_sql (raw, "CREATE TABLE contents (value INTEGER);"
                  " INSERT INTO contents VALUES (98)");
   if (newer)
-    exec_sql (raw, "PRAGMA user_version = 2");
+    exec_sql (raw, "PRAGMA user_version = 3");
   g_autoptr (GError) error = NULL;
   g_autoptr (sqlite3) db = store_open (f->path, &error);
   g_assert_null (db);
   gint code = newer ? G_IO_ERROR_NOT_SUPPORTED : G_IO_ERROR_INVALID_DATA;
   g_assert_error (error, G_IO_ERROR, code);
-  g_assert_cmpint (scalar_int (raw, "PRAGMA user_version"), ==, newer ? 2 : 0);
+  g_assert_cmpint (scalar_int (raw, "PRAGMA user_version"), ==, newer ? 3 : 0);
   g_assert_cmpint (scalar_int (raw, "SELECT value FROM contents"), ==, 98);
   g_assert_cmpint (scalar_int (raw, "SELECT count(*) FROM sqlite_schema"),
                    ==, 1);
@@ -811,6 +926,8 @@ main (int    argc,
               teardown);
   g_test_add ("/store/upgrade-rollback", Fixture, NULL, setup, upgrade_rollback,
               teardown);
+  g_test_add ("/store/upgrade-v1-and-truncated", Fixture, NULL, setup,
+              upgrade_v1_and_truncated, teardown);
   g_test_add ("/store/usage-events", Fixture, NULL, setup, usage_events,
               teardown);
   g_test_add ("/store/invalid-usage-save", Fixture, NULL, setup,
@@ -829,6 +946,7 @@ main (int    argc,
     " usage_cache_hit = 0, usage_cache_miss = 1, usage_completion = 1,"
     " usage_reasoning = 0 WHERE idx = 0",
     "UPDATE messages SET usage_model = 'm', usage_prompt = 1 WHERE idx = 1",
+    "UPDATE messages SET truncated = 1 WHERE idx = 0",
     "UPDATE messages SET idx = 2 WHERE idx = 1",
     "UPDATE chats SET draft_images = '[\"../outside\"]'",
     "UPDATE chats SET edit_from = 1",

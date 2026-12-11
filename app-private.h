@@ -93,7 +93,7 @@ typedef struct
   GtkWidget    *reply_bubble, *reply_body, *reply_label;
   GtkWidget    *reason_box, *reason_view, *reason_title;
 
-  Message      *reply_msg;
+  Message      *reply_msg; /* Owned pending reply while streaming, or NULL. */
   MdStream     *reply_stream;
   GString      *answer, *reasoning;
   GQueue        pending_toasts;
@@ -101,6 +101,10 @@ typedef struct
   gchar        *reply_usage_model;
   UsageRecord   reply_usage;
   gboolean      reply_has_usage, reply_usage_recorded;
+  guint         reply_base;
+  gboolean      reply_committed, reply_truncated;
+  gchar        *retry_chat_id;
+  Message      *retry_last; /* Owned ref to last message at retry toast. */
   SoupSession  *session;
   GCancellable *cancel, *image_cancel;
 
@@ -337,6 +341,9 @@ gboolean      on_close                 (GtkWindow *window,
 void          on_model_choice          (GtkButton *button,
                                         gpointer   value);
 void          on_new_chat              (void);
+void          on_retry_action          (GSimpleAction *action,
+                                        GVariant      *param,
+                                        gpointer       data);
 void          on_row_selected          (GtkListBox    *list,
                                         GtkListBoxRow *row,
                                         gpointer       data);
@@ -350,56 +357,59 @@ gboolean      uses_macos_display       (void);
 gboolean      web_tools_supported      (void);
 
 /* image-cache.c */
-void        clear_image_caches      (void);
+void           clear_image_caches      (void);
 /* Return an owned GdkPixbuf; *mime receives a borrowed static string. */
-GdkPixbuf  *decode_image            (GBytes       *bytes,
-                                     const gchar **mime,
-                                     gint         *longest_side,
-                                     GError      **error);
+GdkPixbuf     *decode_image            (GBytes       *bytes,
+                                        const gchar **mime,
+                                        gint         *longest_side,
+                                        GError      **error);
+/* Return an owned GtkFileFilter matching available image loaders. */
+GtkFileFilter *image_file_filter_new   (void);
+gboolean       image_format_available  (const gchar *name);
 /* Store a borrowed static MIME string in *mime_out on cache hit. */
-gboolean    image_meta_cache_lookup (const gchar  *path,
-                                     const gchar **mime_out,
-                                     gint         *longest_side_out,
-                                     goffset      *file_size_out,
-                                     gint64       *mtime_out);
+gboolean       image_meta_cache_lookup (const gchar  *path,
+                                        const gchar **mime_out,
+                                        gint         *longest_side_out,
+                                        goffset      *file_size_out,
+                                        gint64       *mtime_out);
 /* Copy path and store borrowed static mime string. */
-void        image_meta_cache_put    (const gchar *path,
-                                     const gchar *mime,
-                                     gint         longest_side,
-                                     goffset      file_size,
-                                     gint64       mtime);
+void           image_meta_cache_put    (const gchar *path,
+                                        const gchar *mime,
+                                        gint         longest_side,
+                                        goffset      file_size,
+                                        gint64       mtime);
 /* Return owned attachment paths, or NULL for invalid IDs. */
-gchar      *image_path              (const gchar *id);
-gchar      *image_path_in_dir       (const gchar *dir,
-                                     const gchar *id);
+gchar         *image_path              (const gchar *id);
+gchar         *image_path_in_dir       (const gchar *dir,
+                                        const gchar *id);
 /* Return an owned ref to a cached GdkTexture, or NULL. */
-GdkTexture *image_texture_cache_get (const gchar *key,
-                                     goffset      file_size,
-                                     gint64       mtime);
+GdkTexture    *image_texture_cache_get (const gchar *key,
+                                        goffset      file_size,
+                                        gint64       mtime);
 /* Copy key and acquire a ref on texture. */
-void        image_texture_cache_put (const gchar *key,
-                                     GdkTexture  *texture,
-                                     goffset      file_size,
-                                     gint64       mtime);
+void           image_texture_cache_put (const gchar *key,
+                                        GdkTexture  *texture,
+                                        goffset      file_size,
+                                        gint64       mtime);
 /* Return an owned UUID string for the imported image, or NULL. */
-gchar      *import_image            (GFile         *file,
-                                     GCancellable  *cancellable,
-                                     GError       **error);
-void        on_attach_image         (GtkButton *button,
-                                     gpointer   data);
-void        on_input_paste          (GtkTextView *view,
-                                     gpointer     data);
+gchar         *import_image            (GFile         *file,
+                                        GCancellable  *cancellable,
+                                        GError       **error);
+void           on_attach_image         (GtkButton *button,
+                                        gpointer   data);
+void           on_input_paste          (GtkTextView *view,
+                                        gpointer     data);
 /* Return owned image bytes bounded by IMAGE_MAX_SIZE, or NULL. */
-GBytes     *read_image_bytes        (GFile         *file,
-                                     GCancellable  *cancellable,
-                                     GError       **error);
+GBytes        *read_image_bytes        (GFile         *file,
+                                        GCancellable  *cancellable,
+                                        GError       **error);
 /* Return an owned UUID string after persisting bytes, or NULL. */
-gchar      *save_image_bytes        (GBytes        *bytes,
-                                     GCancellable  *cancellable,
-                                     GError       **error);
-gboolean    stat_image_file         (const gchar *path,
-                                     goffset     *size_out,
-                                     gint64      *mtime_out);
+gchar         *save_image_bytes        (GBytes        *bytes,
+                                        GCancellable  *cancellable,
+                                        GError       **error);
+gboolean       stat_image_file         (const gchar *path,
+                                        goffset     *size_out,
+                                        gint64      *mtime_out);
 
 /* selection.c */
 void            attach_chat_blank_selection     (GtkWidget *viewport,
@@ -533,6 +543,8 @@ void          render_history                 (guint count);
 void          render_message_bubble          (guint  index,
                                               guint  count,
                                               guint *turn);
+void          render_truncated_notice        (GtkBox        *body,
+                                              const Message *msg);
 void          reset_token_estimate           (Chat *chat);
 void          restore_input                  (void);
 /* Acquire a ref on msg for the bubble's copy action. */
@@ -636,8 +648,9 @@ gchar        *parse_summary_response         (GBytes      *bytes,
                                               gboolean    *has_usage);
 gboolean      parse_usage_object             (JsonObject  *response,
                                               UsageRecord *out);
-void          prepare_reply_ui               (Message  *reply_msg,
-                                              gboolean  rebuild);
+void          prepare_reply_ui               (Message *reply_msg,
+                                              guint    turns,
+                                              gboolean rebuild);
 void          process_sse_event              (const gchar *event);
 void          refresh_chat_usage             (void);
 void          refresh_context                (void);

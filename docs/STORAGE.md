@@ -37,7 +37,7 @@
 | `message_font`, `code_font` | Font family name; empty or absent uses the default family |
 | `message_font_size`, `code_font_size` | Decimal size in logical pixels (`6`–`72`; defaults: `14` for prose, `13` for code) |
 
-## Database schema (version 1)
+## Database schema (version 2)
 
 [`store.c`](../store.c) defines four SQLite `STRICT` tables.
 
@@ -68,6 +68,7 @@ Each row stores one message belonging to a session (`PRIMARY KEY (chat_id, idx)`
 | `images` | Optional nonempty JSON array of attachment UUID strings (`user` messages only; `NULL` otherwise) |
 | `annotations`, `server_tool_calls` | Optional JSON arrays storing assistant citations and replayed web tool calls (`NULL` when absent) |
 | `usage_model`, `usage_prompt`, `usage_cache_hit`, `usage_cache_miss`, `usage_completion`, `usage_reasoning` | Optional per-reply usage snapshot on assistant messages (all `NULL` when absent; otherwise nonempty model ID and nonnegative integers) |
+| `truncated` | `0` or `1` integer; `1` when an assistant reply reached the output limit (`finish_reason = "length"`) |
 
 ### `session_state`
 
@@ -95,7 +96,7 @@ Each row records one API request independently of `chats` so deleting a session 
 
 ## Schema migrations
 
-`PRAGMA user_version` tracks the schema version (currently `1`). `store_open` accepts version `0` only on an empty database and rejects any `user_version` newer than supported without downgrading.
+`PRAGMA user_version` tracks the schema version (currently `2`). `store_open` accepts version `0` only on an empty database, upgrades version `1` databases to version `2` in place, and rejects any `user_version` newer than supported without downgrading.
 
 To add a schema migration:
 

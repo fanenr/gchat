@@ -1156,6 +1156,27 @@ render_citations (GtkBox        *body,
   gtk_box_append (body, root);
 }
 
+void
+render_truncated_notice (GtkBox        *body,
+                         const Message *msg)
+{
+  if (msg == NULL || !msg->truncated)
+    return;
+  GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_add_css_class (row, "truncated-notice");
+  GtkWidget *icon = gtk_image_new_from_icon_name ("dialog-warning-symbolic");
+  gtk_image_set_pixel_size (GTK_IMAGE (icon), 13);
+  GtkWidget *label =
+      gtk_label_new (_ ("Output limit reached. The response was truncated"));
+  gtk_widget_add_css_class (label, "caption");
+  gtk_label_set_wrap (GTK_LABEL (label), TRUE);
+  gtk_label_set_wrap_mode (GTK_LABEL (label), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_box_append (GTK_BOX (row), icon);
+  gtk_box_append (GTK_BOX (row), label);
+  gtk_box_append (body, row);
+}
+
 /* Message actions. The bubble holds the index from render time and reads it on
    click; a re-render after a delete refreshes the index. */
 guint
@@ -1583,6 +1604,7 @@ render_message_bubble_at (guint      index,
         gtk_box_append (body, thought_widget_for_message (msg, msg->duration));
       md_render (body, content);
       render_citations (body, msg);
+      render_truncated_notice (body, msg);
       /* Only the last message is worth regenerating. */
       if (index + 1 == count && app->chat->edit_from == G_MAXUINT)
         {

@@ -316,7 +316,10 @@ clear_stream_state (void)
   app->reply_bubble = NULL;
   app->reply_body = NULL;
   app->reply_label = NULL;
-  app->reply_msg = NULL;
+  g_clear_pointer (&app->reply_msg, message_unref);
+  app->reply_base = 0;
+  app->reply_committed = FALSE;
+  app->reply_truncated = FALSE;
   app->reason_box = NULL;
   app->reason_view = NULL;
   app->reason_title = NULL;
@@ -337,19 +340,26 @@ void
 drop_reply (void)
 {
   commit_reply_usage ();
+  gboolean restored = !app->reply_committed &&
+                      app->chat->messages->len > app->reply_base;
   if (app->reply_bubble != NULL)
+    gtk_box_remove (GTK_BOX (app->messages), app->reply_bubble);
+  clear_stream_state ();
+  if (restored)
     {
-      gtk_box_remove (GTK_BOX (app->messages), app->reply_bubble);
+      clear_messages ();
+      render_history (app->chat->messages->len);
+      gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "chat");
+      scroll_bottom ();
+    }
+  else
+    {
       GtkWidget *last = last_message_bubble (app->messages);
       if (last != NULL)
         update_bubble_actions (last);
+      if (app->chat->messages->len == 0)
+        gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "empty");
     }
-  guint last_idx = app->chat->messages->len - 1;
-  g_ptr_array_remove_index (app->chat->messages, last_idx);
-  chat_dirty_messages (app->chat, last_idx);
-  if (app->chat->messages->len == 0)
-    gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "empty");
-  clear_stream_state ();
 }
 
 static gboolean
@@ -357,11 +367,18 @@ record_reply (void)
 {
   if (!app->answer->len && !app->reasoning->len)
     return FALSE;
+  if (!app->reply_committed)
+    {
+      if (app->chat->messages->len > app->reply_base)
+        g_ptr_array_set_size (app->chat->messages, app->reply_base);
+      g_ptr_array_add (app->chat->messages, message_ref (app->reply_msg));
+      app->reply_committed = TRUE;
+      invalidate_context_cache ();
+    }
   g_free (app->reply_msg->content);
   app->reply_msg->content = g_strdup (app->answer->str);
-  guint count = app->chat->messages->len;
-  if (count > 0)
-    chat_dirty_messages (app->chat, count - 1);
+  app->reply_msg->truncated = app->reply_truncated;
+  chat_dirty_messages (app->chat, app->reply_base);
   if (app->reasoning->len)
     {
       g_free (app->reply_msg->reasoning);
@@ -583,6 +600,7 @@ finish_stream (gboolean save,
   else if (app->answer->len > 0)
     md_render (GTK_BOX (app->reply_body), app->answer->str);
   render_citations (GTK_BOX (app->reply_body), app->reply_msg);
+  render_truncated_notice (GTK_BOX (app->reply_body), app->reply_msg);
   set_copy_message (app->reply_bubble, app->reply_msg);
 
   /* A streaming bubble starts with copy only; add the other actions at the
@@ -723,6 +741,7 @@ process_sse_event (const gchar *event)
   const gchar *finish = member_string (choice, "finish_reason");
   if (finish != NULL && *finish)
     {
+      app->reply_truncated = g_str_equal (finish, "length");
       JsonArray *calls = member_array (delta, "server_tool_calls");
       JsonArray *annotations = member_array (delta, "annotations");
       if (calls != NULL)
@@ -839,7 +858,15 @@ stream_line_cb (GObject      *src,
               app->chat->dirty = TRUE;
               update_title ();
             }
+          gboolean truncated =
+              app->reply_truncated &&
+              (app->answer->len > 0 || app->reasoning->len > 0);
           end_stream ();
+          if (truncated)
+            {
+              app_toast (
+                  _ ("Output limit reached. The response was truncated"));
+            }
           return;
         }
       process_sse_event (event->str);
@@ -2011,9 +2038,9 @@ count_user_turns (guint count)
 
 void
 prepare_reply_ui (Message *reply_msg,
+                  guint    turns,
                   gboolean rebuild)
 {
-  guint turns = app->chat->messages->len - 1;
   GtkWidget *last = last_message_bubble (app->messages);
   gboolean can_append =
       !rebuild && turns > 0 &&
@@ -2037,7 +2064,11 @@ prepare_reply_ui (Message *reply_msg,
 
   app->reply_bubble = bubble_new ("assistant");
   app->reply_body = bubble_state (app->reply_bubble)->body;
-  app->reply_msg = reply_msg;
+  g_clear_pointer (&app->reply_msg, message_unref);
+  app->reply_msg = message_ref (reply_msg);
+  app->reply_base = turns;
+  app->reply_committed = FALSE;
+  app->reply_truncated = FALSE;
   app->reply_label = gtk_label_new ("…");
   gtk_label_set_wrap (GTK_LABEL (app->reply_label), TRUE);
   gtk_label_set_wrap_mode (GTK_LABEL (app->reply_label), PANGO_WRAP_WORD_CHAR);
@@ -2053,7 +2084,8 @@ start_request (gchar   *body,
                gsize    len,
                gboolean request_title,
                gint64   estimate,
-               gboolean rebuild)
+               gboolean rebuild,
+               guint    turns)
 {
   if (app->busy)
     {
@@ -2061,13 +2093,10 @@ start_request (gchar   *body,
       return;
     }
 
+  g_clear_pointer (&app->retry_chat_id, g_free);
+  g_clear_pointer (&app->retry_last, message_unref);
   g_autoptr (Message) assistant_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  Message *reply_msg = assistant_msg;
-  guint idx = app->chat->messages->len;
-  g_ptr_array_add (app->chat->messages, g_steal_pointer (&assistant_msg));
-  chat_dirty_messages (app->chat, idx);
-
-  prepare_reply_ui (reply_msg, rebuild);
+  prepare_reply_ui (assistant_msg, turns, rebuild);
 
   app->cancel = g_cancellable_new ();
   g_free (app->reply_usage_model);
@@ -2112,9 +2141,9 @@ submit_message (Message *extra,
     }
   restore_input ();
   rebuild_sidebar ();
-  start_request (g_steal_pointer (&payload), len, request_title, estimate,
-                 editing);
   save_session ();
+  start_request (g_steal_pointer (&payload), len, request_title, estimate,
+                 editing, app->chat->messages->len);
 }
 
 static void
@@ -2252,11 +2281,8 @@ request_build_done (GObject      *source G_GNUC_UNUSED,
     }
   else if (cont->kind == ENCODE_CHAT_REGENERATE)
     {
-      if (app->chat->messages->len > cont->turns)
-        g_ptr_array_set_size (app->chat->messages, cont->turns);
-      chat_dirty_messages (app->chat, cont->turns);
       start_request (g_steal_pointer (&spec->body), spec->len, FALSE,
-                     cont->estimate, TRUE);
+                     cont->estimate, TRUE, cont->turns);
     }
   else if (cont->kind == ENCODE_CHAT_APPLY_COMPACT)
     {
@@ -2601,10 +2627,7 @@ regenerate (void)
       app_toast (error->message);
       return;
     }
-  if (app->chat->messages->len > keep)
-    g_ptr_array_set_size (app->chat->messages, keep);
-  chat_dirty_messages (app->chat, keep);
-  start_request (g_steal_pointer (&body), len, FALSE, estimate, TRUE);
+  start_request (g_steal_pointer (&body), len, FALSE, estimate, TRUE, keep);
 }
 
 void

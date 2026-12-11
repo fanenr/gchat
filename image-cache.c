@@ -99,6 +99,50 @@ image_size_prepared (GdkPixbufLoader *loader,
     }
 }
 
+typedef struct
+{
+  const gchar *name;
+  const gchar *mime;
+} ImageFormat;
+
+static const ImageFormat SUPPORTED_IMAGE_FORMATS[] = {
+  { "png", "image/png" },
+  { "jpeg", "image/jpeg" },
+  { "gif", "image/gif" },
+  { "webp", "image/webp" },
+};
+
+gboolean
+image_format_available (const gchar *name)
+{
+  if (name == NULL || !*name)
+    return FALSE;
+  g_autoptr (GSList) formats = gdk_pixbuf_get_formats ();
+  for (GSList *l = formats; l != NULL; l = l->next)
+    {
+      GdkPixbufFormat *format = l->data;
+      if (gdk_pixbuf_format_is_disabled (format))
+        continue;
+      g_autofree gchar *format_name = gdk_pixbuf_format_get_name (format);
+      if (g_strcmp0 (format_name, name) == 0)
+        return TRUE;
+    }
+  return FALSE;
+}
+
+GtkFileFilter *
+image_file_filter_new (void)
+{
+  GtkFileFilter *filter = gtk_file_filter_new ();
+  gtk_file_filter_set_name (filter, _ ("Images"));
+  for (guint i = 0; i < G_N_ELEMENTS (SUPPORTED_IMAGE_FORMATS); i++)
+    {
+      if (image_format_available (SUPPORTED_IMAGE_FORMATS[i].name))
+        gtk_file_filter_add_mime_type (filter, SUPPORTED_IMAGE_FORMATS[i].mime);
+    }
+  return filter;
+}
+
 /* Return an owned preview and optionally the borrowed MIME type and the
    longest side before scaling. */
 GdkPixbuf *
@@ -132,7 +176,7 @@ decode_image (GBytes       *bytes,
       expected = "webp";
       type = "image/webp";
     }
-  if (expected == NULL)
+  if (expected == NULL || !image_format_available (expected))
     {
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                            _ ("Unsupported image format"));
@@ -611,12 +655,7 @@ on_attach_image (GtkButton *button G_GNUC_UNUSED,
   ImagePick *pick = image_pick_new ();
   g_autoptr (GtkFileDialog) dialog = gtk_file_dialog_new ();
   gtk_file_dialog_set_title (dialog, _ ("Select images"));
-  g_autoptr (GtkFileFilter) filter = gtk_file_filter_new ();
-  gtk_file_filter_set_name (filter, _ ("Images"));
-  gtk_file_filter_add_mime_type (filter, "image/png");
-  gtk_file_filter_add_mime_type (filter, "image/jpeg");
-  gtk_file_filter_add_mime_type (filter, "image/gif");
-  gtk_file_filter_add_mime_type (filter, "image/webp");
+  g_autoptr (GtkFileFilter) filter = image_file_filter_new ();
   g_autoptr (GListStore) filters = g_list_store_new (GTK_TYPE_FILE_FILTER);
   g_list_store_append (filters, filter);
   gtk_file_dialog_set_filters (dialog, G_LIST_MODEL (filters));

@@ -80,6 +80,8 @@ teardown (void)
   g_clear_object (&app->image_cancel);
   g_clear_object (&app->session);
   g_clear_pointer (&app->reply_stream, md_stream_free);
+  g_clear_pointer (&app->reply_msg, message_unref);
+  g_clear_pointer (&app->retry_last, message_unref);
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);
   sqlite3_close (app->db);
@@ -92,6 +94,7 @@ teardown (void)
   g_free (app->kill_text);
   g_free (app->reply_title);
   g_free (app->reply_usage_model);
+  g_free (app->retry_chat_id);
   g_queue_clear_full (&app->pending_toasts, g_object_unref);
   clear_image_caches ();
   g_free (app);
@@ -118,8 +121,11 @@ setup_ui (void)
 static void
 begin_reply (gboolean reasoning)
 {
-  add_message ("assistant", "");
-  app->reply_msg = g_ptr_array_index (app->chat->messages, 2);
+  g_clear_pointer (&app->reply_msg, message_unref);
+  app->reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  app->reply_base = app->chat->messages->len;
+  app->reply_committed = FALSE;
+  app->reply_truncated = FALSE;
   app->reply_bubble = bubble_new ("assistant");
   app->reply_body = bubble_state (app->reply_bubble)->body;
   app->reply_label = gtk_label_new ("…");
@@ -413,9 +419,8 @@ stream_append_preserves_history (void)
   g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER,
                                            "follow-up question");
   g_assert_true (commit_message (extra));
-  Message *reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  g_ptr_array_add (app->chat->messages, reply_msg);
-  prepare_reply_ui (reply_msg, FALSE);
+  g_autoptr (Message) reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  prepare_reply_ui (reply_msg, app->chat->messages->len, FALSE);
   set_busy (TRUE);
 
   /* Existing bubbles must remain the exact same widgets without rebuilding. */
@@ -3205,6 +3210,251 @@ locked_startup (void)
   close (lock);
 }
 
+static gboolean
+widget_has_css_class_deep (GtkWidget   *widget,
+                           const gchar *css_class)
+{
+  if (widget == NULL)
+    return FALSE;
+  if (gtk_widget_has_css_class (widget, css_class))
+    return TRUE;
+  for (GtkWidget *child = gtk_widget_get_first_child (widget); child != NULL;
+       child = gtk_widget_get_next_sibling (child))
+    {
+      if (widget_has_css_class_deep (child, css_class))
+        return TRUE;
+    }
+  return FALSE;
+}
+
+static void
+regenerate_preserves_reply (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  g_assert_true (save_session ());
+
+  /* Failing before the first token during regeneration must keep the prior
+     reply in memory, in the UI, and in SQLite. */
+  g_autoptr (Message) pending = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  prepare_reply_ui (pending, 1, TRUE);
+  app->cancel = g_cancellable_new ();
+  set_busy (TRUE);
+  fail_stream ("模拟断网");
+  g_assert_false (app->busy);
+  g_assert_cmpuint (app->chat->messages->len, ==, 2);
+  const Message *kept = g_ptr_array_index (app->chat->messages, 1);
+  g_assert_cmpstr (kept->content, ==, "answer one");
+  g_assert_true (app->retry_last == kept);
+  g_assert_cmpstr (app->retry_chat_id, ==, app->chat->id);
+  GtkWidget *last = last_message_bubble (app->messages);
+  g_assert_nonnull (last);
+  g_assert_cmpuint (bubble_index (last), ==, 1);
+  g_assert_true (bubble_state (last)->copy_msg == kept);
+
+  /* Activating win.retry after a failed regeneration must invoke regenerate()
+     even though the original assistant reply was restored. */
+  g_clear_pointer (&app->api_key, g_free);
+  g_autoptr (GVariant) target =
+      g_variant_ref_sink (g_variant_new_string (app->chat->id));
+  on_retry_action (NULL, target, NULL);
+  AdwDialog *key_dialog = adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (app->window));
+  g_assert_nonnull (key_dialog);
+  adw_dialog_close (key_dialog);
+  app->api_key = g_strdup ("test-key");
+
+  g_autofree gchar *current = NULL;
+  g_autofree gchar *model = NULL;
+  g_autofree gchar *effort = NULL;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GPtrArray) chats =
+      store_load (app->db, &current, &model, &effort, &error);
+  g_assert_no_error (error);
+  Chat *reloaded = g_ptr_array_index (chats, 0);
+  g_assert_cmpuint (reloaded->messages->len, ==, 2);
+  g_assert_cmpstr (
+      ((Message *) g_ptr_array_index (reloaded->messages, 1))->content, ==,
+      "answer one");
+  g_clear_pointer (&chats, g_ptr_array_unref);
+  g_clear_pointer (&current, g_free);
+  g_clear_pointer (&model, g_free);
+  g_clear_pointer (&effort, g_free);
+
+  /* Cancelling before the first token must also restore the original reply. */
+  g_autoptr (Message) pending_cancel = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  prepare_reply_ui (pending_cancel, 1, TRUE);
+  app->cancel = g_cancellable_new ();
+  set_busy (TRUE);
+  end_stream ();
+  g_assert_cmpuint (app->chat->messages->len, ==, 2);
+  g_assert_cmpstr (
+      ((Message *) g_ptr_array_index (app->chat->messages, 1))->content, ==,
+      "answer one");
+
+  /* Once the regenerated stream produces output, it replaces the old reply. */
+  g_autoptr (Message) pending_ok = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  prepare_reply_ui (pending_ok, 1, TRUE);
+  app->cancel = g_cancellable_new ();
+  set_busy (TRUE);
+  process_sse_event (
+      "{\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}");
+  end_stream ();
+  g_assert_cmpuint (app->chat->messages->len, ==, 2);
+  g_assert_cmpstr (
+      ((Message *) g_ptr_array_index (app->chat->messages, 1))->content, ==,
+      "answer two");
+  chats = store_load (app->db, &current, &model, &effort, &error);
+  g_assert_no_error (error);
+  reloaded = g_ptr_array_index (chats, 0);
+  g_assert_cmpuint (reloaded->messages->len, ==, 2);
+  g_assert_cmpstr (
+      ((Message *) g_ptr_array_index (reloaded->messages, 1))->content, ==,
+      "answer two");
+  teardown ();
+}
+
+static void
+send_no_empty_placeholder (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER, "question two");
+  g_assert_true (commit_message (extra));
+  g_assert_true (save_session ());
+
+  g_autoptr (Message) pending = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  prepare_reply_ui (pending, app->chat->messages->len, FALSE);
+  app->cancel = g_cancellable_new ();
+  set_busy (TRUE);
+  /* Even if save_session runs before any token arrives, SQLite must only
+     contain the committed user turn and no empty assistant placeholder. */
+  g_assert_true (save_session ());
+
+  g_autofree gchar *current = NULL;
+  g_autofree gchar *model = NULL;
+  g_autofree gchar *effort = NULL;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GPtrArray) chats =
+      store_load (app->db, &current, &model, &effort, &error);
+  g_assert_no_error (error);
+  Chat *reloaded = g_ptr_array_index (chats, 0);
+  g_assert_cmpuint (reloaded->messages->len, ==, 3);
+  const Message *last = g_ptr_array_index (reloaded->messages, 2);
+  g_assert_cmpint (last->role, ==, MESSAGE_ROLE_USER);
+  g_assert_cmpstr (last->content, ==, "question two");
+
+  drop_reply ();
+  teardown ();
+}
+
+static void
+stream_length_truncation (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  begin_reply (FALSE);
+
+  const gchar *events =
+      "data: {\"choices\":[{\"delta\":{\"content\":\"cut off\"}}]}\n\n"
+      "data: {\"choices\":[{\"finish_reason\":\"length\",\"delta\":{}}]}\n\n"
+      "data: [DONE]\n\n";
+  g_autoptr (GInputStream) input =
+      g_memory_input_stream_new_from_data (events, -1, NULL);
+  g_autoptr (GDataInputStream) lines = g_data_input_stream_new (input);
+  g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT, app->cancel,
+                                       stream_line_cb,
+                                       g_object_ref (app->cancel));
+  (void) g_steal_pointer (&lines);
+  while (app->busy)
+    g_main_context_iteration (NULL, TRUE);
+
+  g_assert_cmpuint (app->chat->messages->len, ==, 3);
+  const Message *msg = g_ptr_array_index (app->chat->messages, 2);
+  g_assert_cmpstr (msg->content, ==, "cut off");
+  g_assert_true (msg->truncated);
+  GtkWidget *last = last_message_bubble (app->messages);
+  g_assert_true (widget_has_css_class_deep (last, "truncated-notice"));
+  g_assert_true (widget_contains_label (
+      last, "Output limit reached. The response was truncated"));
+
+  /* The truncation flag persists in SQLite and re-renders on reload. */
+  g_autofree gchar *current = NULL;
+  g_autofree gchar *model = NULL;
+  g_autofree gchar *effort = NULL;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GPtrArray) chats =
+      store_load (app->db, &current, &model, &effort, &error);
+  g_assert_no_error (error);
+  Chat *reloaded = g_ptr_array_index (chats, 0);
+  const Message *saved = g_ptr_array_index (reloaded->messages, 2);
+  g_assert_true (saved->truncated);
+  render_chat ();
+  last = last_message_bubble (app->messages);
+  g_assert_true (widget_has_css_class_deep (last, "truncated-notice"));
+
+  /* A normal stop reply must not display the truncation notice. */
+  begin_reply (FALSE);
+  const gchar *normal =
+      "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n"
+      "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\n\n"
+      "data: [DONE]\n\n";
+  g_autoptr (GInputStream) ok_in =
+      g_memory_input_stream_new_from_data (normal, -1, NULL);
+  g_autoptr (GDataInputStream) ok_lines = g_data_input_stream_new (ok_in);
+  g_data_input_stream_read_line_async (ok_lines, G_PRIORITY_DEFAULT,
+                                       app->cancel, stream_line_cb,
+                                       g_object_ref (app->cancel));
+  (void) g_steal_pointer (&ok_lines);
+  while (app->busy)
+    g_main_context_iteration (NULL, TRUE);
+  const Message *ok_msg = g_ptr_array_index (app->chat->messages, 3);
+  g_assert_false (ok_msg->truncated);
+  last = last_message_bubble (app->messages);
+  g_assert_false (widget_has_css_class_deep (last, "truncated-notice"));
+  teardown ();
+}
+
+static void
+image_filter_matches_loaders (void)
+{
+  g_autoptr (GtkFileFilter) filter = image_file_filter_new ();
+  static const struct
+  {
+    const gchar *name;
+    const gchar *mime;
+  } cases[] = {
+    { "png", "image/png" },
+    { "jpeg", "image/jpeg" },
+    { "gif", "image/gif" },
+    { "webp", "image/webp" },
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      g_autoptr (GFileInfo) info = g_file_info_new ();
+      g_autofree gchar *content_type =
+          g_content_type_from_mime_type (cases[i].mime);
+      g_assert_nonnull (content_type);
+      g_file_info_set_content_type (info, content_type);
+      gboolean matched = gtk_filter_match (GTK_FILTER (filter), info);
+      g_assert_cmpint (matched, ==, image_format_available (cases[i].name));
+    }
+
+  if (!image_format_available ("webp"))
+    {
+      static const guint8 webp_header[] = "RIFF\x14\x00\x00\x00WEBPVP8 ";
+      g_autoptr (GBytes) bytes =
+          g_bytes_new_static (webp_header, sizeof webp_header - 1);
+      g_autoptr (GError) error = NULL;
+      g_autoptr (GdkPixbuf) pixbuf = decode_image (bytes, NULL, NULL, &error);
+      g_assert_null (pixbuf);
+      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    }
+}
+
 static void
 flush_stream_keeps_ui_consistent (void)
 {
@@ -3216,8 +3466,7 @@ flush_stream_keeps_ui_consistent (void)
   render_chat ();
   guint base_count = app->chat->messages->len;
   g_autoptr (Message) empty_reply = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  g_ptr_array_add (app->chat->messages, message_ref (empty_reply));
-  prepare_reply_ui (empty_reply, FALSE);
+  prepare_reply_ui (empty_reply, base_count, FALSE);
   set_busy (TRUE);
   flush_stream ();
   g_assert_false (app->busy);
@@ -3234,8 +3483,7 @@ flush_stream_keeps_ui_consistent (void)
   /* Partial reply flushed on close must finish the bubble with valid index,
      rendered_count, and copy action. */
   g_autoptr (Message) partial = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  g_ptr_array_add (app->chat->messages, message_ref (partial));
-  prepare_reply_ui (partial, FALSE);
+  prepare_reply_ui (partial, base_count, FALSE);
   set_busy (TRUE);
   g_string_assign (app->answer, "partial answer");
   flush_stream ();
@@ -3442,6 +3690,12 @@ main (int    argc,
   g_test_add_func ("/app/nav-jump-and-load-failure", nav_jump_and_load_failure);
   g_test_add_func ("/app/flush-stream-ui-consistency",
                    flush_stream_keeps_ui_consistent);
+  g_test_add_func ("/app/regenerate-preserves-reply",
+                   regenerate_preserves_reply);
+  g_test_add_func ("/app/send-no-empty-placeholder", send_no_empty_placeholder);
+  g_test_add_func ("/app/stream/length-truncation", stream_length_truncation);
+  g_test_add_func ("/app/image-filter-matches-loaders",
+                   image_filter_matches_loaders);
   g_test_add_func ("/app/preserve-scroll-nav-and-meta-lru",
                    preserve_scroll_nav_and_meta_lru);
   g_test_add_func ("/app/image-caches-lru", image_caches_lru);

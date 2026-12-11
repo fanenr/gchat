@@ -16,7 +16,7 @@
 | `net.c` | `libsoup3` HTTP/SSE 流式读取、工作线程请求编码、上下文估算与压缩 |
 | `settings.c` | 设置弹窗、API 密钥与提示词编辑、主题/字体 CSS 与用量统计/余额页 |
 | `md.h`、`md-private.h`、`md-widgets.c`、`md-view.c`、`md-stream.c` | `md4c` Markdown 渲染器、代码块卡片、表格、远程图片与增量流式引擎 |
-| `store.c` / `store.h` | 原子引用计数 `Message` 领域模型、SQLite v1 存储、进程锁与带缓存的 `config.json` 读写 |
+| `store.c` / `store.h` | 原子引用计数 `Message` 领域模型、SQLite 存储与格式升级、进程锁与带缓存的 `config.json` 读写 |
 | `i18n.c` / `i18n.h` | 启动时的语言环境匹配与 `gettext` 初始化 |
 | `macos-bundle.c` / `macos-bundle.h` | macOS `.app` 包内的 `XDG_DATA_DIRS`、`GIO_MODULE_DIR`、gettext 词典与 TLS 信任库初始化 |
 | `ui/` | Blueprint 界面定义、CSS 样式与 `GResource` 清单 |
@@ -28,7 +28,7 @@
 
 ### 请求与流式输出
 
-- **SSE 流式读取与增量渲染**：`net.c` 使用 `libsoup3` 异步读取 SSE，合并多行 `data:` 字段并在空行处分发事件。在每个 GTK 帧时钟周期内，`gchat` 按 UTF-8 字符边界平滑推进已缓冲的推理内容和正文增量，并通过 `md-stream.c` 增量渲染 Markdown：已提交的顶层块保持冻结，活跃尾部就地更新并临时闭合未完成的行内标记、绘制柔和尾部光标，未闭合的围栏代码块直接流式追加到带实时语法高亮的 `GtkSourceView` 卡片中。常规发送直接追加新气泡而不重建历史消息，推理区通过 `GtkRevealer` 平滑收起，自动滚底在流式增长期间做阻尼跟随且不唤醒已淡出的滚动条。
+- **SSE 流式读取与增量渲染**：`net.c` 使用 `libsoup3` 异步读取 SSE，合并多行 `data:` 字段并在空行处分发事件。在每个 GTK 帧时钟周期内，`gchat` 按 UTF-8 字符边界平滑推进已缓冲的推理内容和正文增量，并通过 `md-stream.c` 增量渲染 Markdown：已提交的顶层块保持冻结，活跃尾部就地更新并临时闭合未完成的行内标记、绘制柔和尾部光标，未闭合的围栏代码块直接流式追加到带实时语法高亮的 `GtkSourceView` 卡片中。常规发送直接追加新气泡而不重建历史消息，推理区通过 `GtkRevealer` 平滑收起，自动滚底在流式增长期间做阻尼跟随且不唤醒已淡出的滚动条。在收到首段正文或推理内容前，`gchat` 不将待生成的助手消息写入会话历史，因此普通发送只先落盘用户消息，重新生成失败或取消时自动恢复原回复。当 DeepSeek 以 `finish_reason = "length"` 结束流时，`gchat` 保留已收到内容、持久化截断标记，并在回复下方显示截断提示与 toast 通知。
 - **历史消息回传**：请求按顺序发送生效的系统提示词、摘要以及摘要未覆盖的用户与助手消息（含图片附件）。无摘要时，`gchat` 发送截至当前轮次的完整历史。请求不包含未发送草稿和已保存的 `reasoning_content`。请求包含图片附件时，`gchat` 从线程独占快照出发，在 `GTask` 工作线程中完成请求体编码。
 - **用户元信息**：该开关默认关闭。开启时，`gchat` 为每条新用户消息保存 `latest_reminder` 并在该消息前发送。其内容包含本地日期、星期、`App` 和当前界面语言，位置为空。关闭时，`gchat` 不发送任何 `latest_reminder`。没有该字段的旧消息保持为空，重新生成时也不补填。
 - **联网搜索与网页阅读**：仅支持 `deepseek-flash`。开启时，DeepSeek 服务端可以调用搜索与网页读取工具。流式输出期间，`gchat` 显示工具进度，并在回复下方以默认折叠的来源面板渲染去重后的 HTTP/HTTPS 引用来源。后续 `deepseek-flash` 请求回传 `server_tool_calls`，保留已读网页上下文。
@@ -50,7 +50,7 @@
 
 - **原生控件树**：`md-view.c` 与 `md-widgets.c` 通过 `md4c` 解析 CommonMark 与 GFM 扩展，生成原生 GTK4 控件（正文用 `GtkTextView`，表格用 `GtkGrid`，代码块用带 `GtkSourceView` 的卡片）。在消息区空白边距或间隙中拖动可直接开始选择对应文本控件中的内容，单击空白区域则清除已有选区。
 - **远程图片**：`gchat` 异步加载表格外的 HTTPS 图片，不附带 API 凭据，也不跟随重定向。外部链接仅打开 `http`、`https` 和 `mailto` 协议。
-- **图片输入**：在 `deepseek-flash` 下，可以通过文件选择器或剪贴板添加 PNG、JPEG、GIF 和 WebP 图片。`gchat` 按 UUID 将图片复制到 `attachments/`，并在启动成功加载数据库后删除未引用的文件。
+- **图片输入**：在 `deepseek-flash` 下，可以通过文件选择器或剪贴板添加 PNG、JPEG、GIF 以及（当运行时存在 `gdk-pixbuf` WebP 加载器时）WebP 图片；文件选择器仅列出当前可用加载器支持的格式。`gchat` 按 UUID 将图片复制到 `attachments/`，并在启动成功加载数据库后删除未引用的文件。
 
 | 范围 | 限制 |
 | --- | --- |

@@ -37,7 +37,7 @@
 | `message_font`、`code_font` | 字体族名称；为空或缺失时使用默认字体 |
 | `message_font_size`、`code_font_size` | 逻辑像素十进制字号（`6`–`72`；正文默认 `14`，代码默认 `13`） |
 
-## 数据库结构（版本 1）
+## 数据库结构（版本 2）
 
 [`store.c`](../store.c) 定义了四张 SQLite `STRICT` 表。
 
@@ -68,6 +68,7 @@
 | `images` | 可选的非空附件 UUID JSON 数组（仅用户消息使用，否则为 `NULL`） |
 | `annotations`、`server_tool_calls` | 可选的 JSON 数组，分别保存助手引用来源与回传的联网工具记录（无记录时为 `NULL`） |
 | `usage_model`、`usage_prompt`、`usage_cache_hit`、`usage_cache_miss`、`usage_completion`、`usage_reasoning` | 可选的助手单条回复用量快照（无用量时均为 `NULL`；否则为非空模型 ID 与非负整数） |
+| `truncated` | `0` 或 `1` 的整数；助手回复因达到输出上限被截断（`finish_reason = "length"`）时为 `1` |
 
 ### `session_state`
 
@@ -95,7 +96,7 @@
 
 ## 格式升级
 
-`PRAGMA user_version` 记录数据库结构版本（当前为 `1`）。`store_open` 仅在空数据库上接受版本 `0`，并拒绝高于当前支持版本的数据库，不做降级读取。
+`PRAGMA user_version` 记录数据库结构版本（当前为 `2`）。`store_open` 仅在空数据库上接受版本 `0`，原地将版本 `1` 升级为版本 `2`，并拒绝高于当前支持版本的数据库，不做降级读取。
 
 新增格式升级步骤：
 
