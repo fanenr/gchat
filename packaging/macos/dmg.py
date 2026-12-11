@@ -183,6 +183,7 @@ class Runtime:
             self.minimum = max(self.minimum, minimum)
             if changes:
                 run("install_name_tool", *changes, destination)
+            run("strip", "-x", destination)
 
         self.verify()
         info_path = self.app / "Contents/Info.plist"
@@ -273,12 +274,12 @@ class Runtime:
 def build_gchat(source, build_dir, env, run_tests):
     if (build_dir / "build.ninja").exists():
         run("meson", "setup", "--reconfigure", str(build_dir), str(source),
-            "--buildtype=release", env=env)
+            "--buildtype=release", "-Db_lto=true", env=env)
     else:
         if build_dir.exists():
             shutil.rmtree(build_dir)
         run("meson", "setup", str(build_dir), str(source),
-            "--buildtype=release", env=env)
+            "--buildtype=release", "-Db_lto=true", env=env)
     run("meson", "compile", "-C", str(build_dir), env=env)
     if run_tests:
         run("meson", "test", "-C", str(build_dir), "--print-errorlogs", env=env)
@@ -315,15 +316,8 @@ def package(source, output, cache, deployment_target, run_tests):
 
         version = info["CFBundleShortVersionString"]
         dmg = work / f"gchat-{version}-{ARCH}.dmg"
-        # Prefer diskutil image create on newer macOS and fall back to hdiutil
-        # on older releases that lack the subcommand.
-        create = ("diskutil", "image", "create", "from")
-        supported = subprocess.run((*create, "--help"), capture_output=True)
-        if supported.returncode == 0:
-            run(*create, "--volumeName", "gchat", "--format", "ULFO", payload, dmg)
-        else:
-            run("hdiutil", "create", "-srcfolder", payload, "-volname", "gchat",
-                "-fs", "HFS+", "-format", "ULFO", dmg)
+        run("hdiutil", "create", "-srcfolder", payload, "-volname", "gchat",
+            "-fs", "HFS+", "-format", "ULMO", dmg)
         if identity != "-":
             run("codesign", "--sign", identity, "--timestamp", dmg)
         if notary_profile:

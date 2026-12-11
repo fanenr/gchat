@@ -1,2 +1,5 @@
 # Store and check out all text files with LF.
 * text=auto eol=lf
+
+# Unified diffs use a space as the prefix for empty context lines.
+packaging/macos/*.patch whitespace=-blank-at-eol

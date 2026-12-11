@@ -83,7 +83,9 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 `packaging/macos/deps.py` downloads SHA256-verified upstream archives into `.cache/macos/` and builds an isolated `arm64` prefix targeting macOS 13.0 (`--deployment-target` or `GCHAT_MACOS_DEPLOYMENT_TARGET`). The prefix links macOS system libraries (`libsqlite3`, `libz`, `libiconv`, `libffi`, `libxml2`, `libicucore`), enables native Quartz and CoreText backends without X11 or Fontconfig, builds PNG/JPEG/GIF `gdk-pixbuf` loaders inline (without WebP), relies on GTK4's built-in `GtkSvg` instead of `librsvg`, and uses `glib-networking`'s OpenSSL module for TLS.
 
-`packaging/macos/dmg.py` (also exposed as the `macos-arm64` Meson target) builds and tests `gchat` against that prefix, assembles `gchat.app` in a staging directory without Adwaita X11 cursors, rewrites Mach-O load commands to bundle-relative paths, verifies dependency closure and deployment targets, signs the bundle, and writes a verified `ULFO` DMG.
+`packaging/macos/dmg.py` (also exposed as the `macos-arm64` Meson target) builds and tests `gchat` against that prefix, assembles `gchat.app` in a staging directory without Adwaita X11 cursors, rewrites Mach-O load commands to bundle-relative paths, verifies dependency closure and deployment targets, signs the bundle, and writes a verified `ULMO` DMG.
+
+The macOS recipe optimizes for size and enables LTO for the app and selected libraries. `gtk-runtime.patch` removes GDK’s TIFF codec and GSK’s system-font subsetting during render-node export; text shaping still uses HarfBuzz. Floating-point texture nodes export as PNG instead of TIFF. The packager keeps the icon theme, strips local symbols only from staged Mach-O files before signing, and uses HFS+ for the image.
 
 ### Flatpak
 

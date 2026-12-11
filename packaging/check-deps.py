@@ -394,11 +394,6 @@ MACOS_CHECKERS: dict[str, Callable[[str, bool], UpstreamInfo]] = {
         "{version}/libjpeg-turbo-{version}.tar.gz",
         skip_patch_ge=90,
     ),
-    "libtiff": check_html_index(
-        "https://download.osgeo.org/libtiff/",
-        r"tiff-(\d+\.\d+\.\d+)\.tar\.gz",
-        "https://download.osgeo.org/libtiff/tiff-{version}.tar.gz",
-    ),
     "gdk-pixbuf": check_gnome("gdk-pixbuf", even_minor=True),
     "graphene": check_github(
         "ebassi/graphene",

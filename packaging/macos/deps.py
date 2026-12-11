@@ -14,6 +14,7 @@ from pathlib import Path
 
 ARCH = "arm64"
 DEFAULT_DEPLOYMENT_TARGET = "13.0"
+GTK_PATCH = Path(__file__).with_name("gtk-runtime.patch").resolve()
 
 PACKAGES = [
     (
@@ -75,12 +76,6 @@ PACKAGES = [
         "3.2.1",
         "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz",
         "c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f",
-    ),
-    (
-        "libtiff",
-        "4.7.2",
-        "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz",
-        "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a",
     ),
     (
         "gdk-pixbuf",
@@ -193,6 +188,8 @@ REQUIRED_TOOLS = (
     "ninja",
     "perl",
     "pkg-config",
+    "patch",
+    "strip",
     "xcrun",
 )
 
@@ -235,14 +232,14 @@ def build_env(prefix, deployment_target):
     env["CC"] = "clang"
     env["CXX"] = "clang++"
     env["OBJC"] = "clang"
-    common = f"-arch {ARCH} -mmacosx-version-min={deployment_target} -isysroot {sdk} -O2"
+    common = f"-arch {ARCH} -mmacosx-version-min={deployment_target} -isysroot {sdk} -Oz"
     env["CFLAGS"] = f"{common} -I{prefix}/include"
     env["CXXFLAGS"] = f"{common} -I{prefix}/include"
     env["OBJCFLAGS"] = f"{common} -I{prefix}/include"
     env["CPPFLAGS"] = f"-I{prefix}/include"
     env["LDFLAGS"] = (
         f"-arch {ARCH} -mmacosx-version-min={deployment_target} "
-        f"-isysroot {sdk} -L{prefix}/lib -Wl,-rpath,{prefix}/lib"
+        f"-isysroot {sdk} -L{prefix}/lib -Wl,-rpath,{prefix}/lib -Wl,-dead_strip"
     )
     env["CMAKE_PREFIX_PATH"] = str(prefix)
     env["CMAKE_IGNORE_PREFIX_PATH"] = "/opt/homebrew;/usr/local"
@@ -420,6 +417,8 @@ def cmake_build(src_dir, bld_dir, prefix, target, extra_args, env, ncpu, logf):
             f"-DCMAKE_INSTALL_PREFIX={prefix}",
             "-DCMAKE_INSTALL_LIBDIR=lib",
             "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_C_FLAGS_RELEASE=-Oz -DNDEBUG",
+            "-DCMAKE_CXX_FLAGS_RELEASE=-Oz -DNDEBUG",
             f"-DCMAKE_OSX_ARCHITECTURES={ARCH}",
             f"-DCMAKE_OSX_DEPLOYMENT_TARGET={target}",
             f"-DCMAKE_OSX_SYSROOT={env['SDKROOT']}",
@@ -480,6 +479,7 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
 
             elif name == "glib":
                 meson_build(src_dir, bld_dir, prefix, [
+                    "-Db_lto=true",
                     "-Dbsymbolic_functions=false",
                     "-Ddtrace=disabled",
                     "-Dtests=false",
@@ -542,6 +542,8 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
 
             elif name == "harfbuzz":
                 meson_build(src_dir, bld_dir, prefix, [
+                    "-Db_lto=true",
+                    "-Dsubset=disabled",
                     "-Dcoretext=enabled",
                     "-Dglib=enabled",
                     "-Dgobject=enabled",
@@ -577,21 +579,6 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
                     "-DWITH_TURBOJPEG=OFF",
                 ], env, ncpu, logf)
 
-            elif name == "libtiff":
-                cmake_build(src_dir, bld_dir, prefix, target, [
-                    "-DBUILD_SHARED_LIBS=ON",
-                    "-Dtiff-tools=OFF",
-                    "-Dtiff-tests=OFF",
-                    "-Dtiff-contrib=OFF",
-                    "-Dtiff-docs=OFF",
-                    "-Dzstd=OFF",
-                    "-Dlzma=OFF",
-                    "-Dwebp=OFF",
-                    "-Dlibdeflate=OFF",
-                    "-Dlerc=OFF",
-                    "-Djbig=OFF",
-                    "-Dcxx=OFF",
-                ], env, ncpu, logf)
 
             elif name == "gdk-pixbuf":
                 meson_build(src_dir, bld_dir, prefix, [
@@ -630,6 +617,8 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
                 ], env, ncpu, logf)
 
             elif name == "gtk4":
+                run_logged(["patch", "-p1", "-F", "0", "-i", str(GTK_PATCH)],
+                           cwd=src_dir, env=env, logf=logf)
                 gtk_env = env.copy()
                 gtk_env["CPPFLAGS"] = (
                     env["CPPFLAGS"]
@@ -637,6 +626,7 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
                 )
                 meson_build(src_dir, bld_dir, prefix, [
                     "-Dmacos-backend=true",
+                    "-Db_lto=true",
                     "-Dx11-backend=false",
                     "-Dwayland-backend=false",
                     "-Dbroadway-backend=false",
@@ -658,6 +648,7 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
 
             elif name == "libadwaita":
                 meson_build(src_dir, bld_dir, prefix, [
+                    "-Db_lto=true",
                     "--force-fallback-for=ministream",
                     "-Dintrospection=disabled",
                     "-Dvapi=false",
@@ -668,6 +659,7 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
 
             elif name == "gtksourceview5":
                 meson_build(src_dir, bld_dir, prefix, [
+                    "-Db_lto=true",
                     "-Dintrospection=disabled",
                     "-Dvapi=false",
                     "-Ddocumentation=false",
@@ -774,7 +766,9 @@ def build_package(name, version, url, sha256, layout, target, env, ncpu):
 
 def ensure_prefix(cache_root, deployment_target=DEFAULT_DEPLOYMENT_TARGET):
     cache_root = Path(cache_root).resolve()
-    target_root = cache_root / f"macos-{deployment_target}-{ARCH}"
+    # Never reuse installed libraries or stamps from a different recipe.
+    recipe = hashlib.sha256(Path(__file__).read_bytes() + GTK_PATCH.read_bytes())
+    target_root = cache_root / f"macos-{deployment_target}-{ARCH}-{recipe.hexdigest()[:12]}"
     layout = {
         "downloads": cache_root / "downloads",
         "root": target_root,

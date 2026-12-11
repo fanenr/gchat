@@ -1,0 +1,225 @@
+--- a/meson.build
++++ b/meson.build
+@@ -467,7 +467,6 @@
+                             default_options: ['docs=false'])
+ harfbuzz_dep   = dependency('harfbuzz', version: harfbuzz_req,
+                             default_options: harfbuzz_fallback_options)
+-hb_subset_dep  = dependency('harfbuzz-subset', version: harfbuzz_req)
+ 
+ # Require PangoFT2 if on X11 or wayland
+ pangoft_dep    = dependency('pangoft2', version: pango_req,
+@@ -482,7 +481,6 @@
+ pixbuf_dep        = dependency('gdk-pixbuf-2.0', version: gdk_pixbuf_req,
+                                default_options: ['png=enabled', 'jpeg=enabled', 'gif=enabled', 'glycin=disabled', 'builtin_loaders=all', 'man=false', 'documentation=false'])
+ png_dep           = dependency('libpng', 'png')
+-tiff_dep          = dependency('libtiff-4', 'tiff')
+ jpeg_dep          = dependency('libjpeg', 'jpeg')
+ epoxy_dep         = dependency('epoxy', version: epoxy_req)
+ xkbdep            = dependency('xkbcommon', version: xkbcommon_req, required: wayland_enabled)
+--- a/gtk/meson.build
++++ b/gtk/meson.build
+@@ -923,7 +923,6 @@
+   platform_gio_dep,
+   pangocairo_dep,
+   harfbuzz_dep,
+-  hb_subset_dep,
+   fribidi_dep,
+   cairogobj_dep,
+   fontconfig_dep,
+--- a/gdk/meson.build
++++ b/gdk/meson.build
+@@ -71,7 +71,6 @@
+   'gdktoplevel.c',
+   'gdkvulkancontext.c',
+   'loaders/gdkpng.c',
+-  'loaders/gdktiff.c',
+   'loaders/gdkjpeg.c',
+ ])
+ 
+@@ -236,7 +235,6 @@
+   vulkan_dep,
+   libdrm_dep,
+   png_dep,
+-  tiff_dep,
+   jpeg_dep,
+   gst_deps,
+ ]
+--- a/gdk/gdktexture.c
++++ b/gdk/gdktexture.c
+@@ -620,8 +620,7 @@
+ gdk_texture_can_load (GBytes *bytes)
+ {
+   return gdk_is_png (bytes) ||
+-         gdk_is_jpeg (bytes) ||
+-         gdk_is_tiff (bytes);
++         gdk_is_jpeg (bytes);
+ }
+ 
+ static GdkTexture *
+@@ -636,10 +635,6 @@
+     {
+       return gdk_load_jpeg (bytes, error);
+     }
+-  else if (gdk_is_tiff (bytes))
+-    {
+-      return gdk_load_tiff (bytes, error);
+-    }
+   else
+     {
+       g_set_error_literal (error,
+@@ -1199,20 +1194,7 @@
+ gdk_texture_save_to_tiff (GdkTexture  *texture,
+                           const char  *filename)
+ {
+-  GBytes *bytes;
+-  gboolean result;
+-
+-  g_return_val_if_fail (GDK_IS_TEXTURE (texture), FALSE);
+-  g_return_val_if_fail (filename != NULL, FALSE);
+-
+-  bytes = gdk_save_tiff (texture);
+-  result = g_file_set_contents (filename,
+-                                g_bytes_get_data (bytes, NULL),
+-                                g_bytes_get_size (bytes),
+-                                NULL);
+-  g_bytes_unref (bytes);
+-
+-  return result;
++  return FALSE;
+ }
+ 
+ /**
+@@ -1241,6 +1223,6 @@
+ {
+   g_return_val_if_fail (GDK_IS_TEXTURE (texture), NULL);
+ 
+-  return gdk_save_tiff (texture);
++  return NULL;
+ }
+ 
+--- a/gdk/gdkcontentserializer.c
++++ b/gdk/gdkcontentserializer.c
+@@ -693,8 +693,6 @@
+ 
+   if (strcmp (gdk_content_serializer_get_mime_type (serializer), "image/png") == 0)
+     bytes = gdk_save_png (texture, NULL);
+-  else if (strcmp (gdk_content_serializer_get_mime_type (serializer), "image/tiff") == 0)
+-    bytes = gdk_save_tiff (texture);
+   else if (strcmp (gdk_content_serializer_get_mime_type (serializer), "image/jpeg") == 0)
+     bytes = gdk_save_jpeg (texture);
+   else
+@@ -1008,10 +1006,6 @@
+                                    texture_serializer,
+                                    NULL, NULL);
+ 
+-  gdk_content_register_serializer (GDK_TYPE_TEXTURE,
+-                                   "image/tiff",
+-                                   texture_serializer,
+-                                   NULL, NULL);
+ 
+   gdk_content_register_serializer (GDK_TYPE_TEXTURE,
+                                    "image/jpeg",
+--- a/gdk/gdkcontentdeserializer.c
++++ b/gdk/gdkcontentdeserializer.c
+@@ -928,11 +928,6 @@
+                                      texture_deserializer,
+                                      NULL,
+                                      NULL);
+-  gdk_content_register_deserializer ("image/tiff",
+-                                     GDK_TYPE_TEXTURE,
+-                                     texture_deserializer,
+-                                     NULL,
+-                                     NULL);
+   gdk_content_register_deserializer ("image/jpeg",
+                                      GDK_TYPE_TEXTURE,
+                                      texture_deserializer,
+--- a/gsk/gskrendernodeparser.c
++++ b/gsk/gskrendernodeparser.c
+@@ -113,7 +113,7 @@
+ #include <pango/pangowin32.h>
+ #endif
+ 
+-#include <hb-subset.h>
++#include <hb.h>
+ 
+ #include <glib/gstdio.h>
+ 
+@@ -5011,7 +5011,6 @@
+ 
+ typedef struct {
+   hb_face_t *face;
+-  hb_subset_input_t *input;
+   gboolean serialized;
+ } FontInfo;
+ 
+@@ -5021,8 +5020,6 @@
+   FontInfo *info = (FontInfo *) data;
+ 
+   hb_face_destroy (info->face);
+-  if (info->input)
+-    hb_subset_input_destroy (info->input);
+   g_free (info);
+ }
+ 
+@@ -5089,29 +5086,11 @@
+ 
+       info->face = hb_face_reference (hb_font_get_face (pango_font_get_hb_font (font)));
+       if (!g_object_get_data (G_OBJECT (pango_font_get_font_map (font)), "font-files"))
+-        {
+-          if (g_strcmp0 (g_getenv ("GSK_SUBSET_FONTS"), "1") == 0)
+-            {
+-              info->input = hb_subset_input_create_or_fail ();
+-              hb_subset_input_set_flags (info->input, HB_SUBSET_FLAGS_RETAIN_GIDS);
+-            }
+-          else
+-            info->serialized = TRUE; /* Don't subset (or serialize) system fonts */
+-        }
++        info->serialized = TRUE;
+ 
+       g_hash_table_add (printer->fonts, info);
+     }
+ 
+-  if (info->input)
+-    {
+-      const PangoGlyphInfo *glyphs;
+-      guint n_glyphs;
+-
+-      glyphs = gsk_text_node_get_glyphs (node, &n_glyphs);
+-
+-      for (guint i = 0; i < n_glyphs; i++)
+-        hb_set_add (hb_subset_input_glyph_set (info->input), glyphs[i].glyph);
+-    }
+ }
+ 
+ static void
+@@ -6178,16 +6157,10 @@
+       switch (gdk_texture_get_depth (texture))
+         {
+         case GDK_MEMORY_U8:
+-          bytes = gdk_texture_save_to_png_bytes (texture);
+-          append_bytes_url (p, bytes, "image/png");
+-          g_bytes_unref (bytes);
+-          g_string_append (p->str, ";\n");
+-          break;
+-
+         case GDK_MEMORY_FLOAT16:
+         case GDK_MEMORY_FLOAT32:
+-          bytes = gdk_texture_save_to_tiff_bytes (texture);
+-          append_bytes_url (p, bytes, "image/tiff");
++          bytes = gdk_texture_save_to_png_bytes (texture);
++          append_bytes_url (p, bytes, "image/png");
+           g_bytes_unref (bytes);
+           g_string_append (p->str, ";\n");
+           break;
+@@ -6226,10 +6199,7 @@
+   if (info->serialized)
+     return;
+ 
+-  if (info->input)
+-    face = hb_subset_or_fail (info->face, info->input);
+-  else
+-    face = hb_face_reference (info->face);
++  face = hb_face_reference (info->face);
+ 
+   if (face == NULL)
+     return;
