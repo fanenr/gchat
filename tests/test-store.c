@@ -241,101 +241,64 @@ incremental (Fixture      *f,
 {
   g_autoptr (sqlite3) db = open_db (f);
   Chat *chat = add_chat (f, "first");
-  add_chat (f, "untouched");
-  save (f, db, chat->id);
-  exec_sql (db, "CREATE TRIGGER protect_chat BEFORE UPDATE ON chats"
-                " WHEN old.id = 'untouched' BEGIN"
-                " SELECT RAISE(ABORT, 'unchanged chat written'); END");
-  sqlite3_int64 changes = sqlite3_total_changes64 (db);
-  save (f, db, chat->id);
-  g_assert_cmpint (sqlite3_total_changes64 (db), ==, changes);
-  g_free (chat->draft);
-  chat->draft = g_strdup ("Changed draft");
-  chat->dirty = TRUE;
-  save (f, db, chat->id);
-  g_assert_cmpint (sqlite3_total_changes64 (db), ==, changes + 1);
-  g_autoptr (GPtrArray) restored = load (db, chat->id);
-  g_assert_cmpuint (restored->len, ==, 2);
-  Chat *saved = g_ptr_array_index (restored, 0);
-  g_assert_cmpstr (saved->draft, ==, "Changed draft");
-}
-
-static void
-incremental_messages_and_metadata (Fixture      *f,
-                                   gconstpointer data G_GNUC_UNUSED)
-{
-  g_autoptr (GError) error = NULL;
-  g_autoptr (sqlite3) db = store_open (f->path, &error);
-  g_assert_no_error (error);
-
-  Chat *chat = add_chat (f, "c1");
   add_message (chat, MESSAGE_ROLE_USER, "hello");
   add_message (chat, MESSAGE_ROLE_ASSISTANT, "world");
-  g_assert_true (store_save (db, f->chats, f->deleted_ids, "c1",
-                             "deepseek-flash", "high", &error));
-  g_assert_no_error (error);
+  add_chat (f, "untouched");
+  save (f, db, chat->id);
   g_assert_true (chat->persisted);
   g_assert_false (chat->dirty);
   g_assert_cmpuint (chat->messages_dirty_from, ==, G_MAXUINT);
 
-  /* Protect existing message rows 0..1 so any rewrite fails immediately. */
-  exec_sql (db, "CREATE TRIGGER protect_msg_upd BEFORE UPDATE ON messages"
+  /* Protect the untouched chat and existing message rows 0..1. */
+  exec_sql (db, "CREATE TRIGGER protect_chat BEFORE UPDATE ON chats"
+                " WHEN old.id = 'untouched' BEGIN"
+                " SELECT RAISE(ABORT, 'unchanged chat written'); END;"
+                "CREATE TRIGGER protect_msg_upd BEFORE UPDATE ON messages"
                 " WHEN old.idx < 2 BEGIN"
                 " SELECT RAISE(ABORT, 'untouched message updated'); END;"
                 "CREATE TRIGGER protect_msg_del BEFORE DELETE ON messages"
                 " WHEN old.idx < 2 BEGIN"
                 " SELECT RAISE(ABORT, 'untouched message deleted'); END;");
 
+  sqlite3_int64 changes = sqlite3_total_changes64 (db);
+  save (f, db, chat->id);
+  g_assert_cmpint (sqlite3_total_changes64 (db), ==, changes);
+
   /* Metadata-only saves update chats without touching messages. */
-  sqlite3_int64 before = sqlite3_total_changes64 (db);
   g_free (chat->draft);
   chat->draft = g_strdup ("typing...");
   g_free (chat->title);
   chat->title = g_strdup ("Renamed");
   chat->pinned = TRUE;
   chat->dirty = TRUE;
-  g_assert_true (store_save (db, f->chats, f->deleted_ids, "c1",
-                             "deepseek-flash", "high", &error));
-  g_assert_no_error (error);
-  g_assert_cmpint (sqlite3_total_changes64 (db), ==, before + 1);
+  save (f, db, chat->id);
+  g_assert_cmpint (sqlite3_total_changes64 (db), ==, changes + 1);
 
   /* Appending message #2 writes only 1 chat row + 1 new message row. */
-  before = sqlite3_total_changes64 (db);
+  changes = sqlite3_total_changes64 (db);
   add_message (chat, MESSAGE_ROLE_USER, "third message");
-  g_assert_true (store_save (db, f->chats, f->deleted_ids, "c1",
-                             "deepseek-flash", "high", &error));
-  g_assert_no_error (error);
-  g_assert_cmpint (sqlite3_total_changes64 (db), ==, before + 2);
+  save (f, db, chat->id);
+  g_assert_cmpint (sqlite3_total_changes64 (db), ==, changes + 2);
 
   /* Truncating message #2 deletes only idx >= 2 without touching 0..1. */
   g_ptr_array_remove_index (chat->messages, 2);
   chat_dirty_messages (chat, 2);
-  g_assert_true (store_save (db, f->chats, f->deleted_ids, "c1",
-                             "deepseek-flash", "high", &error));
-  g_assert_no_error (error);
+  save (f, db, chat->id);
 
-  g_autofree gchar *current_id = NULL;
-  g_autofree gchar *model = NULL;
-  g_autofree gchar *effort = NULL;
-  g_autoptr (GPtrArray) loaded =
-      store_load (db, &current_id, &model, &effort, &error);
-  g_assert_no_error (error);
-  g_assert_cmpuint (loaded->len, ==, 1);
-  Chat *reloaded = g_ptr_array_index (loaded, 0);
-  g_assert_cmpstr (reloaded->draft, ==, "typing...");
-  g_assert_cmpstr (reloaded->title, ==, "Renamed");
-  g_assert_true (reloaded->pinned);
-  g_assert_cmpuint (reloaded->messages->len, ==, 2);
+  g_autoptr (GPtrArray) restored = load (db, chat->id);
+  g_assert_cmpuint (restored->len, ==, 2);
+  Chat *saved = g_ptr_array_index (restored, 0);
+  g_assert_cmpstr (saved->draft, ==, "typing...");
+  g_assert_cmpstr (saved->title, ==, "Renamed");
+  g_assert_true (saved->pinned);
+  g_assert_cmpuint (saved->messages->len, ==, 2);
 }
 
 static void
 lazy_unload_reload (Fixture      *f,
                     gconstpointer data G_GNUC_UNUSED)
 {
-  g_autoptr (GError) error = NULL;
-  g_autoptr (sqlite3) db = store_open (f->path, &error);
-  g_assert_no_error (error);
-
+  g_autoptr (sqlite3) db = open_db (f);
   Chat *chat = add_chat (f, "lazy-1");
   add_message (chat, MESSAGE_ROLE_USER, "first question");
   add_message (chat, MESSAGE_ROLE_ASSISTANT, "first answer");
@@ -344,10 +307,7 @@ lazy_unload_reload (Fixture      *f,
   g_assert_true (chat->messages_loaded);
   g_assert_nonnull (chat->messages);
 
-  g_assert_true (store_save (db, f->chats, f->deleted_ids, "lazy-1",
-                             "deepseek-flash", "high", &error));
-  g_assert_no_error (error);
-
+  save (f, db, "lazy-1");
   chat_unload_messages (chat);
   g_assert_false (chat->messages_loaded);
   g_assert_null (chat->messages);
@@ -357,11 +317,10 @@ lazy_unload_reload (Fixture      *f,
   g_free (chat->title);
   chat->title = g_strdup ("Unloaded Renamed");
   chat->dirty = TRUE;
-  g_assert_true (store_save (db, f->chats, f->deleted_ids, "lazy-1",
-                             "deepseek-flash", "high", &error));
-  g_assert_no_error (error);
+  save (f, db, "lazy-1");
   g_assert_false (chat->messages_loaded);
 
+  g_autoptr (GError) error = NULL;
   g_assert_true (store_load_messages (db, chat, &error));
   g_assert_no_error (error);
   g_assert_true (chat->messages_loaded);
@@ -918,8 +877,6 @@ main (int    argc,
   g_test_add ("/store/roundtrip", Fixture, NULL, setup, roundtrip, teardown);
   g_test_add ("/store/incremental", Fixture, NULL, setup, incremental,
               teardown);
-  g_test_add ("/store/incremental-messages", Fixture, NULL, setup,
-              incremental_messages_and_metadata, teardown);
   g_test_add ("/store/lazy-unload-reload", Fixture, NULL, setup,
               lazy_unload_reload, teardown);
   g_test_add ("/store/save-rollback", Fixture, NULL, setup, save_rollback,

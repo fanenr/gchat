@@ -31,16 +31,75 @@ text_view_content (GtkWidget *view)
 }
 
 static void
-clear_box (GtkWidget *box)
+drain_events (void)
 {
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
+}
+
+static void
+clear_box (GtkWidget *box)
+{
+  drain_events ();
   while (gtk_widget_get_first_child (box) != NULL)
     gtk_box_remove (GTK_BOX (box), gtk_widget_get_first_child (box));
-  while (g_main_context_iteration (NULL, FALSE))
+  drain_events ();
+}
+
+static GtkWidget *
+window_box_new (GtkWidget **window_out)
+{
+  GtkWidget *window = gtk_window_new ();
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_child (GTK_WINDOW (window), box);
+  *window_out = window;
+  return box;
+}
+
+static void
+window_box_destroy (GtkWidget *window,
+                    GtkWidget *box)
+{
+  clear_box (box);
+  gtk_window_set_child (GTK_WINDOW (window), NULL);
+  gtk_window_destroy (GTK_WINDOW (window));
+  drain_events ();
+}
+
+static void
+allocate_box (GtkWidget *box,
+              int        width,
+              int        height)
+{
+  gtk_widget_allocate (box, width, height, -1, NULL);
+  drain_events ();
+  gtk_widget_allocate (box, width, height, -1, NULL);
+}
+
+static GtkTextTag *
+link_tag_at_offset (GtkWidget *view,
+                    gint       offset)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_offset (buffer, &iter, offset);
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
+  GtkTextTag *link_tag = NULL;
+  for (GSList *l = tags; l != NULL; l = l->next)
     {
+      if (g_object_get_data (G_OBJECT (l->data), "href") != NULL)
+        link_tag = l->data;
     }
+  return link_tag;
+}
+
+static const gchar *
+link_href_at_offset (GtkWidget *view,
+                     gint       offset)
+{
+  GtkTextTag *tag = link_tag_at_offset (view, offset);
+  return tag != NULL ? g_object_get_data (G_OBJECT (tag), "href") : NULL;
 }
 
 static void
@@ -57,13 +116,11 @@ text_tags (gconstpointer data)
       if (!GTK_IS_TEXT_VIEW (view))
         continue;
       GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-      GtkTextIter start, end;
-      gtk_text_buffer_get_bounds (buffer, &start, &end);
-      g_autofree gchar *text =
-          gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+      g_autofree gchar *text = text_view_content (view);
       const gchar *at = strstr (text, test->text);
       if (at != NULL)
         {
+          GtkTextIter start;
           gtk_text_buffer_get_iter_at_offset (
               buffer, &start, g_utf8_pointer_to_offset (text, at));
           if (g_str_has_prefix (test->tag, "item"))
@@ -157,10 +214,7 @@ quote_style (void)
   MdTextViewPrivate *priv =
       md_text_view_get_private ((MdTextView *) view);
   g_assert_true (priv->has_quotes);
-  GtkTextIter start, end;
-  gtk_text_buffer_get_bounds (buffer, &start, &end);
-  g_autofree gchar *text =
-      gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+  g_autofree gchar *text = text_view_content (view);
   g_assert_cmpstr (text, ==, "quoted text\noutside");
   clear_box (box);
 
@@ -210,107 +264,26 @@ quote_style (void)
   clear_box (box);
 }
 
-static guint
-count_color_nodes (GskRenderNode *node)
-{
-  if (node == NULL)
-    return 0;
-  switch (gsk_render_node_get_node_type (node))
-    {
-    case GSK_COLOR_NODE:
-      return 1;
-    case GSK_CONTAINER_NODE:
-      {
-        guint total = 0;
-        guint n = gsk_container_node_get_n_children (node);
-        for (guint i = 0; i < n; i++)
-          total += count_color_nodes (gsk_container_node_get_child (node, i));
-        return total;
-      }
-    case GSK_TRANSFORM_NODE:
-      return count_color_nodes (gsk_transform_node_get_child (node));
-    case GSK_CLIP_NODE:
-      return count_color_nodes (gsk_clip_node_get_child (node));
-    case GSK_ROUNDED_CLIP_NODE:
-      return count_color_nodes (gsk_rounded_clip_node_get_child (node));
-    case GSK_OPACITY_NODE:
-      return count_color_nodes (gsk_opacity_node_get_child (node));
-    default:
-      return 0;
-    }
-}
-
-static guint
-snapshot_color_count (GtkWidget *widget)
-{
-  GtkSnapshot *snapshot = gtk_snapshot_new ();
-  GTK_WIDGET_GET_CLASS (widget)->snapshot (widget, snapshot);
-  g_autoptr (GskRenderNode) node = gtk_snapshot_free_to_node (snapshot);
-  return count_color_nodes (node);
-}
-
-static void
-quote_selection_invalidation (void)
-{
-  GtkWidget *window = gtk_window_new ();
-  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-  gtk_window_set_child (GTK_WINDOW (window), box);
-  md_render (GTK_BOX (box),
-             "如果指 AI Agent，中文可写“智能体”：\n\n"
-             "> 开发了一个智能体（Agent）。\n"
-             "> 构建了一个基于大模型的 Agent。\n"
-             "> 设计并实现了一个 Agent 系统。\n\n"
-             "简历/项目介绍里推荐：");
-  gtk_widget_realize (window);
-  gtk_widget_allocate (box, 600, 400, -1, NULL);
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
-  gtk_widget_allocate (box, 600, 400, -1, NULL);
-
-  GtkWidget *view = gtk_widget_get_first_child (box);
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  guint baseline = snapshot_color_count (view);
-
-  GtkTextIter start, end;
-  gtk_text_buffer_get_iter_at_line (buffer, &start, 1);
-  gtk_text_buffer_get_iter_at_line (buffer, &end, 4);
-  gtk_text_buffer_select_range (buffer, &end, &start);
-  guint selected = snapshot_color_count (view);
-  g_assert_cmpuint (selected, >, baseline);
-
-  gtk_text_buffer_place_cursor (buffer, &start);
-  guint cleared = snapshot_color_count (view);
-  g_assert_cmpuint (cleared, ==, baseline);
-
-  clear_box (box);
-  gtk_window_set_child (GTK_WINDOW (window), NULL);
-  gtk_window_destroy (GTK_WINDOW (window));
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
-  g_assert_cmpuint (md_text_view_count (), ==, 0);
-}
-
 typedef struct
 {
   guint           count;
   GdkRGBA         first_color;
   graphene_rect_t first_bounds;
   float           first_radius;
-} RoundedColorStats;
+} ColorNodeStats;
 
 static void
-collect_rounded_color_nodes (GskRenderNode     *node,
-                             float              clip_radius,
-                             RoundedColorStats *stats)
+collect_color_nodes (GskRenderNode  *node,
+                     float           clip_radius,
+                     gboolean        rounded_only,
+                     ColorNodeStats *stats)
 {
   if (node == NULL)
     return;
   switch (gsk_render_node_get_node_type (node))
     {
     case GSK_COLOR_NODE:
-      if (clip_radius > 0.0f)
+      if (!rounded_only || clip_radius > 0.0f)
         {
           if (stats->count == 0)
             {
@@ -326,45 +299,76 @@ collect_rounded_color_nodes (GskRenderNode     *node,
         guint n = gsk_container_node_get_n_children (node);
         for (guint i = 0; i < n; i++)
           {
-            collect_rounded_color_nodes (gsk_container_node_get_child (node, i),
-                                         clip_radius, stats);
+            collect_color_nodes (gsk_container_node_get_child (node, i),
+                                 clip_radius, rounded_only, stats);
           }
       }
       return;
     case GSK_TRANSFORM_NODE:
-      collect_rounded_color_nodes (gsk_transform_node_get_child (node),
-                                   clip_radius, stats);
+      collect_color_nodes (gsk_transform_node_get_child (node), clip_radius,
+                           rounded_only, stats);
       return;
     case GSK_CLIP_NODE:
-      collect_rounded_color_nodes (gsk_clip_node_get_child (node), clip_radius,
-                                   stats);
+      collect_color_nodes (gsk_clip_node_get_child (node), clip_radius,
+                           rounded_only, stats);
       return;
     case GSK_ROUNDED_CLIP_NODE:
       {
         const GskRoundedRect *clip = gsk_rounded_clip_node_get_clip (node);
-        float radius = clip->corner[0].width;
-        collect_rounded_color_nodes (gsk_rounded_clip_node_get_child (node),
-                                     radius, stats);
+        collect_color_nodes (gsk_rounded_clip_node_get_child (node),
+                             clip->corner[0].width, rounded_only, stats);
       }
       return;
     case GSK_OPACITY_NODE:
-      collect_rounded_color_nodes (gsk_opacity_node_get_child (node),
-                                   clip_radius, stats);
+      collect_color_nodes (gsk_opacity_node_get_child (node), clip_radius,
+                           rounded_only, stats);
       return;
     default:
       return;
     }
 }
 
-static RoundedColorStats
-snapshot_rounded_colors (GtkWidget *widget)
+static ColorNodeStats
+snapshot_colors (GtkWidget *widget,
+                 gboolean   rounded_only)
 {
-  RoundedColorStats stats = { 0 };
+  ColorNodeStats stats = { 0 };
   GtkSnapshot *snapshot = gtk_snapshot_new ();
   GTK_WIDGET_GET_CLASS (widget)->snapshot (widget, snapshot);
   g_autoptr (GskRenderNode) node = gtk_snapshot_free_to_node (snapshot);
-  collect_rounded_color_nodes (node, 0.0f, &stats);
+  collect_color_nodes (node, 0.0f, rounded_only, &stats);
   return stats;
+}
+
+static void
+quote_selection_invalidation (void)
+{
+  GtkWidget *window = NULL;
+  GtkWidget *box = window_box_new (&window);
+  md_render (GTK_BOX (box),
+             "如果指 AI Agent，中文可写“智能体”：\n\n"
+             "> 开发了一个智能体（Agent）。\n"
+             "> 构建了一个基于大模型的 Agent。\n"
+             "> 设计并实现了一个 Agent 系统。\n\n"
+             "简历/项目介绍里推荐：");
+  gtk_widget_realize (window);
+  allocate_box (box, 600, 400);
+
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  guint baseline = snapshot_colors (view, FALSE).count;
+
+  GtkTextIter start, end;
+  gtk_text_buffer_get_iter_at_line (buffer, &start, 1);
+  gtk_text_buffer_get_iter_at_line (buffer, &end, 4);
+  gtk_text_buffer_select_range (buffer, &end, &start);
+  g_assert_cmpuint (snapshot_colors (view, FALSE).count, >, baseline);
+
+  gtk_text_buffer_place_cursor (buffer, &start);
+  g_assert_cmpuint (snapshot_colors (view, FALSE).count, ==, baseline);
+
+  window_box_destroy (window, box);
+  g_assert_cmpuint (md_text_view_count (), ==, 0);
 }
 
 static void
@@ -374,16 +378,11 @@ theme_text_styles (void)
   AdwColorScheme previous = adw_style_manager_get_color_scheme (style);
   adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_LIGHT);
 
-  GtkWidget *window = gtk_window_new ();
-  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-  gtk_window_set_child (GTK_WINDOW (window), box);
+  GtkWidget *window = NULL;
+  GtkWidget *box = window_box_new (&window);
   md_render (GTK_BOX (box), "`code` and [link](https://example.com)");
   gtk_widget_realize (window);
-  gtk_widget_allocate (box, 600, 200, -1, NULL);
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
-  gtk_widget_allocate (box, 600, 200, -1, NULL);
+  allocate_box (box, 600, 200);
 
   GtkWidget *view = gtk_widget_get_first_child (box);
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
@@ -401,7 +400,7 @@ theme_text_styles (void)
   gtk_text_view_get_iter_location (GTK_TEXT_VIEW (view), &code_start,
                                    &glyph_rect);
 
-  RoundedColorStats light = snapshot_rounded_colors (view);
+  ColorNodeStats light = snapshot_colors (view, TRUE);
   g_assert_cmpuint (light.count, ==, 1);
   g_assert_cmpfloat_with_epsilon (light.first_color.red, 0.0f, 0.01f);
   g_assert_cmpfloat (light.first_radius, >, 0.0f);
@@ -410,15 +409,7 @@ theme_text_styles (void)
   g_assert_cmpfloat (light.first_bounds.size.height, <=,
                      (float) glyph_rect.height + 6.0f);
 
-  GtkTextIter link_iter;
-  gtk_text_buffer_get_iter_at_offset (buffer, &link_iter, 11);
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&link_iter);
-  GtkTextTag *link_tag = NULL;
-  for (GSList *l = tags; l != NULL; l = l->next)
-    {
-      if (g_object_get_data (G_OBJECT (l->data), "href") != NULL)
-        link_tag = l->data;
-    }
+  GtkTextTag *link_tag = link_tag_at_offset (view, 11);
   g_assert_nonnull (link_tag);
 
   g_autoptr (GdkRGBA) light_fg = NULL;
@@ -427,7 +418,7 @@ theme_text_styles (void)
   g_assert_cmpfloat (light_fg->red, <, 0.2f);
 
   adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_DARK);
-  RoundedColorStats dark = snapshot_rounded_colors (view);
+  ColorNodeStats dark = snapshot_colors (view, TRUE);
   g_assert_cmpuint (dark.count, ==, 1);
   g_assert_cmpfloat_with_epsilon (dark.first_color.red, 1.0f, 0.01f);
 
@@ -440,22 +431,12 @@ theme_text_styles (void)
   clear_box (box);
   md_render (GTK_BOX (box),
              "`alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa`");
-  gtk_widget_allocate (box, 140, 200, -1, NULL);
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
-  gtk_widget_allocate (box, 140, 200, -1, NULL);
+  allocate_box (box, 140, 200);
   GtkWidget *wrapped = gtk_widget_get_first_child (box);
-  RoundedColorStats pills = snapshot_rounded_colors (wrapped);
-  g_assert_cmpuint (pills.count, >=, 2);
+  g_assert_cmpuint (snapshot_colors (wrapped, TRUE).count, >=, 2);
 
   adw_style_manager_set_color_scheme (style, previous);
-  clear_box (box);
-  gtk_window_set_child (GTK_WINDOW (window), NULL);
-  gtk_window_destroy (GTK_WINDOW (window));
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
+  window_box_destroy (window, box);
   g_assert_cmpuint (md_text_view_count (), ==, 0);
 }
 
@@ -491,6 +472,12 @@ table_wrapping_and_header (void)
                    GTK_JUSTIFY_CENTER);
   g_assert_cmpint (gtk_label_get_justify (GTK_LABEL (h_right)), ==,
                    GTK_JUSTIFY_RIGHT);
+  g_assert_cmpint (gtk_widget_get_margin_start (h_left), ==, 0);
+  g_assert_cmpint (gtk_widget_get_margin_end (h_left), ==, 12);
+  g_assert_cmpint (gtk_widget_get_margin_start (h_center), ==, 12);
+  g_assert_cmpint (gtk_widget_get_margin_end (h_center), ==, 12);
+  g_assert_cmpint (gtk_widget_get_margin_start (h_right), ==, 12);
+  g_assert_cmpint (gtk_widget_get_margin_end (h_right), ==, 0);
   g_assert_true (gtk_widget_has_css_class (head_sep, "table-head-sep"));
   g_assert_true (gtk_widget_has_css_class (body_sep, "table-sep"));
   clear_box (box);
@@ -499,9 +486,8 @@ table_wrapping_and_header (void)
 static void
 table_height_matches_grid (void)
 {
-  GtkWidget *window = gtk_window_new ();
-  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-  gtk_window_set_child (GTK_WINDOW (window), box);
+  GtkWidget *window = NULL;
+  GtkWidget *box = window_box_new (&window);
   md_render (
       GTK_BOX (box),
       "| 模型 | 计费项 | 截图原价（单位：元 / 百万 tokens） | "
@@ -521,9 +507,7 @@ table_height_matches_grid (void)
       "---\n\n"
       "After table\n");
   gtk_widget_realize (window);
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
+  drain_events ();
 
   GtkWidget *area = gtk_widget_get_first_child (box);
   GtkWidget *card = gtk_widget_get_first_child (area);
@@ -557,20 +541,14 @@ table_height_matches_grid (void)
                          10.0f);
     }
 
-  clear_box (box);
-  gtk_window_set_child (GTK_WINDOW (window), NULL);
-  gtk_window_destroy (GTK_WINDOW (window));
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
+  window_box_destroy (window, box);
 }
 
 static void
 table_wide_horizontal_scroll (void)
 {
-  GtkWidget *window = gtk_window_new ();
-  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-  gtk_window_set_child (GTK_WINDOW (window), box);
+  GtkWidget *window = NULL;
+  GtkWidget *box = window_box_new (&window);
   md_render (
       GTK_BOX (box),
       "| Col 1 | Col 2 | Col 3 | Col 4 | Col 5 | Col 6 | Col 7 | Col 8 |\n"
@@ -578,9 +556,7 @@ table_wide_horizontal_scroll (void)
       "| Value 100 | Value 200 | Value 300 | Value 400 | "
       "Value 500 | Value 600 | Value 700 | Value 800 |\n");
   gtk_widget_realize (window);
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
+  drain_events ();
 
   GtkWidget *area = gtk_widget_get_first_child (box);
   GtkWidget *card = gtk_widget_get_first_child (area);
@@ -599,12 +575,7 @@ table_wide_horizontal_scroll (void)
   g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
   g_assert_cmpfloat (card_bounds.origin.x, ==, -80.0f);
 
-  clear_box (box);
-  gtk_window_set_child (GTK_WINDOW (window), NULL);
-  gtk_window_destroy (GTK_WINDOW (window));
-  while (g_main_context_iteration (NULL, FALSE))
-    {
-    }
+  window_box_destroy (window, box);
 }
 
 static void
@@ -660,11 +631,7 @@ list_paragraphs (gconstpointer data)
   md_render (GTK_BOX (box), test->markdown);
   GtkWidget *view = gtk_widget_get_first_child (box);
   g_assert_true (GTK_IS_TEXT_VIEW (view));
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  GtkTextIter start, end;
-  gtk_text_buffer_get_bounds (buffer, &start, &end);
-  g_autofree gchar *text =
-      gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+  g_autofree gchar *text = text_view_content (view);
   g_assert_cmpstr (text, ==, test->expected);
   clear_box (box);
 }
@@ -707,27 +674,6 @@ table_cells (gconstpointer data)
 }
 
 static void
-table_outer_margins (void)
-{
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  md_render (GTK_BOX (box), "| one | two | three |\n| --- | --- | --- |\n");
-  GtkWidget *area = gtk_widget_get_first_child (box);
-  GtkWidget *card = gtk_widget_get_first_child (area);
-  GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (card));
-  GtkWidget *first = gtk_grid_get_child_at (grid, 0, 0);
-  GtkWidget *middle = gtk_grid_get_child_at (grid, 1, 0);
-  GtkWidget *last = gtk_grid_get_child_at (grid, 2, 0);
-  g_assert_cmpint (gtk_widget_get_margin_start (first), ==, 0);
-  g_assert_cmpint (gtk_widget_get_margin_end (first), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_start (middle), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_end (middle), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_start (last), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_end (last), ==, 0);
-  clear_box (box);
-}
-
-static void
 link_targets (gconstpointer data)
 {
   const TextCase *test = data;
@@ -736,17 +682,7 @@ link_targets (gconstpointer data)
   md_render (GTK_BOX (box), test->markdown);
   GtkWidget *view = gtk_widget_get_first_child (box);
   g_assert_true (GTK_IS_TEXT_VIEW (view));
-  GtkTextIter start;
-  gtk_text_buffer_get_start_iter (
-      gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), &start);
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&start);
-  const gchar *href = NULL;
-  for (GSList *it = tags; it != NULL; it = it->next)
-    {
-      if (g_object_get_data (G_OBJECT (it->data), "href") != NULL)
-        href = g_object_get_data (G_OBJECT (it->data), "href");
-    }
-  g_assert_cmpstr (href, ==, test->expected);
+  g_assert_cmpstr (link_href_at_offset (view, 0), ==, test->expected);
   clear_box (box);
 }
 
@@ -772,11 +708,7 @@ code_block_content (gconstpointer data)
   GtkScrolledWindow *scroller =
       GTK_SCROLLED_WINDOW (gtk_widget_get_first_child (area));
   GtkWidget *view = gtk_scrolled_window_get_child (scroller);
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  GtkTextIter start, end;
-  gtk_text_buffer_get_bounds (buffer, &start, &end);
-  g_autofree gchar *text =
-      gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+  g_autofree gchar *text = text_view_content (view);
   g_assert_cmpstr (text, ==, test->display);
   clear_box (box);
 }
@@ -1005,79 +937,38 @@ stream_incremental (void)
 static void
 stream_reference_links (void)
 {
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  /* A pre-existing child such as the reasoning disclosure must be preserved. */
-  GtkWidget *anchor = gtk_label_new ("reasoning");
-  gtk_box_append (GTK_BOX (box), anchor);
-
-  MdStream *stream = md_stream_new (GTK_BOX (box));
-  const gchar *part = "Visit [site][ref].\n\nNext paragraph";
-  md_stream_update (stream, part, strlen (part), TRUE);
   const gchar *full =
       "Visit [site][ref].\n\nNext paragraph\n\n[ref]: https://example.com\n";
-  md_stream_finish (stream, full);
-
-  g_assert_true (gtk_widget_get_first_child (box) == anchor);
-  GtkWidget *view = gtk_widget_get_next_sibling (anchor);
-  g_assert_true (GTK_IS_TEXT_VIEW (view));
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  GtkTextIter iter;
-  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 7);
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
-  const gchar *href = NULL;
-  for (GSList *l = tags; l != NULL; l = l->next)
-    {
-      const gchar *candidate = g_object_get_data (G_OBJECT (l->data), "href");
-      if (candidate != NULL)
-        href = candidate;
-    }
-  g_assert_cmpstr (href, ==, "https://example.com");
-  clear_box (box);
-}
-
-static void
-stream_reference_links_before_first_commit (void)
-{
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
   g_autoptr (GtkWidget) ref_box =
       g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  GtkWidget *anchor = gtk_label_new ("reasoning");
-  gtk_box_append (GTK_BOX (box), anchor);
-
-  const gchar *full =
-      "Visit [site][ref].\n\nNext paragraph\n\n[ref]: https://example.com\n";
   md_render (GTK_BOX (ref_box), full);
+  g_autofree gchar *expected =
+      text_view_content (gtk_widget_get_first_child (ref_box));
 
-  /* Finish when nothing has been committed yet (stream->committed == 0). */
-  MdStream *stream = md_stream_new (GTK_BOX (box));
-  md_stream_update (stream, "Visi", 4, TRUE);
-  md_stream_finish (stream, full);
-
-  g_assert_true (gtk_widget_get_first_child (box) == anchor);
-  GtkWidget *view = gtk_widget_get_next_sibling (anchor);
-  GtkWidget *ref_view = gtk_widget_get_first_child (ref_box);
-  g_assert_true (GTK_IS_TEXT_VIEW (view));
-  g_assert_true (GTK_IS_TEXT_VIEW (ref_view));
-  g_autofree gchar *actual = text_view_content (view);
-  g_autofree gchar *expected = text_view_content (ref_view);
-  g_assert_cmpstr (actual, ==, expected);
-  g_assert_cmpstr (actual, ==, "Visit site.\nNext paragraph");
-
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  GtkTextIter iter;
-  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 7);
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
-  const gchar *href = NULL;
-  for (GSList *l = tags; l != NULL; l = l->next)
+  /* Test finishing both after a block commit and while committed == 0. */
+  static const gsize prefixes[] = { 34, 4 };
+  for (guint i = 0; i < G_N_ELEMENTS (prefixes); i++)
     {
-      const gchar *candidate = g_object_get_data (G_OBJECT (l->data), "href");
-      if (candidate != NULL)
-        href = candidate;
+      g_autoptr (GtkWidget) box =
+          g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+      /* Pre-existing children such as reasoning must be preserved. */
+      GtkWidget *anchor = gtk_label_new ("reasoning");
+      gtk_box_append (GTK_BOX (box), anchor);
+
+      MdStream *stream = md_stream_new (GTK_BOX (box));
+      md_stream_update (stream, full, prefixes[i], TRUE);
+      md_stream_finish (stream, full);
+
+      g_assert_true (gtk_widget_get_first_child (box) == anchor);
+      GtkWidget *view = gtk_widget_get_next_sibling (anchor);
+      g_assert_true (GTK_IS_TEXT_VIEW (view));
+      g_autofree gchar *actual = text_view_content (view);
+      g_assert_cmpstr (actual, ==, expected);
+      g_assert_cmpstr (actual, ==, "Visit site.\nNext paragraph");
+      g_assert_cmpstr (link_href_at_offset (view, 7), ==,
+                       "https://example.com");
+      clear_box (box);
     }
-  g_assert_cmpstr (href, ==, "https://example.com");
-  clear_box (box);
   clear_box (ref_box);
 }
 
@@ -1101,18 +992,7 @@ stream_link_tag_reuse (void)
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
   GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
   g_assert_cmpint (gtk_text_tag_table_get_size (table), <=, 10);
-
-  GtkTextIter iter;
-  gtk_text_buffer_get_iter_at_offset (buffer, &iter, 6);
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
-  const gchar *href = NULL;
-  for (GSList *l = tags; l != NULL; l = l->next)
-    {
-      const gchar *candidate = g_object_get_data (G_OBJECT (l->data), "href");
-      if (candidate != NULL)
-        href = candidate;
-    }
-  g_assert_cmpstr (href, ==, "https://example.com/1");
+  g_assert_cmpstr (link_href_at_offset (view, 6), ==, "https://example.com/1");
   clear_box (box);
 }
 
@@ -1654,7 +1534,6 @@ main (int    argc,
   g_test_add_func ("/markdown/quote-selection-invalidation",
                    quote_selection_invalidation);
   g_test_add_func ("/markdown/theme-text-styles", theme_text_styles);
-  g_test_add_func ("/markdown/table/outer-margins", table_outer_margins);
   g_test_add_func ("/markdown/table/wrapping-and-header",
                    table_wrapping_and_header);
   g_test_add_func ("/markdown/table/height-matches-grid",
@@ -1777,8 +1656,6 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/incremental", stream_incremental);
   g_test_add_func ("/markdown/stream/inline-closure", stream_inline_closure);
   g_test_add_func ("/markdown/stream/reference-links", stream_reference_links);
-  g_test_add_func ("/markdown/stream/reference-links-before-first-commit",
-                   stream_reference_links_before_first_commit);
   g_test_add_func ("/markdown/stream/link-tag-reuse", stream_link_tag_reuse);
   g_test_add_func ("/markdown/stream/containers-reuse",
                    stream_containers_reuse);

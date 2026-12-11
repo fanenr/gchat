@@ -10,19 +10,11 @@
 - **联网与图片**：使用 `deepseek-flash` 时，支持联网搜索并显示引用来源，支持从文件或剪贴板添加多张图片。
 - **原生 Markdown**：不依赖 WebView，将标题、列表、引用、表格、语法高亮代码块和 HTTPS 图片渲染为 GTK 控件。
 - **会话管理**：支持搜索、置顶、重命名、复制和删除会话。支持复制、编辑重发、重新生成或分叉消息为新会话。提供自动标题与独立草稿。
-- **上下文管理**：支持设置默认或单会话系统提示词。支持手动或自动将早期历史压缩为摘要，保留原始消息。
+- **上下文管理**：支持设置默认或单会话系统提示词，支持手动或自动将早期历史压缩为摘要并保留原始消息（详见[实现细节](docs/DETAILS.zh-CN.md#上下文管理)）。
 - **用量统计**：支持查看单条回复的 token 明细（输入、缓存命中与未命中、输出和推理）、在「会话上下文」中查看当前会话累计用量，以及在「设置 → 用量」中按时间范围和模型汇总全局用量并查询 DeepSeek 账户余额。
 - **用户元信息**：默认关闭。开启后，向 DeepSeek 发送本地日期、星期、应用平台和界面语言，不包含位置。
 - **消息导航**：打开标题栏的编号列表，搜索用户消息、跳到历史提问或返回最新消息。
 - **外观与语言**：支持跟随系统、浅色和深色主题，正文与代码块分别设置字体与字号。支持 English 与简体中文；修改界面语言后，必须重启 `gchat` 使设置生效。
-
-## 上下文管理
-
-- 在「设置 → 上下文」中配置默认系统提示词、自动压缩阈值（默认 64,000 token）和「保留原文轮数」（默认 2 轮）。自动压缩默认关闭。将「保留原文轮数」设为 `0` 时，压缩全部早期轮次。
-- 打开图片按钮旁的「会话上下文」，可以继承、自定义或不发送系统提示词，也可以手动执行「压缩上下文」。
-- 压缩会向 `deepseek-flash` 发送一次额外的计费请求，涵盖早期消息及其图片附件。后续请求使用摘要替代这部分历史，原始消息与图片保留在会话中。
-- 「上下文已压缩」标记压缩发生的位置。点击标记可以展开或收起摘要。标记之前的消息为只读（包含保留原文的轮次），但仍可以复制或分叉。
-- 估算口径、圆环颜色和校准规则见[实现细节](docs/DETAILS.zh-CN.md#上下文管理)。
 
 ## 构建与运行
 
@@ -69,7 +61,7 @@ python3 packaging/macos/dmg.py
 
 如果已配置 Meson 构建目录，也可以运行 `meson compile -C build macos-arm64`。
 
-脚本将带校验和的依赖源码归档下载到 `.cache/macos/`，在隔离前缀中编译面向 macOS 13.0 及更高版本的精简运行时（原生 Quartz/CoreText 渲染、GTK4 内置 SVG 支持与 OpenSSL TLS），随后针对该前缀编译、测试 `gchat` 并生成 `build/gchat-<版本>-arm64.dmg`。目标 Mac 无需安装 Homebrew。
+脚本在 `.cache/macos/` 中从带校验和的源码构建面向 macOS 13.0+ 的隔离运行时，编译测试 `gchat` 并生成 `build/gchat-<版本>-arm64.dmg`（目标 Mac 无需安装 Homebrew；详见[实现细节](docs/DETAILS.zh-CN.md#macos-应用包)）。
 
 默认使用临时签名。使用 Developer ID Application 证书和 `notarytool` 钥匙串配置签名并公证时，运行：
 
@@ -77,8 +69,6 @@ python3 packaging/macos/dmg.py
 GCHAT_CODESIGN_IDENTITY='Developer ID Application: Example (TEAMID)' \
 GCHAT_NOTARY_PROFILE='gchat' python3 packaging/macos/dmg.py
 ```
-
-打包的依赖版本、源码校验和与许可证声明保存在应用包内的 `Contents/Resources/Licenses`。
 
 ### Linux Flatpak
 
@@ -128,10 +118,8 @@ flatpak build-bundle \
 
 ## 数据
 
-- 会话数据：`~/.local/share/gchat/session.db` 与 `~/.local/share/gchat/attachments/`。
-- 配置文件：`~/.config/gchat/config.json`。
-- 设置环境变量 `DEEPSEEK_API_KEY` 时，运行期优先使用该变量覆盖已保存的 API 密钥。
-- `gchat` 以 `0600` 权限创建数据文件，内容不加密。
+- 会话与附件位于 `~/.local/share/gchat/`，配置位于 `~/.config/gchat/config.json`。
+- 设置环境变量 `DEEPSEEK_API_KEY` 时，运行期优先覆盖已保存的 API 密钥。权限、备份与表结构详见[存储](docs/STORAGE.zh-CN.md)。
 
 ## 测试
 

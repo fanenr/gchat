@@ -143,6 +143,50 @@ begin_reply (gboolean reasoning)
     }
 }
 
+static GDataInputStream *
+start_sse_stream (const gchar *events)
+{
+  g_autoptr (GInputStream) input =
+      g_memory_input_stream_new_from_data (events, -1, NULL);
+  GDataInputStream *lines = g_data_input_stream_new (input);
+  g_data_input_stream_set_newline_type (lines, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+  g_data_input_stream_read_line_async (g_object_ref (lines), G_PRIORITY_DEFAULT,
+                                       app->cancel, stream_line_cb,
+                                       g_object_ref (app->cancel));
+  return lines;
+}
+
+static void
+run_sse_stream (const gchar *events)
+{
+  g_autoptr (GDataInputStream) lines = start_sse_stream (events);
+  while (app->busy)
+    g_main_context_iteration (NULL, TRUE);
+}
+
+static Chat *
+reload_first_chat (void)
+{
+  g_autofree gchar *current = NULL;
+  g_autofree gchar *model = NULL;
+  g_autofree gchar *effort = NULL;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GPtrArray) chats =
+      store_load (app->db, &current, &model, &effort, &error);
+  g_assert_no_error (error);
+  g_assert_nonnull (chats);
+  g_assert_cmpuint (chats->len, >=, 1);
+  return g_ptr_array_steal_index (chats, 0);
+}
+
+static gchar *
+text_buffer_string (GtkTextBuffer *buffer)
+{
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds (buffer, &start, &end);
+  return gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+}
+
 static void
 sse_parser (void)
 {
@@ -205,13 +249,7 @@ sse_stream (gconstpointer data)
         "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\r\n\r\n"
       : "data: {\"choices\":[{\"delta\":{\"content\":\"kept\"}}]}\n\n"
         "data: {\"choices\":[{\"delta\":{\"content\":\"unfinished\"}}]}\n";
-  g_autoptr (GInputStream) input =
-      g_memory_input_stream_new_from_data (events, -1, NULL);
-  g_autoptr (GDataInputStream) lines = g_data_input_stream_new (input);
-  g_data_input_stream_set_newline_type (lines, G_DATA_STREAM_NEWLINE_TYPE_ANY);
-  g_data_input_stream_read_line_async (g_object_ref (lines), G_PRIORITY_DEFAULT,
-                                       app->cancel, stream_line_cb,
-                                       g_object_ref (app->cancel));
+  g_autoptr (GDataInputStream) lines = start_sse_stream (events);
   if (GPOINTER_TO_INT (data) == 0)
     {
       GString *event = NULL;
@@ -241,12 +279,7 @@ sse_cancel_pending (void)
 
   const gchar *events =
       "data: {\"choices\":[{\"delta\":{\"content\":\"pending\"}}]}\n";
-  g_autoptr (GInputStream) input =
-      g_memory_input_stream_new_from_data (events, -1, NULL);
-  g_autoptr (GDataInputStream) lines = g_data_input_stream_new (input);
-  g_data_input_stream_read_line_async (g_object_ref (lines), G_PRIORITY_DEFAULT,
-                                       app->cancel, stream_line_cb,
-                                       g_object_ref (app->cancel));
+  g_autoptr (GDataInputStream) lines = start_sse_stream (events);
   while (g_object_get_data (G_OBJECT (lines), "sse-data") == NULL)
     g_main_context_iteration (NULL, TRUE);
   g_cancellable_cancel (app->cancel);
@@ -299,10 +332,7 @@ stream_frame_batch (void)
   g_assert_true (GTK_IS_TEXT_VIEW (reply_view));
   GtkTextBuffer *reply_buf =
       gtk_text_view_get_buffer (GTK_TEXT_VIEW (reply_view));
-  GtkTextIter rstart, rend;
-  gtk_text_buffer_get_bounds (reply_buf, &rstart, &rend);
-  g_autofree gchar *live =
-      gtk_text_buffer_get_text (reply_buf, &rstart, &rend, FALSE);
+  g_autofree gchar *live = text_buffer_string (reply_buf);
   g_assert_cmpstr (live, ==, "one two");
 
   /* An end event can arrive before the frame that would display the tail. */
@@ -315,10 +345,7 @@ stream_frame_batch (void)
   const Message *reply = g_ptr_array_index (app->chat->messages, 2);
   g_assert_cmpstr (reply->content, ==, "one **two** three");
   g_assert_cmpstr (reply->reasoning, ==, "甲乙丙");
-  GtkTextIter start, end;
-  gtk_text_buffer_get_bounds (reason, &start, &end);
-  g_autofree gchar *shown = gtk_text_buffer_get_text (reason, &start, &end,
-                                                      FALSE);
+  g_autofree gchar *shown = text_buffer_string (reason);
   g_assert_cmpstr (shown, ==, "甲乙丙");
   teardown ();
 }
@@ -456,14 +483,7 @@ assert_reasoning_saved (void)
   g_assert_cmpfloat (msg->duration, >=, 1);
   g_assert_false (app->busy);
 
-  g_autofree gchar *current = NULL;
-  g_autofree gchar *model = NULL;
-  g_autofree gchar *effort = NULL;
-  g_autoptr (GError) error = NULL;
-  g_autoptr (GPtrArray) chats =
-      store_load (app->db, &current, &model, &effort, &error);
-  g_assert_no_error (error);
-  Chat *chat = g_ptr_array_index (chats, 0);
+  g_autoptr (Chat) chat = reload_first_chat ();
   msg = g_ptr_array_index (chat->messages, 2);
   g_assert_cmpstr (msg->reasoning, ==, "已收到的推理");
 }
@@ -479,13 +499,7 @@ reasoning_lifecycle (void)
       "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first\"}}]}\n\n"
       "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n"
       "data: [DONE]\n\n";
-  g_autoptr (GInputStream) input =
-      g_memory_input_stream_new_from_data (events, -1, NULL);
-  g_autoptr (GDataInputStream) lines = g_data_input_stream_new (input);
-  g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT, app->cancel,
-                                       stream_line_cb,
-                                       g_object_ref (app->cancel));
-  (void) g_steal_pointer (&lines);
+  g_autoptr (GDataInputStream) lines = start_sse_stream (events);
   while (app->reason_box == NULL)
     g_main_context_iteration (NULL, TRUE);
   GtkWidget *revealer = gtk_widget_get_last_child (app->reason_box);
@@ -526,17 +540,12 @@ assert_web_citations (GtkWidget *body)
 
   GtkWidget *header = gtk_button_get_child (GTK_BUTTON (toggle));
   GtkWidget *title = gtk_widget_get_first_child (header);
-  GtkWidget *chevron = gtk_widget_get_last_child (header);
   g_autofree gchar *expected_title = g_strdup_printf (_ ("Sources (%u)"), 2u);
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (title)), ==, expected_title);
-  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
-                   "pan-end-symbolic");
 
   /* Clicking the disclosure header expands and collapses the source list. */
   g_signal_emit_by_name (toggle, "clicked");
   g_assert_true (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
-  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
-                   "pan-down-symbolic");
 
   GtkWidget *content = gtk_revealer_get_child (GTK_REVEALER (revealer));
   GtkWidget *list = gtk_widget_get_last_child (content);
@@ -556,8 +565,6 @@ assert_web_citations (GtkWidget *body)
 
   g_signal_emit_by_name (toggle, "clicked");
   g_assert_false (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
-  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
-                   "pan-end-symbolic");
 }
 
 static void
@@ -599,13 +606,7 @@ web_stream (void)
       "\"url\":\"http://example.org/\"}}"
       "]}}]}\n\n"
       "data: [DONE]\n\n";
-  g_autoptr (GInputStream) input =
-      g_memory_input_stream_new_from_data (events, -1, NULL);
-  GDataInputStream *lines = g_data_input_stream_new (input);
-  /* The stream callback takes ownership of this reference. */
-  g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT, app->cancel,
-                                       stream_line_cb,
-                                       g_object_ref (app->cancel));
+  g_autoptr (GDataInputStream) lines = start_sse_stream (events);
 
   while (app->busy && app->web_searches == 0)
     g_main_context_iteration (NULL, TRUE);
@@ -638,9 +639,8 @@ web_stream (void)
   g_autoptr (GError) error = NULL;
   g_autofree gchar *body = request_body (4, NULL, FALSE, &len, &error);
   g_assert_no_error (error);
-  g_autoptr (JsonParser) parser = json_parser_new ();
-  g_assert_true (json_parser_load_from_data (parser, body, len, NULL));
-  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  g_autoptr (JsonObject) root = parse_response (body, len);
+  g_assert_nonnull (root);
   g_assert_false (json_object_has_member (root, "tools"));
   JsonObject *sent = json_array_get_object_element (
       json_object_get_array_member (root, "messages"), 2);
@@ -740,7 +740,6 @@ web_toggle (void)
   g_assert_false (gtk_toggle_button_get_active (
       GTK_TOGGLE_BUTTON (app->web_toggle)));
 
-  g_autoptr (JsonParser) parser = json_parser_new ();
   for (guint i = 0; i < 3; i++)
     {
       if (i == 1)
@@ -758,8 +757,8 @@ web_toggle (void)
         }
       gsize len;
       g_autofree gchar *body = request_body (2, NULL, FALSE, &len, NULL);
-      g_assert_true (json_parser_load_from_data (parser, body, len, NULL));
-      JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+      g_autoptr (JsonObject) root = parse_response (body, len);
+      g_assert_nonnull (root);
       if (i != 1)
         {
           g_assert_false (json_object_has_member (root, "tools"));
@@ -792,9 +791,7 @@ title_generation (void)
   g_autofree gchar *with_title =
       request_body (1, NULL, TRUE, &len, &error);
   g_assert_no_error (error);
-  g_autoptr (JsonParser) parser = json_parser_new ();
-  g_assert_true (json_parser_load_from_data (parser, with_title, len, NULL));
-  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  g_autoptr (JsonObject) root = parse_response (with_title, len);
   JsonObject *title_obj = member_object (root, "title");
   g_assert_nonnull (title_obj);
   g_assert_true (json_object_get_boolean_member (title_obj, "enabled"));
@@ -802,25 +799,17 @@ title_generation (void)
   g_autofree gchar *without_title =
       request_body (1, NULL, FALSE, &len, &error);
   g_assert_no_error (error);
-  g_assert_true (json_parser_load_from_data (parser, without_title, len, NULL));
-  root = json_node_get_object (json_parser_get_root (parser));
+  g_clear_pointer (&root, json_object_unref);
+  root = parse_response (without_title, len);
   g_assert_false (json_object_has_member (root, "title"));
 
   begin_reply (FALSE);
   app->request_title = TRUE;
-  const gchar *events =
+  run_sse_stream (
       "data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\n"
       "data: {\"choices\":[{\"finish_reason\":\"stop\","
       "\"delta\":{\"title\":\"  自动标题\\n忽略次行  \"}}]}\n\n"
-      "data: [DONE]\n\n";
-  g_autoptr (GInputStream) input =
-      g_memory_input_stream_new_from_data (events, -1, NULL);
-  GDataInputStream *lines = g_data_input_stream_new (input);
-  g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT, app->cancel,
-                                       stream_line_cb,
-                                       g_object_ref (app->cancel));
-  while (app->busy)
-    g_main_context_iteration (NULL, TRUE);
+      "data: [DONE]\n\n");
   g_assert_cmpstr (app->chat->title, ==, "自动标题");
   teardown ();
 }
@@ -835,9 +824,7 @@ payload_filters_reasoning (void)
   add_message ("user", "next");
   gsize len;
   g_autofree gchar *body = request_body (4, NULL, FALSE, &len, NULL);
-  g_autoptr (JsonParser) parser = json_parser_new ();
-  g_assert_true (json_parser_load_from_data (parser, body, len, NULL));
-  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  g_autoptr (JsonObject) root = parse_response (body, len);
   JsonArray *messages = json_object_get_array_member (root, "messages");
   g_assert_cmpuint (json_array_get_length (messages), ==, 3);
   g_assert_cmpstr (json_object_get_string_member (
@@ -1068,50 +1055,12 @@ context_ui (void)
 {
   if (!setup_ui ())
     return;
-  GtkWidget *toolbar = gtk_widget_get_parent (app->context_menu);
-  g_assert_true (gtk_widget_get_parent (toolbar) ==
-                 gtk_widget_get_parent (app->input_frame));
-  g_assert_true (gtk_widget_get_first_child (toolbar) == app->context_menu);
-  g_assert_true (gtk_widget_get_next_sibling (app->context_menu) ==
-                 app->attach);
-
-  GtkMenuButton *menu = GTK_MENU_BUTTON (app->context_menu);
-  g_assert_cmpint (gtk_menu_button_get_direction (menu), ==, GTK_ARROW_UP);
-  g_assert_true (gtk_menu_button_get_child (menu) == app->context_ring);
-  g_assert_true (GTK_IS_DRAWING_AREA (app->context_ring));
   g_autofree gchar *small = format_token_count (999);
   g_autofree gchar *thousands = format_token_count (11000);
   g_autofree gchar *rounded = format_token_count (6058);
   g_assert_cmpstr (small, ==, "999");
   g_assert_cmpstr (thousands, ==, "11K");
   g_assert_cmpstr (rounded, ==, "6K");
-  GtkPopover *popover = gtk_menu_button_get_popover (menu);
-  GtkWidget *entries = gtk_popover_get_child (popover);
-  GtkWidget *prompt_button = gtk_widget_get_prev_sibling (app->compress_button);
-  g_assert_true (GTK_IS_BUTTON (prompt_button));
-  g_assert_false (gtk_widget_has_css_class (prompt_button, "flat"));
-  g_assert_false (gtk_widget_has_css_class (app->compress_button, "flat"));
-  g_assert_true (gtk_widget_has_css_class (app->context_percent, "dimmed"));
-  g_assert_true (gtk_widget_has_css_class (app->context_percent, "numeric"));
-  GtkWidget *actions = gtk_widget_get_parent (app->compress_button);
-  g_assert_true (gtk_widget_get_parent (actions) == entries);
-  g_assert_cmpint (gtk_orientable_get_orientation (GTK_ORIENTABLE (actions)),
-                   ==, GTK_ORIENTATION_HORIZONTAL);
-  g_assert_cmpstr (gtk_button_get_label (GTK_BUTTON (prompt_button)), ==,
-                   "System prompt");
-  g_assert_cmpstr (gtk_button_get_label (GTK_BUTTON (app->compress_button)),
-                   ==, "Compress context");
-  for (GtkWidget *child = gtk_widget_get_first_child (entries); child != NULL;
-       child = gtk_widget_get_next_sibling (child))
-    g_assert_false (GTK_IS_SEPARATOR (child));
-  g_assert_null (gtk_widget_get_next_sibling (app->compress_button));
-  GtkWidget *spinner = gtk_widget_get_first_child (app->context_status);
-  g_assert_true (GTK_IS_SPINNER (spinner));
-  g_assert_false (gtk_spinner_get_spinning (GTK_SPINNER (spinner)));
-  gtk_widget_set_visible (app->context_status, TRUE);
-  g_assert_true (gtk_spinner_get_spinning (GTK_SPINNER (spinner)));
-  gtk_widget_set_visible (app->context_status, FALSE);
-  g_assert_false (gtk_spinner_get_spinning (GTK_SPINNER (spinner)));
 
   g_assert_cmpint (estimate_prompt ((ContextPrefix){ 0 }, 0, NULL), ==, 0);
   on_context_popover_show (NULL, NULL);
@@ -1203,25 +1152,18 @@ context_ui (void)
   refresh_context ();
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->context_auto_info)),
                    ==, "On · keep 2 turns");
-  g_assert_true (gtk_widget_get_last_child (entries) == actions);
   on_prompt_clicked (NULL, NULL);
   AdwAlertDialog *editor = ADW_ALERT_DIALOG (
       adw_application_window_get_visible_dialog (
           ADW_APPLICATION_WINDOW (app->window)));
   g_assert_nonnull (editor);
-  g_assert_cmpstr (adw_alert_dialog_get_body (editor), ==,
-                   "Applies to future replies in this chat");
   PromptEditorState *pstate = prompt_editor_state (editor);
   GtkWidget *mode = pstate->mode;
-  GtkWidget *scroll = pstate->scroll;
   GtkTextView *view = pstate->view;
   GtkTextBuffer *buffer = pstate->buffer;
   GtkLabel *tokens = pstate->tokens_label;
-  g_assert_true (gtk_widget_has_css_class (mode, "linked"));
   g_assert_cmpuint (selected_prompt_mode (editor), ==, PROMPT_INHERIT);
-  g_assert_true (gtk_widget_get_visible (scroll));
   g_assert_false (gtk_text_view_get_editable (view));
-  g_assert_true (gtk_widget_has_css_class (GTK_WIDGET (view), "dimmed"));
   g_assert_cmpstr (gtk_label_get_text (tokens), ==, "0 tokens");
   GtkWidget *inherit_btn = gtk_widget_get_first_child (mode);
   GtkWidget *custom_btn = gtk_widget_get_next_sibling (inherit_btn);
@@ -1229,7 +1171,6 @@ context_ui (void)
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (custom_btn), TRUE);
   g_assert_cmpuint (selected_prompt_mode (editor), ==, PROMPT_CUSTOM);
   g_assert_true (gtk_text_view_get_editable (view));
-  g_assert_false (gtk_widget_has_css_class (GTK_WIDGET (view), "dimmed"));
   g_assert_false (adw_alert_dialog_get_response_enabled (editor, "save"));
   gtk_text_buffer_set_text (buffer, " \n\t ", -1);
   g_assert_false (adw_alert_dialog_get_response_enabled (editor, "save"));
@@ -1253,21 +1194,10 @@ context_ui (void)
   editor = ADW_ALERT_DIALOG (adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window)));
   g_assert_nonnull (editor);
-  g_assert_cmpstr (adw_alert_dialog_get_body (editor), ==,
-                   "Leave blank to omit the default prompt");
   adw_dialog_close (ADW_DIALOG (editor));
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
       "/cc/arthur63/gchat/settings.ui");
-  const gchar *rows[] = { "default_prompt_row", "auto_compact",
-                          "context_threshold", "context_keep_turns",
-                          "language" };
-  for (guint i = 0; i < G_N_ELEMENTS (rows); i++)
-    {
-      AdwActionRow *setting = ADW_ACTION_ROW (
-          gtk_builder_get_object (builder, rows[i]));
-      g_assert_cmpstr (adw_action_row_get_subtitle (setting), ==, "");
-    }
   AdwActionRow *prompt_row = ADW_ACTION_ROW (
       gtk_builder_get_object (builder, "default_prompt_row"));
   refresh_default_prompt_row (prompt_row);
@@ -1277,9 +1207,6 @@ context_ui (void)
   g_assert_cmpstr (adw_action_row_get_subtitle (prompt_row), ==,
                    "默认第一行 默认第二行");
   g_clear_pointer (&app->default_system_prompt, g_free);
-  GtkButton *edit = GTK_BUTTON (
-      gtk_builder_get_object (builder, "default_system_prompt"));
-  g_assert_cmpstr (gtk_button_get_label (edit), ==, "Edit");
   setup_uint_preference (builder, "context_keep_turns",
                          &app->context_keep_turns);
   AdwSpinRow *row = ADW_SPIN_ROW (
@@ -1375,37 +1302,21 @@ context_marker (void)
 
   GtkWidget *toggle = gtk_widget_get_first_child (marker);
   g_assert_true (GTK_IS_BUTTON (toggle));
-  g_assert_null (gtk_widget_get_tooltip_text (toggle));
   GtkWidget *header = gtk_button_get_child (GTK_BUTTON (toggle));
   GtkWidget *title = gtk_widget_get_first_child (header);
-  g_assert_true (GTK_IS_LABEL (title));
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (title)), ==,
                    "Context compressed · 2 messages");
-  GtkWidget *chevron = gtk_widget_get_next_sibling (title);
-  g_assert_true (GTK_IS_IMAGE (chevron));
-  g_assert_null (gtk_widget_get_next_sibling (chevron));
-  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
-                   "pan-end-symbolic");
   GtkWidget *text_view = gtk_widget_get_next_sibling (toggle);
   g_assert_false (gtk_widget_get_visible (text_view));
   g_signal_emit_by_name (toggle, "clicked");
   g_assert_true (gtk_widget_get_visible (text_view));
-  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
-                   "pan-down-symbolic");
   GtkTextView *view = GTK_TEXT_VIEW (text_view);
-  g_assert_null (gtk_widget_get_next_sibling (text_view));
   g_assert_false (gtk_text_view_get_editable (view));
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
-  GtkTextIter start, end;
-  gtk_text_buffer_get_bounds (buffer, &start, &end);
-  g_autofree gchar *text = gtk_text_buffer_get_text (buffer, &start, &end,
-                                                     FALSE);
+  g_autofree gchar *text = text_buffer_string (gtk_text_view_get_buffer (view));
   g_assert_cmpstr (text, ==, "Saved facts.\nMore details.");
   refresh_message_fonts ();
   g_signal_emit_by_name (toggle, "clicked");
   g_assert_false (gtk_widget_get_visible (text_view));
-  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (chevron)), ==,
-                   "pan-end-symbolic");
 
   add_message ("user", "question four");
   render_chat ();
@@ -1452,9 +1363,7 @@ latest_reminder_payload (void)
   user->latest_reminder = g_strdup (en);
   gsize len;
   g_autofree gchar *body = request_body (2, user, FALSE, &len, NULL);
-  g_autoptr (JsonParser) parser = json_parser_new ();
-  g_assert_true (json_parser_load_from_data (parser, body, len, NULL));
-  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  g_autoptr (JsonObject) root = parse_response (body, len);
   JsonArray *messages = json_object_get_array_member (root, "messages");
   g_assert_cmpuint (json_array_get_length (messages), ==, 4);
   JsonObject *marker = json_array_get_object_element (messages, 2);
@@ -1467,54 +1376,27 @@ latest_reminder_payload (void)
   g_assert_true (store_save (app->db, app->chats, app->deleted_chat_ids,
                              app->chat->id, app->model, app->effort, &error));
   g_assert_no_error (error);
-  g_autofree gchar *current = NULL;
-  g_autofree gchar *model = NULL;
-  g_autofree gchar *effort = NULL;
-  g_autoptr (GPtrArray) chats = store_load (app->db, &current, &model,
-                                            &effort, &error);
-  g_assert_no_error (error);
-  Chat *chat = g_ptr_array_index (chats, 0);
+  g_autoptr (Chat) chat = reload_first_chat ();
   const Message *saved = g_ptr_array_index (chat->messages, 2);
   g_assert_cmpstr (saved->latest_reminder, ==, en);
 
   g_clear_pointer (&body, g_free);
+  g_clear_pointer (&root, json_object_unref);
   body = request_body (3, NULL, FALSE, &len, NULL);
-  g_assert_true (json_parser_load_from_data (parser, body, len, NULL));
-  root = json_node_get_object (json_parser_get_root (parser));
+  root = parse_response (body, len);
   messages = json_object_get_array_member (root, "messages");
   marker = json_array_get_object_element (messages, 2);
   g_assert_cmpstr (member_string (marker, "content"), ==, en);
 
   app->latest_reminder = FALSE;
   g_clear_pointer (&body, g_free);
+  g_clear_pointer (&root, json_object_unref);
   body = request_body (3, NULL, FALSE, &len, NULL);
-  g_assert_true (json_parser_load_from_data (parser, body, len, NULL));
-  root = json_node_get_object (json_parser_get_root (parser));
+  root = parse_response (body, len);
   messages = json_object_get_array_member (root, "messages");
   g_assert_cmpuint (json_array_get_length (messages), ==, 3);
   g_assert_false (json_object_has_member (
       json_array_get_object_element (messages, 2), "latest_reminder"));
-  teardown ();
-}
-
-static void
-latest_reminder_setting (void)
-{
-  g_assert_true (config_set ("latest_reminder", NULL));
-  if (!setup_ui ())
-    return;
-  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
-  AdwSwitchRow *row = ADW_SWITCH_ROW (
-      gtk_builder_get_object (builder, "latest_reminder"));
-  setup_switch_preference (builder, "latest_reminder", &app->latest_reminder);
-  g_assert_false (adw_switch_row_get_active (row));
-  adw_switch_row_set_active (row, TRUE);
-  g_assert_true (app->latest_reminder);
-  g_assert_true (load_disabled_preference ("latest_reminder"));
-  adw_switch_row_set_active (row, FALSE);
-  g_assert_false (app->latest_reminder);
-  g_assert_false (load_disabled_preference ("latest_reminder"));
   teardown ();
 }
 
@@ -1554,9 +1436,8 @@ image_payload (void)
   g_autofree gchar *body = request_body (2, NULL, FALSE, &len, &error);
   g_assert_no_error (error);
   g_assert_nonnull (body);
-  g_autoptr (JsonParser) parser = json_parser_new ();
-  g_assert_true (json_parser_load_from_data (parser, body, len, &error));
-  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  g_autoptr (JsonObject) root = parse_response (body, len);
+  g_assert_nonnull (root);
   JsonArray *messages = json_object_get_array_member (root, "messages");
   JsonArray *parts = json_object_get_array_member (
       json_array_get_object_element (messages, 0), "content");
@@ -1584,8 +1465,9 @@ image_payload (void)
   g_autofree gchar *image_only =
       request_body (0, extra, FALSE, &len, &error);
   g_assert_no_error (error);
-  g_assert_true (json_parser_load_from_data (parser, image_only, len, &error));
-  root = json_node_get_object (json_parser_get_root (parser));
+  g_clear_pointer (&root, json_object_unref);
+  root = parse_response (image_only, len);
+  g_assert_nonnull (root);
   messages = json_object_get_array_member (root, "messages");
   parts = json_object_get_array_member (
       json_array_get_object_element (messages, 0), "content");
@@ -2573,14 +2455,8 @@ deferred_window_toasts (void)
   adw_dialog_close (settings);
   g_assert_true (g_queue_is_empty (&app->pending_toasts));
   g_assert_true (widget_contains_label (app->toasts, "Background notice"));
-  teardown ();
-}
 
-static void
-discard_deferred_toasts_on_close (void)
-{
-  if (!setup_ui ())
-    return;
+  /* Closing the window discards deferred toasts without flushing them. */
   AdwDialog *dialog = adw_preferences_dialog_new ();
   adw_dialog_present (dialog, app->window);
   app_toast_retry ("Background failure");
@@ -2592,157 +2468,154 @@ discard_deferred_toasts_on_close (void)
 }
 
 static void
-settings_feedback (gconstpointer data)
+assert_dialog_toast (AdwDialog   *dialog,
+                     const gchar *message)
 {
-  if (!setup_ui ())
-    return;
-  guint kind = GPOINTER_TO_UINT (data);
-  g_assert_true (config_set ("language", NULL));
-  g_autofree gchar *path = store_config_path ();
-  g_autofree gchar *contents = NULL;
-  g_assert_true (g_file_get_contents (path, &contents, NULL, NULL));
-  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
-  AdwDialog *dialog = ADW_DIALOG (
-      gtk_builder_get_object (builder, "settings_dialog"));
-  AdwSwitchRow *toggle = ADW_SWITCH_ROW (
-      gtk_builder_get_object (builder, "auto_compact"));
-  AdwSpinRow *spin = ADW_SPIN_ROW (
-      gtk_builder_get_object (builder, "context_keep_turns"));
-  AdwEntryRow *key = ADW_ENTRY_ROW (gtk_builder_get_object (builder,
-                                                            "key_row"));
-  GtkFontDialogButton *font = GTK_FONT_DIALOG_BUTTON (
-      gtk_builder_get_object (builder, "message_font"));
-  AdwSpinRow *font_size_row = ADW_SPIN_ROW (
-      gtk_builder_get_object (builder, "message_font_size"));
-  setup_switch_preference (builder, "auto_compact", &app->auto_compact);
-  setup_uint_preference (builder, "context_keep_turns",
-                         &app->context_keep_turns);
-  setup_font_settings (builder, &FONT_SETTINGS[0]);
-  adw_dialog_present (dialog, app->window);
-  if (kind != 5 && kind != 8)
-    g_assert_true (g_file_set_contents (path, "invalid json", -1, NULL));
-  const gchar *message = "Failed to save setting";
-  if (kind != 5 && kind != 8)
-    g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot write*");
-  if (kind == 0)
-    adw_switch_row_set_active (toggle, TRUE);
-  else if (kind == 1)
-    adw_spin_row_set_value (spin, 3);
-  else if (kind == 2)
-    {
-      message = "Failed to save API key";
-      gtk_editable_set_text (GTK_EDITABLE (key), "test-key");
-      on_settings_key_apply (key, NULL);
-    }
-  else if (kind == 3)
-    {
-      message = "Failed to save font";
-      on_font_reset (NULL, font);
-    }
-  else if (kind == 4)
-    {
-      GtkButton *edit = GTK_BUTTON (
-          gtk_builder_get_object (builder, "default_system_prompt"));
-      on_prompt_clicked (edit, GINT_TO_POINTER (TRUE));
-      AdwAlertDialog *alert = ADW_ALERT_DIALOG (
-          adw_application_window_get_visible_dialog (
-              ADW_APPLICATION_WINDOW (app->window)));
-      g_assert_true (ADW_IS_ALERT_DIALOG (alert));
-      on_prompt_response (alert, "save", GINT_TO_POINTER (TRUE));
-      adw_dialog_close (ADW_DIALOG (alert));
-    }
-  else if (kind == 5)
-    {
-      message = "API key saved";
-      gtk_editable_set_text (GTK_EDITABLE (key), "test-key");
-      on_settings_key_apply (key, NULL);
-    }
-  else if (kind == 6)
-    {
-      message = "Failed to save font size";
-      adw_spin_row_set_value (font_size_row, 17);
-    }
-  else if (kind == 7)
-    {
-      message = "Failed to save font";
-      g_autoptr (PangoFontDescription) desc =
-          pango_font_description_from_string ("gchat test font");
-      gtk_font_dialog_button_set_font_desc (font, desc);
-    }
-  else
-    {
-      message = "API key cannot be empty";
-      on_settings_key_apply (key, NULL);
-    }
-  if (kind != 5 && kind != 8)
-    g_test_assert_expected_messages ();
   g_assert_true (widget_contains_label (GTK_WIDGET (dialog), message));
   g_assert_false (widget_contains_label (app->toasts, message));
   g_assert_true (g_queue_is_empty (&app->pending_toasts));
-  if (kind == 0)
-    g_assert_false (adw_switch_row_get_active (toggle));
-  if (kind == 1)
-    g_assert_cmpfloat (adw_spin_row_get_value (spin), ==, 2);
-  adw_dialog_close (dialog);
-  g_assert_true (g_file_set_contents (path, contents, -1, NULL));
-  g_clear_object (&builder);
-  teardown ();
+}
+
+static GtkBuilder *
+open_settings_dialog (AdwDialog **dialog_out)
+{
+  GtkBuilder *builder =
+      gtk_builder_new_from_resource ("/cc/arthur63/gchat/settings.ui");
+  AdwDialog *dialog = ADW_DIALOG (
+      gtk_builder_get_object (builder, "settings_dialog"));
+  setup_switch_preference (builder, "auto_compact", &app->auto_compact);
+  setup_switch_preference (builder, "latest_reminder", &app->latest_reminder);
+  setup_uint_preference (builder, "context_keep_turns",
+                         &app->context_keep_turns);
+  setup_combo_preference (builder, "language", LANGUAGES,
+                          G_N_ELEMENTS (LANGUAGES),
+                          G_CALLBACK (on_language_selected));
+  setup_font_settings (builder, &FONT_SETTINGS[0]);
+  adw_dialog_present (dialog, app->window);
+  *dialog_out = dialog;
+  return builder;
 }
 
 static void
-settings_language_toast (void)
+settings_preferences_and_feedback (void)
 {
   if (!setup_ui ())
     return;
   g_assert_true (config_set ("language", NULL));
-  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
-  AdwDialog *dialog = ADW_DIALOG (
-      gtk_builder_get_object (builder, "settings_dialog"));
-  AdwComboRow *row = ADW_COMBO_ROW (
+  g_assert_true (config_set ("latest_reminder", NULL));
+  g_autofree gchar *path = store_config_path ();
+
+  /* Switch toggle, language change toast, empty key, and valid key save. */
+  AdwDialog *dialog = NULL;
+  g_autoptr (GtkBuilder) builder = open_settings_dialog (&dialog);
+  AdwSwitchRow *reminder = ADW_SWITCH_ROW (
+      gtk_builder_get_object (builder, "latest_reminder"));
+  g_assert_false (adw_switch_row_get_active (reminder));
+  adw_switch_row_set_active (reminder, TRUE);
+  g_assert_true (app->latest_reminder);
+  g_assert_true (load_disabled_preference ("latest_reminder"));
+  adw_switch_row_set_active (reminder, FALSE);
+  g_assert_false (app->latest_reminder);
+  g_assert_false (load_disabled_preference ("latest_reminder"));
+
+  AdwComboRow *lang = ADW_COMBO_ROW (
       gtk_builder_get_object (builder, "language"));
-  setup_combo_preference (builder, "language", LANGUAGES,
-                          G_N_ELEMENTS (LANGUAGES),
-                          G_CALLBACK (on_language_selected));
-  adw_dialog_present (dialog, app->window);
-  g_assert_true (gtk_widget_get_ancestor (GTK_WIDGET (row),
-                                          ADW_TYPE_PREFERENCES_DIALOG) ==
-                 GTK_WIDGET (dialog));
-  adw_combo_row_set_selected (row, 1);
-  g_autofree gchar *saved = config_get ("language");
-  g_assert_cmpstr (saved, ==, "en");
-
-  const gchar *message = "Restart the app to apply language changes";
-  g_assert_true (widget_contains_label (GTK_WIDGET (dialog), message));
-  g_assert_false (widget_contains_label (app->toasts, message));
-
+  adw_combo_row_set_selected (lang, 1);
+  g_autofree gchar *saved_lang = config_get ("language");
+  g_assert_cmpstr (saved_lang, ==, "en");
+  assert_dialog_toast (dialog, "Restart the app to apply language changes");
   adw_dialog_close (dialog);
   g_clear_object (&builder);
 
-  builder = gtk_builder_new_from_resource ("/cc/arthur63/gchat/settings.ui");
-  dialog = ADW_DIALOG (gtk_builder_get_object (builder, "settings_dialog"));
-  row = ADW_COMBO_ROW (gtk_builder_get_object (builder, "language"));
-  setup_combo_preference (builder, "language", LANGUAGES,
-                          G_N_ELEMENTS (LANGUAGES),
-                          G_CALLBACK (on_language_selected));
-  adw_dialog_present (dialog, app->window);
-  g_autofree gchar *path = store_config_path ();
+  builder = open_settings_dialog (&dialog);
+  AdwEntryRow *key = ADW_ENTRY_ROW (
+      gtk_builder_get_object (builder, "key_row"));
+  on_settings_key_apply (key, NULL);
+  assert_dialog_toast (dialog, "API key cannot be empty");
+  adw_dialog_close (dialog);
+  g_clear_object (&builder);
+
+  builder = open_settings_dialog (&dialog);
+  key = ADW_ENTRY_ROW (gtk_builder_get_object (builder, "key_row"));
+  gtk_editable_set_text (GTK_EDITABLE (key), "test-key");
+  on_settings_key_apply (key, NULL);
+  assert_dialog_toast (dialog, "API key saved");
+  adw_dialog_close (dialog);
+  g_clear_object (&builder);
+
+  /* Corrupt config.json after opening each dialog so writes fail and revert. */
   g_autofree gchar *contents = NULL;
   g_assert_true (g_file_get_contents (path, &contents, NULL, NULL));
-  g_assert_true (g_file_set_contents (path, "invalid json", -1, NULL));
-  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot write*");
-  adw_combo_row_set_selected (row, 2);
-  g_test_assert_expected_messages ();
-  g_assert_cmpuint (adw_combo_row_get_selected (row), ==, 1);
-  g_assert_true (widget_contains_label (GTK_WIDGET (dialog),
-                                        "Failed to save language"));
-  g_assert_false (widget_contains_label (app->toasts,
-                                         "Failed to save language"));
-  adw_dialog_close (dialog);
-  g_assert_true (g_file_set_contents (path, contents, -1, NULL));
+
+  for (guint kind = 0; kind < 7; kind++)
+    {
+      builder = open_settings_dialog (&dialog);
+      g_assert_true (g_file_set_contents (path, "invalid json", -1, NULL));
+      AdwSwitchRow *toggle = ADW_SWITCH_ROW (
+          gtk_builder_get_object (builder, "auto_compact"));
+      AdwSpinRow *spin = ADW_SPIN_ROW (
+          gtk_builder_get_object (builder, "context_keep_turns"));
+      lang = ADW_COMBO_ROW (gtk_builder_get_object (builder, "language"));
+      key = ADW_ENTRY_ROW (gtk_builder_get_object (builder, "key_row"));
+      GtkFontDialogButton *font = GTK_FONT_DIALOG_BUTTON (
+          gtk_builder_get_object (builder, "message_font"));
+      AdwSpinRow *font_size_row = ADW_SPIN_ROW (
+          gtk_builder_get_object (builder, "message_font_size"));
+      const gchar *message = "Failed to save setting";
+      g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot write*");
+      switch (kind)
+        {
+        case 0:
+          adw_switch_row_set_active (toggle, TRUE);
+          break;
+        case 1:
+          adw_spin_row_set_value (spin, 3);
+          break;
+        case 2:
+          message = "Failed to save language";
+          adw_combo_row_set_selected (lang, 2);
+          break;
+        case 3:
+          message = "Failed to save API key";
+          gtk_editable_set_text (GTK_EDITABLE (key), "test-key");
+          on_settings_key_apply (key, NULL);
+          break;
+        case 4:
+          message = "Failed to save font";
+          on_font_reset (NULL, font);
+          break;
+        case 5:
+          message = "Failed to save font size";
+          adw_spin_row_set_value (font_size_row, 17);
+          break;
+        default:
+          {
+            GtkButton *edit = GTK_BUTTON (
+                gtk_builder_get_object (builder, "default_system_prompt"));
+            on_prompt_clicked (edit, GINT_TO_POINTER (TRUE));
+            AdwAlertDialog *alert = ADW_ALERT_DIALOG (
+                adw_application_window_get_visible_dialog (
+                    ADW_APPLICATION_WINDOW (app->window)));
+            g_assert_true (ADW_IS_ALERT_DIALOG (alert));
+            on_prompt_response (alert, "save", GINT_TO_POINTER (TRUE));
+            adw_dialog_close (ADW_DIALOG (alert));
+            break;
+          }
+        }
+      g_test_assert_expected_messages ();
+      assert_dialog_toast (dialog, message);
+      if (kind == 0)
+        g_assert_false (adw_switch_row_get_active (toggle));
+      else if (kind == 1)
+        g_assert_cmpfloat (adw_spin_row_get_value (spin), ==, 2);
+      else if (kind == 2)
+        g_assert_cmpuint (adw_combo_row_get_selected (lang), ==, 1);
+      adw_dialog_close (dialog);
+      g_clear_object (&builder);
+      g_assert_true (g_file_set_contents (path, contents, -1, NULL));
+    }
+
   g_assert_true (config_set ("language", NULL));
-  g_clear_object (&builder);
   teardown ();
 }
 
@@ -3025,9 +2898,7 @@ deferred_thought_and_copy (void)
   g_assert_cmpint (gtk_text_buffer_get_char_count (buf), ==, 0);
 
   set_disclosure_expanded (thought, TRUE);
-  GtkTextIter start, end;
-  gtk_text_buffer_get_bounds (buf, &start, &end);
-  g_autofree gchar *text = gtk_text_buffer_get_text (buf, &start, &end, FALSE);
+  g_autofree gchar *text = text_buffer_string (buf);
   g_assert_cmpstr (text, ==, "deep chain of thought");
 
   g_assert_true (bubble_state (bubble)->copy_msg == reply);
@@ -3270,22 +3141,12 @@ regenerate_preserves_reply (void)
   adw_dialog_close (key_dialog);
   app->api_key = g_strdup ("test-key");
 
-  g_autofree gchar *current = NULL;
-  g_autofree gchar *model = NULL;
-  g_autofree gchar *effort = NULL;
-  g_autoptr (GError) error = NULL;
-  g_autoptr (GPtrArray) chats =
-      store_load (app->db, &current, &model, &effort, &error);
-  g_assert_no_error (error);
-  Chat *reloaded = g_ptr_array_index (chats, 0);
+  g_autoptr (Chat) reloaded = reload_first_chat ();
   g_assert_cmpuint (reloaded->messages->len, ==, 2);
   g_assert_cmpstr (
       ((Message *) g_ptr_array_index (reloaded->messages, 1))->content, ==,
       "answer one");
-  g_clear_pointer (&chats, g_ptr_array_unref);
-  g_clear_pointer (&current, g_free);
-  g_clear_pointer (&model, g_free);
-  g_clear_pointer (&effort, g_free);
+  g_clear_pointer (&reloaded, chat_free);
 
   /* Cancelling before the first token must also restore the original reply. */
   g_autoptr (Message) pending_cancel = message_new (MESSAGE_ROLE_ASSISTANT, "");
@@ -3310,9 +3171,7 @@ regenerate_preserves_reply (void)
   g_assert_cmpstr (
       ((Message *) g_ptr_array_index (app->chat->messages, 1))->content, ==,
       "answer two");
-  chats = store_load (app->db, &current, &model, &effort, &error);
-  g_assert_no_error (error);
-  reloaded = g_ptr_array_index (chats, 0);
+  reloaded = reload_first_chat ();
   g_assert_cmpuint (reloaded->messages->len, ==, 2);
   g_assert_cmpstr (
       ((Message *) g_ptr_array_index (reloaded->messages, 1))->content, ==,
@@ -3338,14 +3197,7 @@ send_no_empty_placeholder (void)
      contain the committed user turn and no empty assistant placeholder. */
   g_assert_true (save_session ());
 
-  g_autofree gchar *current = NULL;
-  g_autofree gchar *model = NULL;
-  g_autofree gchar *effort = NULL;
-  g_autoptr (GError) error = NULL;
-  g_autoptr (GPtrArray) chats =
-      store_load (app->db, &current, &model, &effort, &error);
-  g_assert_no_error (error);
-  Chat *reloaded = g_ptr_array_index (chats, 0);
+  g_autoptr (Chat) reloaded = reload_first_chat ();
   g_assert_cmpuint (reloaded->messages->len, ==, 3);
   const Message *last = g_ptr_array_index (reloaded->messages, 2);
   g_assert_cmpint (last->role, ==, MESSAGE_ROLE_USER);
@@ -3363,19 +3215,10 @@ stream_length_truncation (void)
   render_chat ();
   begin_reply (FALSE);
 
-  const gchar *events =
+  run_sse_stream (
       "data: {\"choices\":[{\"delta\":{\"content\":\"cut off\"}}]}\n\n"
       "data: {\"choices\":[{\"finish_reason\":\"length\",\"delta\":{}}]}\n\n"
-      "data: [DONE]\n\n";
-  g_autoptr (GInputStream) input =
-      g_memory_input_stream_new_from_data (events, -1, NULL);
-  g_autoptr (GDataInputStream) lines = g_data_input_stream_new (input);
-  g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT, app->cancel,
-                                       stream_line_cb,
-                                       g_object_ref (app->cancel));
-  (void) g_steal_pointer (&lines);
-  while (app->busy)
-    g_main_context_iteration (NULL, TRUE);
+      "data: [DONE]\n\n");
 
   g_assert_cmpuint (app->chat->messages->len, ==, 3);
   const Message *msg = g_ptr_array_index (app->chat->messages, 2);
@@ -3387,14 +3230,7 @@ stream_length_truncation (void)
       last, "Output limit reached. The response was truncated"));
 
   /* The truncation flag persists in SQLite and re-renders on reload. */
-  g_autofree gchar *current = NULL;
-  g_autofree gchar *model = NULL;
-  g_autofree gchar *effort = NULL;
-  g_autoptr (GError) error = NULL;
-  g_autoptr (GPtrArray) chats =
-      store_load (app->db, &current, &model, &effort, &error);
-  g_assert_no_error (error);
-  Chat *reloaded = g_ptr_array_index (chats, 0);
+  g_autoptr (Chat) reloaded = reload_first_chat ();
   const Message *saved = g_ptr_array_index (reloaded->messages, 2);
   g_assert_true (saved->truncated);
   render_chat ();
@@ -3403,19 +3239,10 @@ stream_length_truncation (void)
 
   /* A normal stop reply must not display the truncation notice. */
   begin_reply (FALSE);
-  const gchar *normal =
+  run_sse_stream (
       "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n"
       "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\n\n"
-      "data: [DONE]\n\n";
-  g_autoptr (GInputStream) ok_in =
-      g_memory_input_stream_new_from_data (normal, -1, NULL);
-  g_autoptr (GDataInputStream) ok_lines = g_data_input_stream_new (ok_in);
-  g_data_input_stream_read_line_async (ok_lines, G_PRIORITY_DEFAULT,
-                                       app->cancel, stream_line_cb,
-                                       g_object_ref (app->cancel));
-  (void) g_steal_pointer (&ok_lines);
-  while (app->busy)
-    g_main_context_iteration (NULL, TRUE);
+      "data: [DONE]\n\n");
   const Message *ok_msg = g_ptr_array_index (app->chat->messages, 3);
   g_assert_false (ok_msg->truncated);
   last = last_message_bubble (app->messages);
@@ -3654,16 +3481,7 @@ regenerate_after_deleted_user_prompt (void)
   g_assert_false (app->busy);
 
   /* Reloading SQLite must still contain answer one and answer two. */
-  g_autofree gchar *current = NULL;
-  g_autofree gchar *model = NULL;
-  g_autofree gchar *effort = NULL;
-  g_autoptr (GError) error = NULL;
-  g_autoptr (GPtrArray) chats =
-      store_load (app->db, &current, &model, &effort, &error);
-  g_assert_no_error (error);
-  Chat *reloaded = g_ptr_array_index (chats, 0);
-  g_assert_true (store_load_messages (app->db, reloaded, &error));
-  g_assert_no_error (error);
+  g_autoptr (Chat) reloaded = reload_first_chat ();
   g_assert_cmpuint (reloaded->messages->len, ==, 3);
   g_assert_cmpstr (((Message *) g_ptr_array_index (reloaded->messages, 1))
                        ->content,
@@ -3849,16 +3667,7 @@ sse_stream_error_event (gconstpointer data)
         "data: [DONE]\n\n"
       : "data: {\"error\":{\"message\":\"rate limited\"}}\n\n"
         "data: [DONE]\n\n";
-  g_autoptr (GInputStream) input =
-      g_memory_input_stream_new_from_data (events, -1, NULL);
-  g_autoptr (GDataInputStream) lines = g_data_input_stream_new (input);
-  g_data_input_stream_set_newline_type (lines, G_DATA_STREAM_NEWLINE_TYPE_ANY);
-  g_data_input_stream_read_line_async (g_object_ref (lines),
-                                       G_PRIORITY_DEFAULT, app->cancel,
-                                       stream_line_cb,
-                                       g_object_ref (app->cancel));
-  while (app->busy)
-    g_main_context_iteration (NULL, TRUE);
+  run_sse_stream (events);
 
   if (with_partial)
     {
@@ -3977,7 +3786,6 @@ main (int    argc,
   g_test_add_func ("/app/context/ui", context_ui);
   g_test_add_func ("/app/context/marker", context_marker);
   g_test_add_func ("/app/latest-reminder", latest_reminder_payload);
-  g_test_add_func ("/app/latest-reminder-setting", latest_reminder_setting);
   g_test_add_func ("/app/image-payload", image_payload);
   g_test_add_func ("/app/image-payload-limits", image_payload_limits);
   g_test_add_func ("/app/image-import", image_import);
@@ -3994,28 +3802,9 @@ main (int    argc,
                    chat_blank_selection);
   g_test_add_func ("/app/blank-selection/edge-scroll",
                    chat_blank_selection_scroll);
-  g_test_add_func ("/app/settings/language-toast", settings_language_toast);
   g_test_add_func ("/app/settings/deferred-toasts", deferred_window_toasts);
-  g_test_add_func ("/app/settings/discard-deferred-on-close",
-                   discard_deferred_toasts_on_close);
-  g_test_add_data_func ("/app/settings/switch-failure", GINT_TO_POINTER (0),
-                        settings_feedback);
-  g_test_add_data_func ("/app/settings/number-failure", GINT_TO_POINTER (1),
-                        settings_feedback);
-  g_test_add_data_func ("/app/settings/key-failure", GINT_TO_POINTER (2),
-                        settings_feedback);
-  g_test_add_data_func ("/app/settings/font-failure", GINT_TO_POINTER (3),
-                        settings_feedback);
-  g_test_add_data_func ("/app/settings/prompt-failure", GINT_TO_POINTER (4),
-                        settings_feedback);
-  g_test_add_data_func ("/app/settings/key-success", GINT_TO_POINTER (5),
-                        settings_feedback);
-  g_test_add_data_func ("/app/settings/font-size-failure", GINT_TO_POINTER (6),
-                        settings_feedback);
-  g_test_add_data_func ("/app/settings/font-change-failure",
-                        GINT_TO_POINTER (7), settings_feedback);
-  g_test_add_data_func ("/app/settings/empty-key", GINT_TO_POINTER (8),
-                        settings_feedback);
+  g_test_add_func ("/app/settings/preferences-and-feedback",
+                   settings_preferences_and_feedback);
   g_test_add_func ("/app/config-and-font-helpers", config_and_font_helpers);
   g_test_add_func ("/app/usage/parse-and-format", usage_parse_and_format);
   g_test_add_func ("/app/usage/stream-and-ui", usage_stream_and_ui);

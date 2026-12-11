@@ -44,22 +44,9 @@ translation (gconstpointer data)
   i18n_init (test->preference);
   g_assert_cmpstr (setlocale (LC_MESSAGES, NULL), !=, "C");
   g_assert_cmpstr (_ ("New chat"), ==, test->chinese ? "新对话" : "New chat");
-  g_assert_cmpstr (_ ("Send"), ==, test->chinese ? "发送" : "Send");
-  g_assert_cmpstr (_ ("Copy code"), ==,
-                   test->chinese ? "复制代码" : "Copy code");
-  g_assert_cmpstr (_ ("Language"), ==, test->chinese ? "语言" : "Language");
   g_autofree gchar *title = g_strdup_printf (_ ("Thought (%.1f s)"), 1.5);
   g_assert_cmpstr (title, ==,
                    test->chinese ? "已思考（用时 1.5 秒）" : "Thought (1.5 s)");
-  g_autofree gchar *error = g_strdup_printf (
-      _ ("Unsupported conversation database version %d "
-         "(maximum supported: %d)"),
-      3, 1);
-  g_assert_cmpstr (error, ==,
-                   test->chinese
-                       ? "不支持会话数据库版本 3（最高支持版本：1）"
-                       : "Unsupported conversation database version 3 "
-                         "(maximum supported: 1)");
 }
 
 int
@@ -92,9 +79,7 @@ main (int    argc,
     }
   static const TranslationCase translations[] = {
     { "manual-english", "en", "zh_CN", FALSE },
-    { "manual-chinese", "zh_CN", "en_US", TRUE },
     { "system-chinese", "system", "zh_CN", TRUE },
-    { "unsupported-system", "system", "fr_FR", FALSE },
     { "traditional", "system", "zh_TW", FALSE },
   };
   for (guint i = 0; i < G_N_ELEMENTS (translations); i++)

@@ -62,7 +62,7 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 - Each session stores its own message list, reasoning history, normal draft, and edit draft.
 - Starting a new session reuses an existing blank session (untitled, unpinned, without messages, drafts, attachments, or a custom system prompt) instead of creating another one.
-- Typing triggers a debounced save after 750 ms; metadata edits update only `chats` without touching `messages`, and message mutations upsert or trim only modified rows in `messages`. Switching sessions, sending a message, or closing the window flushes changes immediately in one SQLite transaction.
+- Typing triggers a debounced save after 750 ms. Switching sessions, sending a message, or closing the window flushes changes immediately in one SQLite transaction (see [Storage](STORAGE.md#lifecycle-and-transactions) for incremental write rules).
 - Startup loads metadata for all sessions and messages only for the active session. Long sessions render a window of the most recent messages first and prepend earlier turns automatically on scroll-up or navigation jump; inactive persisted sessions unload their message arrays beyond an LRU resident limit, reload on demand, and search directly against `messages.content` in SQLite.
 - Editing or forking a message preserves image references. `gchat` leaves prior history unchanged until the edited message is sent.
 - The message navigator lists the user messages currently shown in the session in order. Search matches the full text of each message. Jumping to an earlier turn pauses auto-follow; **Jump to latest** resumes it.
@@ -83,7 +83,7 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 `packaging/macos/deps.py` downloads SHA256-verified upstream archives into `.cache/macos/` and builds an isolated `arm64` prefix targeting macOS 13.0 (`--deployment-target` or `GCHAT_MACOS_DEPLOYMENT_TARGET`). The prefix links macOS system libraries (`libsqlite3`, `libz`, `libiconv`, `libffi`, `libxml2`, `libicucore`), enables native Quartz and CoreText backends without X11 or Fontconfig, builds PNG/JPEG/GIF `gdk-pixbuf` loaders inline (without WebP), relies on GTK4's built-in `GtkSvg` instead of `librsvg`, and uses `glib-networking`'s OpenSSL module for TLS.
 
-`packaging/macos/dmg.py` (also exposed as the `macos-arm64` Meson target) builds and tests `gchat` against that prefix, assembles `gchat.app` in a staging directory without Adwaita X11 cursors, rewrites Mach-O load commands to bundle-relative paths, verifies dependency closure and deployment targets, signs the bundle, and writes a verified `ULMO` DMG.
+`packaging/macos/dmg.py` (also exposed as the `macos-arm64` Meson target) builds and tests `gchat` against that prefix, assembles `gchat.app` in a staging directory without Adwaita X11 cursors, writes dependency versions, checksums, and license notices to `Contents/Resources/Licenses`, rewrites Mach-O load commands to bundle-relative paths, verifies dependency closure and deployment targets, signs the bundle, and writes a verified `ULMO` DMG.
 
 The macOS recipe optimizes for size and enables LTO for the app and selected libraries. `gtk-runtime.patch` removes GDK’s TIFF codec and GSK’s system-font subsetting during render-node export; text shaping still uses HarfBuzz. Floating-point texture nodes export as PNG instead of TIFF. The packager keeps the icon theme, strips local symbols only from staged Mach-O files before signing, and uses HFS+ for the image.
 
@@ -97,13 +97,7 @@ The [Flatpak manifest](../packaging/flatpak/io.github.fanenr.gchat.yml) builds a
 
 ## Tests
 
-The regression suite in `tests/` runs against temporary directories with no external network access:
-
-- `test-app.c`: SSE framing, streaming lifecycle, request payload generation, web search, auto-title, image validation, and session state transitions.
-- `test-store.c`: SQLite initialization, migrations, transactional saves, process lock, attachment cleanup, and `config.json` handling.
-- `test-md.c`: Markdown widget rendering, incremental streaming, code blocks, table markup, link filtering, and image helpers.
-- `test-i18n.c`: Locale resolution, fallback rules, and catalog loading.
-- `test-check-deps.py`: Checksum manifest parsing in `packaging/check-deps.py`.
+The regression suite in `tests/` runs against temporary directories with no external network access (`meson test -C build --print-errorlogs`, or `xvfb-run -a meson test -C build` when headless).
 
 ## Known limits
 

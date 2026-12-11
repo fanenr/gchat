@@ -10,19 +10,11 @@
 - **Web search and images**: On `deepseek-flash`, supports optional web search with source citations and multi-image input from files or the clipboard.
 - **Native Markdown**: Renders headings, lists, blockquotes, tables, syntax-highlighted code blocks, and HTTPS images as GTK widgets without a WebView.
 - **Sessions**: Search, pin, rename, duplicate, and delete sessions. Copy, edit and resend, regenerate, or fork messages into a new session. Supports automatic titles and per-session drafts.
-- **Context management**: Set a default or per-session system prompt. Compress older history into a summary manually or automatically without deleting original messages.
+- **Context management**: Set a default or per-session system prompt, and compress older history into a summary manually or automatically without deleting original messages (see [Details](docs/DETAILS.md#context-management)).
 - **Usage statistics**: Inspect per-reply token breakdowns (input, cache hit/miss, output, and reasoning), cumulative per-session totals in **Conversation context**, and global statistics by time range and model in **Settings → Usage**, plus live DeepSeek account balance lookup.
 - **User metadata**: Optionally send the local date, weekday, app platform, and interface language to DeepSeek. This option is off by default and excludes location.
 - **Message navigation**: Open the numbered list in the header to search your messages, jump to an earlier turn, or return to the latest message.
 - **Appearance and language**: Choose system, light, or dark theme, plus separate fonts and sizes for prose and code blocks. Supports English and Simplified Chinese; restart `gchat` after changing the language.
-
-## Context management
-
-- Configure the default system prompt, automatic compression threshold (default 64,000 tokens), and **Recent turns to keep** (default 2) in **Settings → Context**. Automatic compression is off by default. Set **Recent turns to keep** to `0` to compress all earlier turns.
-- Open **Conversation context** next to the attachment button to inherit, override, or omit the system prompt, or to run **Compress context** manually.
-- Compression sends one extra billable `deepseek-flash` request for the older messages and attached images. Later requests use the summary in place of those messages, while original messages and images stay in the session.
-- **Context compressed** marks where compression happened. Click the marker to show or hide the summary. Messages before the marker are read-only, including kept turns, but you can still copy or fork them.
-- For token estimation, ring colors, and calibration rules, see [Details](docs/DETAILS.md#context-management).
 
 ## Build and run
 
@@ -69,7 +61,7 @@ python3 packaging/macos/dmg.py
 
 If you already configured a Meson build directory, you can also run `meson compile -C build macos-arm64`.
 
-The script downloads checksummed source archives into `.cache/macos/`, builds an isolated runtime prefix targeting macOS 13.0 or later (native Quartz/CoreText rendering, built-in GTK4 SVG support, and OpenSSL TLS), compiles and tests `gchat` against that prefix, and writes `build/gchat-<version>-arm64.dmg`. The target Mac does not require Homebrew.
+The script builds an isolated macOS 13.0+ runtime prefix from checksummed sources in `.cache/macos/`, compiles and tests `gchat`, and writes `build/gchat-<version>-arm64.dmg` (no Homebrew required on the target Mac; see [Details](docs/DETAILS.md#macos-app-bundle)).
 
 By default, the build applies an ad-hoc signature. To sign and notarize with a Developer ID Application certificate and a `notarytool` keychain profile, run:
 
@@ -77,8 +69,6 @@ By default, the build applies an ad-hoc signature. To sign and notarize with a D
 GCHAT_CODESIGN_IDENTITY='Developer ID Application: Example (TEAMID)' \
 GCHAT_NOTARY_PROFILE='gchat' python3 packaging/macos/dmg.py
 ```
-
-Dependency versions, source checksums, and license notices are written to `Contents/Resources/Licenses`.
 
 ### Linux Flatpak
 
@@ -128,10 +118,8 @@ On macOS, the message input also supports Emacs-style cursor keys (`Ctrl+F/B`, `
 
 ## Data
 
-- Sessions: `~/.local/share/gchat/session.db` and `~/.local/share/gchat/attachments/`.
-- Configuration: `~/.config/gchat/config.json`.
-- If `DEEPSEEK_API_KEY` is set, it overrides the stored API key.
-- `gchat` creates data files with `0600` permissions and stores them without encryption.
+- Sessions and attachments live in `~/.local/share/gchat/`; configuration lives in `~/.config/gchat/config.json`.
+- If `DEEPSEEK_API_KEY` is set, it overrides the stored API key. For permissions, backups, and schema details, see [Storage](docs/STORAGE.md).
 
 ## Tests
 

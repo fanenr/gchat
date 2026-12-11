@@ -62,7 +62,7 @@
 
 - 每个会话独立保存消息列表、推理内容、普通草稿和编辑草稿。
 - 新建会话时，若已存在空白会话（无标题、未置顶、无消息、草稿、图片附件或自定义系统提示词），`gchat` 会复用该会话，而不是重复创建。
-- 输入停顿 750 ms 后触发自动保存；元数据变更仅更新 `chats` 表而不触及 `messages` 表，消息变更仅对 `messages` 表中变动范围执行增量写入或裁剪。切换会话、发送消息或关闭窗口时，`gchat` 立即在单个 SQLite 事务内落盘。
+- 输入停顿 750 ms 后触发自动保存。切换会话、发送消息或关闭窗口时，`gchat` 立即在单个 SQLite 事务内落盘（增量写入规则见[存储](STORAGE.zh-CN.md#生命周期与事务)）。
 - 启动时仅加载全部会话的元数据与当前会话的消息。长会话默认仅渲染最近一个窗口的消息，向上滚动或通过消息导航跳转时按需前插更早轮次；已落盘的非活跃会话超出 LRU 常驻上限后卸载内存中的消息列表，再次访问时按需重载，未加载会话的侧栏搜索直接查询 SQLite 的 `messages.content`。
 - 编辑或分叉消息保留图片引用。在发送编辑后的消息前，`gchat` 不修改原有历史。
 - 消息导航按顺序列出当前会话中显示的用户消息，搜索匹配消息全文。跳到历史消息会暂停自动跟随，点击「跳到最新消息」恢复跟随。
@@ -83,7 +83,7 @@
 
 `packaging/macos/deps.py` 将带 SHA256 校验和的上游源码归档下载到 `.cache/macos/`，并构建面向 macOS 13.0（可通过 `--deployment-target` 或 `GCHAT_MACOS_DEPLOYMENT_TARGET` 覆盖）的独立 `arm64` 依赖前缀。该前缀直接链接 macOS 系统库（`libsqlite3`、`libz`、`libiconv`、`libffi`、`libxml2`、`libicucore`），启用原生 Quartz 与 CoreText 后端而不引入 X11 或 Fontconfig，将 PNG/JPEG/GIF 的 `gdk-pixbuf` 加载器编译为内置模块（不含 WebP），使用 GTK4 内置 `GtkSvg` 替代运行时 `librsvg`，并启用 `glib-networking` 的 OpenSSL TLS 模块。
 
-`packaging/macos/dmg.py`（同时绑定为 `macos-arm64` 构建目标）基于该前缀编译并测试 `gchat`，在临时目录组装不含 Adwaita X11 光标的 `gchat.app`，将 Mach-O 加载路径改写为包内相对路径，在签名前校验依赖闭包与最低部署版本，最终生成经校验的 `ULMO` 格式 DMG。
+`packaging/macos/dmg.py`（同时绑定为 `macos-arm64` 构建目标）基于该前缀编译并测试 `gchat`，在临时目录组装不含 Adwaita X11 光标的 `gchat.app`，将依赖版本、源码校验和与许可证声明写入 `Contents/Resources/Licenses`，将 Mach-O 加载路径改写为包内相对路径，在签名前校验依赖闭包与最低部署版本，最终生成经校验的 `ULMO` 格式 DMG。
 
 macOS 构建以体积为优化目标，并对应用和部分库启用链接时优化（LTO）。`gtk-runtime.patch` 移除 GDK 的 TIFF 编解码和 GSK 导出渲染节点时的系统字体子集功能；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。打包脚本保留图标主题，仅在签名前从暂存的 Mach-O 文件中剥离本地符号，并使用 HFS+ 制作镜像。
 
@@ -97,13 +97,7 @@ macOS 构建以体积为优化目标，并对应用和部分库启用链接时�
 
 ## 测试
 
-`tests/` 下的回归测试在临时目录运行，不访问外部网络：
-
-- `test-app.c`：SSE 解析、流式生命周期、请求体生成、联网搜索、自动标题、图片校验与会话状态转换。
-- `test-store.c`：SQLite 初始化、格式升级、事务保存、进程锁、附件清理与 `config.json` 读写。
-- `test-md.c`：Markdown 控件渲染、增量流式更新、代码块、表格标记、链接过滤与图片辅助函数。
-- `test-i18n.c`：语言环境匹配、回退规则与词典加载。
-- `test-check-deps.py`：`packaging/check-deps.py` 的校验和清单解析。
+`tests/` 下的回归测试在临时目录运行，不访问外部网络（`meson test -C build --print-errorlogs`，无桌面环境使用 `xvfb-run -a meson test -C build`）。
 
 ## 已知限制
 
