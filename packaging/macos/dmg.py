@@ -300,7 +300,7 @@ def package(source, output, cache, deployment_target, run_tests):
         source, target_root / "gchat-build", env, run_tests
     )
     icon = source / "assets/gchat.svg"
-    license_file = source / "LICENSE"
+    license_file = source / "COPYING"
     output.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="gchat-dmg-", dir=output) as tmp:

@@ -96,7 +96,7 @@ if flatpak
   install_data('assets/gchat.svg', rename: app_id + '.svg',
     install_dir: datadir / 'icons/hicolor/scalable/apps',
   )
-  install_data('LICENSE', install_dir: datadir / 'licenses' / app_id)
+  install_data('COPYING', install_dir: datadir / 'licenses' / app_id)
 endif
 
 if (build_machine.system() == 'darwin' and host_machine.system() == 'darwin' and
