@@ -21,8 +21,8 @@
 | `macos-bundle.c` / `macos-bundle.h` | macOS `.app` 包内的 `XDG_DATA_DIRS`、`GIO_MODULE_DIR`、gettext 词典与 TLS 信任库初始化 |
 | `ui/` | Blueprint 界面定义、CSS 样式与 `GResource` 清单 |
 | `po/` | `gettext` 源文件清单（`POTFILES`）、翻译模板（`gchat.pot`）与简体中文词典（`zh_CN.po`） |
-| `packaging/` | macOS 构建与 DMG 打包脚本、Linux Flatpak 清单和元数据以及依赖版本检查脚本（`check-deps.py`） |
-| `tests/` | 回归测试套件（`test-app.c`、`test-store.c`、`test-md.c`、`test-i18n.c`、`test-check-deps.py`） |
+| `packaging/` | macOS DMG 和 Linux AppImage 打包脚本、Flatpak 清单、桌面元数据及依赖版本检查脚本（`deps/check.py`） |
+| `tests/` | 应用、存储、Markdown、翻译、依赖检查和 AppImage 打包的回归测试 |
 
 ## 核心机制
 
@@ -79,13 +79,31 @@
 
 ## 打包
 
+### 原生安装包依赖
+
+`packaging/deps/manifest.py` 记录名称、版本、下载地址和 SHA256 校验和。`packaging/deps/options.py` 为共享源码指定构建系统与公共编译选项。两个平台分别维护工具链、构建顺序、安装前缀和平台专用选项。DMG 额外需要 gettext 和 CA 证书包。AppImage 还需要 Linux 桌面库，并自行构建部分 macOS 由系统提供的库。
+
+两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。`gtk-runtime.patch` 移除 GDK 的 TIFF 编解码和 GSK 导出渲染节点时的系统字体子集功能；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
+
+`packaging/deps/` 默认将源码归档下载到 `.cache/deps/downloads/` 并校验。它解压源码、应用 GTK 补丁、按平台指定的顺序执行编译配方，并收集许可证。每项依赖在构建和许可证收集均成功后才标记为完成。构建中断后，从首个未完成的依赖继续。两个平台只共享源码归档，不共享编译产物。
+
+运行 `python3 packaging/deps dmg` 或 `python3 packaging/deps appimage` 可只下载对应平台的源码，不执行编译。使用 `--cache DIR` 可指定其他归档目录。
+
 ### macOS 应用包
 
-`packaging/macos/deps.py` 将带 SHA256 校验和的上游源码归档下载到 `.cache/macos/`，并构建面向 macOS 13.0（可通过 `--deployment-target` 或 `GCHAT_MACOS_DEPLOYMENT_TARGET` 覆盖）的独立 `arm64` 依赖前缀。该前缀直接链接 macOS 系统库（`libsqlite3`、`libz`、`libiconv`、`libffi`、`libxml2`、`libicucore`），启用原生 Quartz 与 CoreText 后端而不引入 X11 或 Fontconfig，将 PNG/JPEG/GIF 的 `gdk-pixbuf` 加载器编译为内置模块（不含 WebP），使用 GTK4 内置 `GtkSvg` 替代运行时 `librsvg`，并启用 `glib-networking` 的 OpenSSL TLS 模块。
+`packaging/macos/recipes.py` 在 `.cache/macos/` 中构建面向 macOS 13.0（可通过 `--deployment-target` 或 `GCHAT_MACOS_DEPLOYMENT_TARGET` 覆盖）的独立 `arm64` 依赖前缀。该前缀直接链接 macOS 系统库（`libsqlite3`、`libz`、`libiconv`、`libffi`、`libxml2`、`libicucore`），启用原生 Quartz 与 CoreText 后端而不引入 X11 或 Fontconfig，将 PNG/JPEG/GIF 的 `gdk-pixbuf` 加载器编译为内置模块（不含 WebP），使用 GTK4 内置 `GtkSvg` 替代运行时 `librsvg`，并启用 `glib-networking` 的 OpenSSL TLS 模块。
 
 `packaging/macos/dmg.py`（同时绑定为 `macos-arm64` 构建目标）基于该前缀编译并测试 `gchat`，在临时目录组装不含 Adwaita X11 光标的 `gchat.app`，将依赖版本、源码校验和与许可证声明写入 `Contents/Resources/Licenses`，将 Mach-O 加载路径改写为包内相对路径，在签名前校验依赖闭包与最低部署版本，最终生成经校验的 `ULMO` 格式 DMG。
 
-macOS 构建以体积为优化目标，并对应用和部分库启用链接时优化（LTO）。`gtk-runtime.patch` 移除 GDK 的 TIFF 编解码和 GSK 导出渲染节点时的系统字体子集功能；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。打包脚本保留图标主题，仅在签名前从暂存的 Mach-O 文件中剥离本地符号，并使用 HFS+ 制作镜像。
+macOS 构建使用 `-Oz` 和 `-dead_strip`。打包脚本保留图标主题，仅在签名前从暂存的 Mach-O 文件中剥离本地符号，并使用 HFS+ 制作镜像。
+
+### AppImage
+
+`python3 packaging/linux/appimage.py` 构建 x86_64 AppImage。Pixi 安装锁定版本的 C/C++ 工具链、glibc 2.34 sysroot 和协议定义。`recipes.py` 使用 GCC 的 `-Oz` 从源码构建运行库。Meson 保留 `optimization=s`，使 GTK 仍采用发布配置。GTK 使用共享补丁，启用 X11、Wayland 和 OpenGL，不启用 Vulkan。GdkPixbuf 内置 PNG、JPEG 和 GIF 加载器，GIO 使用 OpenSSL 处理 TLS。
+
+脚本使用 `-Dappimage=true` 构建并测试 `gchat`。`appimage.py` 从可执行文件和 GIO 模块分别追踪 ELF 依赖。除系统 glibc 组件外，它拒绝源码构建目录之外的库，设置相对搜索路径，并检查导入的 glibc 符号版本。镜像包含许可证、源码校验和、GTK 设置 schema、Adwaita 图标、GtkSourceView 数据、键盘布局与翻译。`AppRun` 是根据镜像位置解析路径的 Shell 启动器，运行时不需要 Python。应用不使用沙箱，沿用原生版的存储路径。
+
+可用 `PIXI` 和 `APPIMAGETOOL` 指定工具路径。`--jobs` 可覆盖 `JOBS` 设置的并行度，默认为 8。`--output` 指定输出目录。将 `APPIMAGE_RUNTIME_FILE` 指向本地 x86_64 Type 2 runtime，可跳过 appimagetool 的运行时下载。`.cache/appimage/` 保存 SDK、构建目录和各依赖的日志。源码版本、构建配方、补丁或 Pixi 锁文件改变时，脚本启用新的构建目录。删除该缓存可强制从头构建，同时保留共享归档。
 
 ### Flatpak
 
@@ -93,7 +111,9 @@ macOS 构建以体积为优化目标，并对应用和部分库启用链接时�
 
 ### 依赖版本检查
 
-`packaging/check-deps.py` 查询上游发布元数据，统一检查 macOS 依赖清单（`packaging/macos/deps.py`）和 Flatpak 清单（`gnome-runtime` 与 `md4c`）。默认跟踪稳定分支（跳过开发版，对 OpenSSL 3.5 等 LTS 系列保持同分支跟踪并在备注中提示新主线）。传入 `--update` 时，脚本将新归档下载到 `.cache/macos/downloads/`，在存在上游校验和文件时执行双重校验，再回写对应清单（支持 `--dry-run` 预览，以及 `--include-mainline` 和 `--include-runtime` 显式放开跨主线与运行时升级）。
+`packaging/deps/check.py --target shared` 检查共享依赖，每项只检查一次。`--target macos` 和 `--target appimage` 包含共享依赖与所选平台的专用依赖。Linux 专用条目标为 `MANUAL`，需人工检查。默认的 `all` 还会检查 Flatpak 清单（`gnome-runtime` 与 `md4c`）。
+
+`--update` 将新归档下载到 `.cache/deps/downloads/`，核对上游发布的校验和（如有），再更新清单。更新共享条目会同时影响两个原生安装包。用 `--dry-run` 预览变更。脚本默认跟踪稳定分支，使用 `--include-mainline` 和 `--include-runtime` 可分别允许跨主线和 Flatpak 运行时升级。
 
 ## 测试
 

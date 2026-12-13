@@ -21,8 +21,8 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 | `macos-bundle.c` / `macos-bundle.h` | macOS `.app` bundle `XDG_DATA_DIRS`, `GIO_MODULE_DIR`, gettext domains, and TLS trust store setup |
 | `ui/` | Blueprint UI definitions, CSS styles, and `GResource` manifest |
 | `po/` | `gettext` source list (`POTFILES`), template (`gchat.pot`), and Simplified Chinese catalog (`zh_CN.po`) |
-| `packaging/` | macOS build/DMG scripts, Linux Flatpak manifest and metadata, and dependency version checker (`check-deps.py`) |
-| `tests/` | Regression suites (`test-app.c`, `test-store.c`, `test-md.c`, `test-i18n.c`, `test-check-deps.py`) |
+| `packaging/` | macOS DMG and Linux AppImage scripts, Flatpak manifest, desktop metadata and dependency checker (`deps/check.py`) |
+| `tests/` | Regression suites for the app, storage, Markdown, translations, dependency checks and AppImage packaging |
 
 ## Core mechanisms
 
@@ -79,13 +79,31 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 ## Packaging
 
+### Native dependencies
+
+`packaging/deps/manifest.py` records names, versions, URLs and SHA256 digests. `packaging/deps/options.py` defines the build system and common options for each shared source. Each platform supplies its toolchain, build order, installation prefix and platform-specific options. The DMG also needs gettext and a CA bundle. The AppImage adds Linux desktop libraries and builds several libraries that macOS supplies.
+
+Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. `gtk-runtime.patch` removes GDK’s TIFF codec and GSK’s system-font subsetting during render-node export. Text shaping still uses HarfBuzz. Floating-point texture nodes export as PNG instead of TIFF. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API. Changes to shared options invalidate both runtime caches.
+
+`packaging/deps/` downloads and verifies archives in `.cache/deps/downloads/` by default. It extracts sources, applies the GTK patch, runs each platform’s recipes in order and collects licenses. A package is marked complete only after its build and license collection succeed. An interrupted build resumes with the first incomplete package. The two platforms share source archives, not compiled libraries.
+
+`python3 packaging/deps dmg` and `python3 packaging/deps appimage` prefetch the selected archives without building. Pass `--cache DIR` to select a different archive directory.
+
 ### macOS app bundle
 
-`packaging/macos/deps.py` downloads SHA256-verified upstream archives into `.cache/macos/` and builds an isolated `arm64` prefix targeting macOS 13.0 (`--deployment-target` or `GCHAT_MACOS_DEPLOYMENT_TARGET`). The prefix links macOS system libraries (`libsqlite3`, `libz`, `libiconv`, `libffi`, `libxml2`, `libicucore`), enables native Quartz and CoreText backends without X11 or Fontconfig, builds PNG/JPEG/GIF `gdk-pixbuf` loaders inline (without WebP), relies on GTK4's built-in `GtkSvg` instead of `librsvg`, and uses `glib-networking`'s OpenSSL module for TLS.
+`packaging/macos/recipes.py` builds an isolated `arm64` prefix in `.cache/macos/` targeting macOS 13.0 (`--deployment-target` or `GCHAT_MACOS_DEPLOYMENT_TARGET`). The prefix links macOS system libraries (`libsqlite3`, `libz`, `libiconv`, `libffi`, `libxml2`, `libicucore`), enables native Quartz and CoreText backends without X11 or Fontconfig, builds PNG/JPEG/GIF `gdk-pixbuf` loaders inline (without WebP), relies on GTK4's built-in `GtkSvg` instead of `librsvg`, and uses `glib-networking`'s OpenSSL module for TLS.
 
 `packaging/macos/dmg.py` (also exposed as the `macos-arm64` Meson target) builds and tests `gchat` against that prefix, assembles `gchat.app` in a staging directory without Adwaita X11 cursors, writes dependency versions, checksums, and license notices to `Contents/Resources/Licenses`, rewrites Mach-O load commands to bundle-relative paths, verifies dependency closure and deployment targets, signs the bundle, and writes a verified `ULMO` DMG.
 
-The macOS recipe optimizes for size and enables LTO for the app and selected libraries. `gtk-runtime.patch` removes GDK’s TIFF codec and GSK’s system-font subsetting during render-node export; text shaping still uses HarfBuzz. Floating-point texture nodes export as PNG instead of TIFF. The packager keeps the icon theme, strips local symbols only from staged Mach-O files before signing, and uses HFS+ for the image.
+The macOS build uses `-Oz` and `-dead_strip`. The packager keeps the icon theme, strips local symbols only from staged Mach-O files before signing, and uses HFS+ for the image.
+
+### AppImage
+
+`python3 packaging/linux/appimage.py` builds an x86_64 AppImage. Pixi installs the locked C/C++ toolchain, glibc 2.34 sysroot and protocol definitions. `recipes.py` builds the runtime libraries from source with GCC’s `-Oz`. Meson retains `optimization=s` so GTK still selects its release configuration. GTK uses the shared patch, X11, Wayland and OpenGL, without Vulkan. GdkPixbuf includes PNG, JPEG and GIF loaders. GIO uses OpenSSL for TLS.
+
+The script builds and tests `gchat` with `-Dappimage=true`. `appimage.py` follows ELF dependencies from both the executable and the GIO module. It rejects libraries outside the source prefix except for system glibc components, sets relative search paths and checks imported glibc versions. The image includes licenses, source checksums, GTK settings schemas, Adwaita icons, GtkSourceView data, keyboard layouts and translations. `AppRun` is a shell launcher that resolves paths relative to the image. It does not require Python. The app uses native storage without a sandbox.
+
+`PIXI` and `APPIMAGETOOL` override tool paths. `--jobs` overrides `JOBS` (default 8). `--output` selects the output directory. Set `APPIMAGE_RUNTIME_FILE` to a local x86_64 Type 2 runtime to skip appimagetool’s runtime download. `.cache/appimage/` holds the SDK, build trees and per-package logs. Changes to source pins, recipes, patches or the Pixi lock select a new build directory. Remove this cache to force a clean build without deleting the shared archives.
 
 ### Flatpak
 
@@ -93,7 +111,9 @@ The [Flatpak manifest](../packaging/flatpak/io.github.fanenr.gchat.yml) builds a
 
 ### Dependency checks
 
-`packaging/check-deps.py` queries upstream release metadata for all pinned macOS archives (`packaging/macos/deps.py`) and the Flatpak manifest (`gnome-runtime` and `md4c`). By default it tracks stable branches (skipping development releases and pinning LTS series such as OpenSSL 3.5 while reporting newer mainlines). Passing `--update` downloads updated archives into `.cache/macos/downloads/`, verifies upstream checksums when published, and rewrites the manifest files (`--dry-run` previews without modifying files; `--include-mainline` and `--include-runtime` opt into cross-series and runtime upgrades).
+`packaging/deps/check.py --target shared` checks the common pins once. `--target macos` and `--target appimage` include shared pins and the selected platform's extras. Linux-only entries show `MANUAL` and require manual review. The default `all` also checks the Flatpak manifest (`gnome-runtime` and `md4c`).
+
+`--update` downloads new archives into `.cache/deps/downloads/`, verifies upstream checksums when published and updates the manifests. A shared update affects both native builds. Use `--dry-run` to preview changes. The checker tracks stable branches by default. `--include-mainline` and `--include-runtime` opt into cross-series and Flatpak runtime upgrades.
 
 ## Tests
 

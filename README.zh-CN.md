@@ -50,6 +50,10 @@
    ./build/gchat
    ```
 
+### 原生安装包依赖
+
+DMG 和 AppImage 共用[源码清单](packaging/deps/manifest.py)、[编译选项](packaging/deps/options.py)和通过 SHA256 校验的归档缓存（`.cache/deps/downloads/`）。两个打包入口自动下载源码，分别编译运行库。运行 `python3 packaging/deps/check.py --target shared` 检查共享版本。预下载与构建缓存见[实现细节](docs/DETAILS.zh-CN.md#原生安装包依赖)。
+
 ### Apple Silicon DMG
 
 在装有 Xcode Command Line Tools 和 Python 3.9 或更高版本的 Apple Silicon Mac 上，安装构建期工具并运行：
@@ -69,6 +73,23 @@ python3 packaging/macos/dmg.py
 GCHAT_CODESIGN_IDENTITY='Developer ID Application: Example (TEAMID)' \
 GCHAT_NOTARY_PROFILE='gchat' python3 packaging/macos/dmg.py
 ```
+
+### Linux AppImage
+
+x86_64 AppImage 已包含桌面运行库。运行时需要使用 glibc 2.34 或更高版本的 Linux 桌面系统，以及系统字体、CA 证书和显卡驱动，无须安装 Pixi。没有 FUSE 时，可加 `--appimage-extract-and-run` 启动。
+
+在 x86_64 Linux 上构建时，请将 [Pixi](https://pixi.sh/) 和 [appimagetool](https://github.com/AppImage/appimagetool/releases) 加入 `PATH`，并使用路径不含空格的源码目录。在 Fedora 上安装宿主工具后，在图形会话中运行：
+
+```sh
+sudo dnf install meson ninja-build cmake make pkgconf-pkg-config blueprint-compiler \
+  gettext python3 perl-core bison flex gperf nasm patch patchelf binutils curl \
+  tar gzip bzip2 xz util-linux libdrm-devel libglvnd-devel shared-mime-info \
+  libxslt gawk
+python3 packaging/linux/appimage.py
+./build-appimage/gchat-*-x86_64.AppImage
+```
+
+首次构建下载并校验源码，编译运行库。后续构建复用 `.cache/appimage/`。脚本在打包前运行测试，无图形会话时可用 `xvfb-run -a python3 packaging/linux/appimage.py`。缓存与工具设置见[实现细节](docs/DETAILS.zh-CN.md#appimage)。
 
 ### Linux Flatpak
 

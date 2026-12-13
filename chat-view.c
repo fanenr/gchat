@@ -637,7 +637,13 @@ on_message_nav_activate (GtkListBox    *list G_GNUC_UNUSED,
           int width = gtk_widget_get_width (app->scroller);
           int height = gtk_widget_get_height (app->scroller);
           if (width > 0 && height > 0)
-            gtk_widget_allocate (app->scroller, width, height, -1, NULL);
+            {
+              gtk_widget_measure (app->scroller, GTK_ORIENTATION_HORIZONTAL,
+                                  -1, NULL, NULL, NULL, NULL);
+              gtk_widget_measure (app->scroller, GTK_ORIENTATION_VERTICAL,
+                                  width, NULL, NULL, NULL, NULL);
+              gtk_widget_allocate (app->scroller, width, height, -1, NULL);
+            }
         }
       bubble = state->bubble;
     }

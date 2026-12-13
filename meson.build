@@ -6,17 +6,25 @@ project('gchat', 'c', version: '0.1.0',
 )
 
 flatpak = get_option('flatpak')
+appimage = get_option('appimage')
+if flatpak and appimage
+  error('Choose either the Flatpak or the AppImage install layout')
+endif
+linux_bundle = flatpak or appimage
 app_id = 'cc.arthur63.gchat'
 locale_dir = meson.current_build_dir() / 'po'
-if flatpak
+if linux_bundle
   if host_machine.system() != 'linux'
-    error('The Flatpak install layout is only available on Linux')
+    error('The Linux bundle install layout requires Linux')
   endif
   app_id = 'io.github.fanenr.gchat'
-  locale_dir = get_option('prefix') / get_option('localedir')
+  if flatpak
+    locale_dir = get_option('prefix') / get_option('localedir')
+  endif
 endif
 
 config = configuration_data()
+config.set('GCHAT_APPIMAGE', appimage)
 config.set_quoted('GETTEXT_PACKAGE', 'gchat')
 config.set_quoted('GCHAT_APPLICATION_ID', app_id)
 config.set_quoted('GCHAT_VERSION', meson.project_version())
@@ -82,10 +90,10 @@ gchat = executable('gchat',
   ['main.c', 'store.c', resources] + app_core_sources + md_sources,
   dependencies: app_deps + [i18n_dep],
   link_depends: translations,
-  install: flatpak,
+  install: linux_bundle,
 )
 
-if flatpak
+if linux_bundle
   datadir = get_option('datadir')
   install_data('packaging/linux' / (app_id + '.desktop'),
     install_dir: datadir / 'applications',
@@ -147,4 +155,7 @@ test('translations', find_program('msgfmt'), args: [
 ])
 test('check-deps', find_program('python3'), args: [
   '-B', files('tests/test-check-deps.py'),
+])
+test('appimage', find_program('python3'), args: [
+  '-B', files('tests/test-appimage.py'),
 ])

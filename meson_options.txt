@@ -4,3 +4,6 @@
 option('flatpak', type: 'boolean', value: false,
   description: 'Use the Flatpak app ID and install layout',
 )
+option('appimage', type: 'boolean', value: false,
+  description: 'Install Linux desktop assets for an AppImage',
+)

@@ -70,7 +70,16 @@ i18n_init (const gchar *preference)
     }
   g_setenv ("LANGUAGE", language, TRUE);
   const gchar *locale_dir = LOCALEDIR;
-#ifdef __APPLE__
+#ifdef GCHAT_APPIMAGE
+  const gchar *appdir = g_getenv ("APPDIR");
+  g_autofree gchar *bundle_locale_dir = NULL;
+  if (appdir != NULL && g_path_is_absolute (appdir))
+    {
+      bundle_locale_dir = g_build_filename (appdir, "usr", "share", "locale",
+                                            NULL);
+      locale_dir = bundle_locale_dir;
+    }
+#elif defined (__APPLE__)
   g_autofree gchar *resources = macos_bundle_dup_resources_dir ();
   g_autofree gchar *bundle_locale_dir = NULL;
   if (resources != NULL)

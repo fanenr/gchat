@@ -72,9 +72,16 @@ allocate_box (GtkWidget *box,
               int        width,
               int        height)
 {
-  gtk_widget_allocate (box, width, height, -1, NULL);
-  drain_events ();
-  gtk_widget_allocate (box, width, height, -1, NULL);
+  for (int pass = 0; pass < 2; pass++)
+    {
+      if (pass != 0)
+        drain_events ();
+      gtk_widget_measure (box, GTK_ORIENTATION_HORIZONTAL, -1,
+                          NULL, NULL, NULL, NULL);
+      gtk_widget_measure (box, GTK_ORIENTATION_VERTICAL, width,
+                          NULL, NULL, NULL, NULL);
+      gtk_widget_allocate (box, width, height, -1, NULL);
+    }
 }
 
 static GtkTextTag *

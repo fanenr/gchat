@@ -14,12 +14,12 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
 
-import deps
+from deps.manifest import DMG
+from macos import recipes
 
-ARCH = deps.ARCH
+ARCH = recipes.ARCH
 SYSTEM_PATHS = ("/usr/lib/", "/System/Library/")
 LOAD_DYLIB = {
     "LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB",
@@ -255,7 +255,7 @@ class Runtime:
                 if entry.is_dir():
                     shutil.copytree(entry, licenses / entry.name)
         rows = ["Package\tVersion\tURL\tSHA256"]
-        for name, version, url, sha256 in (*deps.PACKAGES, deps.CACERT):
+        for name, version, url, sha256 in DMG:
             rows.append(f"{name}\t{version}\t{url}\t{sha256}")
         (licenses / "Packages.tsv").write_text(
             "\n".join(rows) + "\n", encoding="utf-8"
@@ -295,7 +295,7 @@ def package(source, output, cache, deployment_target, run_tests):
     if notary_profile and identity == "-":
         raise ValueError("Notarization requires a Developer ID Application identity")
 
-    prefix, target_root, env = deps.ensure_prefix(cache, deployment_target)
+    prefix, target_root, env = recipes.ensure_prefix(cache, deployment_target)
     binary, info_path, catalogs = build_gchat(
         source, target_root / "gchat-build", env, run_tests
     )
@@ -358,8 +358,8 @@ def parse_args(argv):
     parser.add_argument(
         "--deployment-target",
         default=(os.environ.get("GCHAT_MACOS_DEPLOYMENT_TARGET")
-                 or deps.DEFAULT_DEPLOYMENT_TARGET),
-        help=f"Minimum macOS version (default: {deps.DEFAULT_DEPLOYMENT_TARGET})",
+                 or recipes.DEFAULT_DEPLOYMENT_TARGET),
+        help=f"Minimum macOS version (default: {recipes.DEFAULT_DEPLOYMENT_TARGET})",
     )
     parser.add_argument(
         "--skip-tests", action="store_true",

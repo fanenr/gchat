@@ -1156,8 +1156,8 @@ soup_bounded_headers_cb (GObject      *source,
                              (GDestroyNotify) g_bytes_unref);
       return;
     }
-  read_stream_bounded_async (stream, state->max_bytes,
-                             g_task_get_cancellable (task),
+  GCancellable *cancellable = g_task_get_cancellable (task);
+  read_stream_bounded_async (stream, state->max_bytes, cancellable,
                              soup_bounded_body_cb, g_steal_pointer (&task));
 }
 

@@ -1235,6 +1235,17 @@ visible_bubble_actions (GtkWidget *bubble)
 }
 
 static void
+allocate_scroller (int width,
+                   int height)
+{
+  gtk_widget_measure (app->scroller, GTK_ORIENTATION_HORIZONTAL, -1,
+                      NULL, NULL, NULL, NULL);
+  gtk_widget_measure (app->scroller, GTK_ORIENTATION_VERTICAL, width,
+                      NULL, NULL, NULL, NULL);
+  gtk_widget_allocate (app->scroller, width, height, -1, NULL);
+}
+
+static void
 context_marker (void)
 {
   if (!setup_ui ())
@@ -1253,7 +1264,7 @@ context_marker (void)
   g_assert_cmpuint (visible_bubble_actions (first), ==, 4);
   g_assert_cmpuint (visible_bubble_actions (last), ==, 4);
   Compression compression = { .turns = 6, .until = 2 };
-  gtk_widget_allocate (app->scroller, 600, 180, -1, NULL);
+  allocate_scroller (600, 180);
   g_assert_cmpfloat (stick_bottom (&app->chat_stick), >, 0);
   gtk_adjustment_set_value (app->chat_stick.adj, 0);
   app->chat_stick.follow = FALSE;
@@ -1269,7 +1280,7 @@ context_marker (void)
   g_assert_true (gtk_widget_get_next_sibling (last) == marker);
   g_assert_null (gtk_widget_get_next_sibling (marker));
   g_assert_true (app->chat_stick.follow);
-  gtk_widget_allocate (app->scroller, 600, 180, -1, NULL);
+  allocate_scroller (600, 180);
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
@@ -1955,7 +1966,7 @@ message_navigation_jump (void)
   g_assert_cmpint (scroller_nat, ==,
                    gtk_scrolled_window_get_max_content_height (nav_scroller));
   /* Allocate the viewport without waiting for a native compositor frame. */
-  gtk_widget_allocate (app->scroller, 600, 450, -1, NULL);
+  allocate_scroller (600, 450);
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
@@ -2168,11 +2179,11 @@ static void
 layout_chat_scroller (int width,
                       int height)
 {
-  gtk_widget_allocate (app->scroller, width, height, -1, NULL);
+  allocate_scroller (width, height);
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  gtk_widget_allocate (app->scroller, width, height, -1, NULL);
+  allocate_scroller (width, height);
 }
 
 static void

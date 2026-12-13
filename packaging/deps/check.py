@@ -2,12 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Arthur <arthur63@163.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Check (and optionally update) pinned macOS and Flatpak dependency versions."""
+"""Check and optionally update native and Flatpak source pins."""
 
 import argparse
 import concurrent.futures
 import dataclasses
-import hashlib
 import http.client
 import json
 import re
@@ -22,12 +21,14 @@ from typing import Callable, Optional
 
 sys.dont_write_bytecode = True
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parent
-MACOS_DIR = HERE / "macos"
-DEPS_PY = MACOS_DIR / "deps.py"
-FLATPAK_YML = HERE / "flatpak/io.github.fanenr.gchat.yml"
-DEFAULT_CACHE = REPO / ".cache/macos/downloads"
+PACKAGING = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(PACKAGING))
+import deps  # noqa: E402
+
+MANIFEST = Path(deps.manifest.__file__)
+FLATPAK_YML = PACKAGING / "flatpak/io.github.fanenr.gchat.yml"
+DEFAULT_CACHE = deps.DOWNLOADS
 USER_AGENT = "gchat-check-deps/1.0"
 HTTP_TIMEOUT = 20
 HTTP_RETRIES = 3
@@ -35,11 +36,6 @@ HTTP_RETRIES = 3
 _FETCH_CACHE: dict[str, str] = {}
 _FETCH_LOCK = threading.Lock()
 _URL_LOCKS: dict[str, threading.Lock] = {}
-
-if str(MACOS_DIR) not in sys.path:
-    sys.path.insert(0, str(MACOS_DIR))
-
-import deps  # noqa: E402
 
 
 @dataclasses.dataclass
@@ -343,7 +339,7 @@ def check_flathub_gnome_runtime() -> Callable[[str, bool], UpstreamInfo]:
     return _fetch
 
 
-MACOS_CHECKERS: dict[str, Callable[[str, bool], UpstreamInfo]] = {
+NATIVE_CHECKERS: dict[str, Callable[[str, bool], UpstreamInfo]] = {
     "gettext": check_html_index(
         "https://ftp.gnu.org/gnu/gettext/",
         r"gettext-(\d+(?:\.\d+)+)\.tar\.gz",
@@ -478,18 +474,28 @@ def parse_flatpak_manifest(path: Path) -> list[tuple[str, str, Optional[str], Op
 def build_jobs(target: str, packages: set[str]) -> list[tuple[CheckResult, Optional[Callable]]]:
     jobs: list[tuple[CheckResult, Optional[Callable]]] = []
 
-    if target in ("all", "macos"):
-        for name, version, url, sha256 in (*deps.PACKAGES, deps.CACERT):
+    # A shared pin has one upstream check and one write, even for --target all.
+    groups = {
+        "shared": deps.manifest.SHARED,
+        "macos": (*deps.manifest.MACOS_ONLY, deps.manifest.CACERT),
+        "appimage": deps.manifest.APPIMAGE_ONLY,
+    }
+    for group, pins in groups.items():
+        if target not in ("all", group) and not (
+            group == "shared" and target in ("macos", "appimage")
+        ):
+            continue
+        for name, version, url, sha256 in pins:
             if packages and name not in packages:
                 continue
             item = CheckResult(
-                target="macos",
+                target=group,
                 name=name,
                 current=version,
                 current_url=url,
                 current_sha256=sha256,
             )
-            jobs.append((item, MACOS_CHECKERS.get(name)))
+            jobs.append((item, NATIVE_CHECKERS.get(name)))
 
     if target in ("all", "flatpak") and FLATPAK_YML.is_file():
         for name, version, url, sha256 in parse_flatpak_manifest(FLATPAK_YML):
@@ -519,6 +525,11 @@ def run_check(
     include_mainline: bool,
 ) -> CheckResult:
     if checker is None:
+        if item.target == "appimage":
+            item.status = "MANUAL"
+            item.updatable = False
+            item.note = "Linux-only pin; check upstream manually"
+            return item
         item.status = "ERROR"
         item.error = f"No upstream checker configured for {item.name}"
         return item
@@ -540,14 +551,6 @@ def run_check(
     else:
         item.status = "ok"
     return item
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def parse_expected_sha256(checksum_text: str, filename: str) -> Optional[str]:
@@ -599,7 +602,7 @@ def download_and_hash(
     if last_error is not None:
         raise last_error
 
-    actual = sha256_file(tmp)
+    actual = deps.sha256_file(tmp)
     if tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"Downloaded empty archive from {url}")
@@ -625,7 +628,7 @@ def download_and_hash(
     return actual
 
 
-def update_deps_py(path: Path, updates: list[tuple[CheckResult, str]], dry_run: bool) -> None:
+def update_manifest(path: Path, updates: list[tuple[CheckResult, str]], dry_run: bool) -> None:
     text = path.read_text(encoding="utf-8")
     new_text = text
 
@@ -709,10 +712,10 @@ def update_flatpak_yml(
 def print_table(results: list[CheckResult], outdated_only: bool) -> None:
     rows = [
         r for r in results
-        if not outdated_only or r.status != "ok"
+        if not outdated_only or r.status in ("UPDATE", "ERROR")
     ]
     if not rows:
-        print("All checked dependencies are up to date.")
+        print("No updates or errors in automated checks.")
         return
 
     headers = ("Target", "Package", "Current", "Latest", "Status", "Note")
@@ -738,18 +741,20 @@ def print_table(results: list[CheckResult], outdated_only: bool) -> None:
     total = len(results)
     updates = sum(1 for r in results if r.status == "UPDATE")
     errors = sum(1 for r in results if r.status == "ERROR")
-    print(f"\nChecked {total} item(s): {total - updates - errors} ok, {updates} update(s), {errors} error(s).")
+    manual = sum(1 for r in results if r.status == "MANUAL")
+    print(f"\n{total} item(s): {total - updates - errors - manual} ok, "
+          f"{updates} update(s), {errors} error(s), {manual} manual.")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Check and optionally update pinned macOS and Flatpak dependencies."
+        description=__doc__
     )
     parser.add_argument(
         "--target",
-        choices=("all", "macos", "flatpak"),
+        choices=("all", "shared", "macos", "appimage", "flatpak"),
         default="all",
-        help="Packaging target to check (default: all)",
+        help="macos and appimage include shared pins. Linux-only pins are manual.",
     )
     parser.add_argument(
         "--package",
@@ -832,7 +837,7 @@ def main(argv: list[str]) -> int:
     updates = [r for r in results if r.status == "UPDATE"]
 
     if args.update and updates:
-        macos_updates: list[tuple[CheckResult, str]] = []
+        native_updates: list[tuple[CheckResult, str]] = []
         flatpak_updates: list[tuple[CheckResult, Optional[str]]] = []
 
         for item in updates:
@@ -866,17 +871,17 @@ def main(argv: list[str]) -> int:
                 f"(sha256: {sha256})",
                 file=sys.stderr,
             )
-            if item.target == "macos":
-                macos_updates.append((item, sha256))
-            elif item.target == "flatpak":
+            if item.target == "flatpak":
                 flatpak_updates.append((item, sha256))
+            else:
+                native_updates.append((item, sha256))
 
-        if macos_updates:
-            update_deps_py(DEPS_PY, macos_updates, args.dry_run)
+        if native_updates:
+            update_manifest(MANIFEST, native_updates, args.dry_run)
         if flatpak_updates:
             update_flatpak_yml(FLATPAK_YML, flatpak_updates, args.dry_run)
 
-        if not args.dry_run and (macos_updates or flatpak_updates):
+        if not args.dry_run and (native_updates or flatpak_updates):
             print("Updated manifest files.", file=sys.stderr)
 
     if errors:

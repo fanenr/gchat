@@ -50,6 +50,10 @@ Dependencies:
    ./build/gchat
    ```
 
+### Native package dependencies
+
+The DMG and AppImage builders share a [source manifest](packaging/deps/manifest.py), [build options](packaging/deps/options.py) and SHA256-verified archives in `.cache/deps/downloads/`. Each builder fetches sources automatically and compiles its own runtime. Run `python3 packaging/deps/check.py --target shared` to check shared versions. See [Details](docs/DETAILS.md#native-dependencies) for prefetching and build caches.
+
 ### Apple Silicon DMG
 
 On an Apple Silicon Mac with Xcode Command Line Tools and Python 3.9 or later, install the build-time tools and run:
@@ -61,7 +65,7 @@ python3 packaging/macos/dmg.py
 
 If you already configured a Meson build directory, you can also run `meson compile -C build macos-arm64`.
 
-The script builds an isolated macOS 13.0+ runtime prefix from checksummed sources in `.cache/macos/`, compiles and tests `gchat`, and writes `build/gchat-<version>-arm64.dmg` (no Homebrew required on the target Mac; see [Details](docs/DETAILS.md#macos-app-bundle)).
+The script builds an isolated macOS 13.0+ runtime in `.cache/macos/`, compiles and tests `gchat`, and writes `build/gchat-<version>-arm64.dmg` (no Homebrew required on the target Mac; see [Details](docs/DETAILS.md#macos-app-bundle)).
 
 By default, the build applies an ad-hoc signature. To sign and notarize with a Developer ID Application certificate and a `notarytool` keychain profile, run:
 
@@ -69,6 +73,23 @@ By default, the build applies an ad-hoc signature. To sign and notarize with a D
 GCHAT_CODESIGN_IDENTITY='Developer ID Application: Example (TEAMID)' \
 GCHAT_NOTARY_PROFILE='gchat' python3 packaging/macos/dmg.py
 ```
+
+### Linux AppImage
+
+The x86_64 AppImage bundles the desktop libraries. It needs a glibc-based Linux desktop with glibc 2.34 or newer, system fonts, CA certificates and graphics drivers. You do not need Pixi to run it. Without FUSE, pass `--appimage-extract-and-run`.
+
+To build on x86_64 Linux, install [Pixi](https://pixi.sh/) and [appimagetool](https://github.com/AppImage/appimagetool/releases) on `PATH`. Use a checkout without spaces in its path. On Fedora, install the host tools and build in a graphical session:
+
+```sh
+sudo dnf install meson ninja-build cmake make pkgconf-pkg-config blueprint-compiler \
+  gettext python3 perl-core bison flex gperf nasm patch patchelf binutils curl \
+  tar gzip bzip2 xz util-linux libdrm-devel libglvnd-devel shared-mime-info \
+  libxslt gawk
+python3 packaging/linux/appimage.py
+./build-appimage/gchat-*-x86_64.AppImage
+```
+
+The first build downloads and compiles the runtime libraries from verified sources. Later builds reuse `.cache/appimage/`. The script runs the tests before packaging; use `xvfb-run -a python3 packaging/linux/appimage.py` when headless. See [Details](docs/DETAILS.md#appimage) for cache and tool settings.
 
 ### Linux Flatpak
 

@@ -2,4 +2,4 @@
 * text=auto eol=lf
 
 # Unified diffs use a space as the prefix for empty context lines.
-packaging/macos/*.patch whitespace=-blank-at-eol
+packaging/deps/*.patch whitespace=-blank-at-eol
