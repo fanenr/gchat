@@ -102,7 +102,9 @@ typedef struct
   gchar        *reply_title;
   gchar        *reply_usage_model;
   UsageRecord   reply_usage;
-  gboolean      reply_has_usage, reply_usage_recorded;
+  gboolean      reply_has_usage;
+  GPtrArray    *pending_usage; /* Owned UsageRecord copies until commit. */
+  guint         usage_retry_source;
   guint         reply_base;
   gboolean      reply_committed, reply_truncated;
   gchar        *retry_chat_id;
@@ -110,7 +112,9 @@ typedef struct
   guint64       retry_token;
   guint64       retry_active;
   SoupSession  *session;
-  GCancellable *cancel, *image_cancel;
+  GCancellable *cancel, *image_cancel, *search_cancel;
+  guint         search_restart_source;
+  gboolean      preparing_close;
 
   sqlite3      *db;
   GPtrArray    *chats, *deleted_chat_ids;
@@ -125,8 +129,9 @@ typedef struct
   gchar        *kill_text;
   gboolean      append_kill;
 
-  gboolean      busy, syncing, preedit, restoring_input, closing, save_failed;
+  gboolean      busy, syncing, preedit, closing, save_failed;
   gboolean      web_enabled, auto_title, confirm_delete_chat, latest_reminder;
+  gboolean      auto_load_images;
   gboolean      request_title, compacting, encoding;
 
   Stick         chat_stick;
@@ -347,14 +352,19 @@ gboolean      on_close                 (GtkWindow *window,
 void          on_model_choice          (GtkButton *button,
                                         gpointer   value);
 void          on_new_chat              (void);
+void          on_quit_action           (GSimpleAction *action,
+                                        GVariant      *param,
+                                        gpointer       data);
 void          on_retry_action          (GSimpleAction *action,
                                         GVariant      *param,
                                         gpointer       data);
 void          on_row_selected          (GtkListBox    *list,
                                         GtkListBoxRow *row,
                                         gpointer       data);
+void          pause_search_for_write   (void);
 void          rebuild_sidebar          (void);
-/* Return an owned search preview snippet, or NULL. */
+void          restore_input            (void);
+/* Return an owned title or resident message match, or NULL. */
 gchar        *search_preview           (Chat   *chat,
                                         GRegex *regex);
 void          set_busy                 (gboolean busy);
@@ -397,9 +407,13 @@ void           image_texture_cache_put (const gchar *key,
                                         GdkTexture  *texture,
                                         goffset      file_size,
                                         gint64       mtime);
-/* Return an owned UUID string for the imported image, or NULL. */
+/* Return a floating widget that cancels pending decoding on destruction. */
+GtkWidget     *image_widget            (const gchar *id,
+                                        gboolean     thumbnail);
+/* Return an owned UUID and optionally append an owned thumbnail. */
 gchar         *import_image            (GFile         *file,
                                         GCancellable  *cancellable,
+                                        GPtrArray     *thumbnails,
                                         GError       **error);
 void           on_attach_image         (GtkButton *button,
                                         gpointer   data);
@@ -409,9 +423,10 @@ void           on_input_paste          (GtkTextView *view,
 GBytes        *read_image_bytes        (GFile         *file,
                                         GCancellable  *cancellable,
                                         GError       **error);
-/* Return an owned UUID string after persisting bytes, or NULL. */
+/* Return an owned UUID and optionally append an owned thumbnail. */
 gchar         *save_image_bytes        (GBytes        *bytes,
                                         GCancellable  *cancellable,
+                                        GPtrArray     *thumbnails,
                                         GError       **error);
 gboolean       stat_image_file         (const gchar *path,
                                         goffset     *size_out,
@@ -549,20 +564,14 @@ void          render_history                 (guint count);
 void          render_message_bubble          (guint  index,
                                               guint  count,
                                               guint *turn);
-void          render_truncated_notice        (GtkBox        *body,
+void          render_reply_notice            (GtkBox        *body,
                                               const Message *msg);
 void          reset_token_estimate           (Chat *chat);
-void          restore_input                  (void);
 /* Acquire a ref on msg for the bubble's copy action. */
 void          set_copy_message               (GtkWidget *bubble,
                                               Message   *msg);
 void          set_disclosure_expanded        (GtkWidget *root,
                                               gboolean   expanded);
-/* Take ownership of summary and replace chat->summary. */
-void          set_summary                    (Chat  *chat,
-                                              gchar *summary,
-                                              guint  until,
-                                              guint  position);
 void          sync_message_nav               (guint turns);
 /* Return borrowed ThoughtState owned by revealer. */
 ThoughtState *thought_state                  (GtkWidget *revealer);
@@ -598,8 +607,9 @@ gchar        *chat_request_body              (ContextPrefix   prefix,
                                               gboolean        request_title,
                                               gsize          *len,
                                               GError        **error);
-/* Acquire a ref on user_msg when appending it to the active chat. */
-gboolean      commit_message                 (Message *user_msg);
+/* Persist the borrowed message and/or new summary before sending. */
+gboolean      commit_turn                    (Message       *user_msg,
+                                              ContextPrefix  prefix);
 guint         compression_boundary           (ContextPrefix prefix,
                                               guint         count);
 ContextPrefix context_prefix                 (const Chat *chat,
@@ -657,6 +667,8 @@ gboolean      parse_usage_object             (JsonObject  *response,
 void          prepare_reply_ui               (Message *reply_msg,
                                               guint    turns,
                                               gboolean rebuild);
+/* Copy usage and its request metadata for the next session transaction. */
+void          queue_usage                    (const UsageRecord *usage);
 void          process_sse_event              (const gchar *event);
 void          read_stream_bounded_async      (GInputStream        *stream,
                                               gsize                max_bytes,

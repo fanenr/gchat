@@ -28,6 +28,7 @@
 | `language` | `"system"` (default), `"en"`, or `"zh_CN"` (applied on restart) |
 | `web_enabled` | `"true"` or `"false"` (default `"false"`) |
 | `auto_title` | `"true"` (default) or `"false"` |
+| `auto_load_images` | `"true"` or `"false"` (default `"false"`); automatically fetch remote Markdown images |
 | `latest_reminder` | `"true"` or `"false"` (default `"false"`); sends date, weekday, platform, and language with new user messages |
 | `confirm_delete_chat` | `"true"` (default) or `"false"` |
 | `default_system_prompt` | Multiline text; empty or absent disables the default system prompt |
@@ -37,9 +38,9 @@
 | `message_font`, `code_font` | Font family name; empty or absent uses the default family |
 | `message_font_size`, `code_font_size` | Decimal size in logical pixels (`6`–`72`; defaults: `14` for prose, `13` for code) |
 
-## Database schema (version 2)
+## Database schema
 
-[`store.c`](../store.c) defines four SQLite `STRICT` tables.
+[`store.c`](../store.c) defines four SQLite `STRICT` tables. `PRAGMA user_version` identifies the schema version, currently `1`.
 
 ### `chats`
 
@@ -68,7 +69,8 @@ Each row stores one message belonging to a session (`PRIMARY KEY (chat_id, idx)`
 | `images` | Optional nonempty JSON array of attachment UUID strings (`user` messages only; `NULL` otherwise) |
 | `annotations`, `server_tool_calls` | Optional JSON arrays storing assistant citations and replayed web tool calls (`NULL` when absent) |
 | `usage_model`, `usage_prompt`, `usage_cache_hit`, `usage_cache_miss`, `usage_completion`, `usage_reasoning` | Optional per-reply usage snapshot on assistant messages (all `NULL` when absent; otherwise nonempty model ID and nonnegative integers) |
-| `truncated` | `0` or `1` integer; `1` when an assistant reply reached the output limit (`finish_reason = "length"`) |
+| `truncated` | `1` if the assistant reached the output limit, otherwise `0` |
+| `interrupted` | `1` if a network, server, or data error interrupted the reply, otherwise `0` |
 
 ### `session_state`
 
@@ -88,22 +90,8 @@ Each row records one API request independently of `chats` so deleting a session 
 
 ## Lifecycle and transactions
 
-`gchat` keeps one SQLite connection using the default rollback journal (WAL is disabled).
+**Opening the database.** `gchat` acquires `session.db.lock` before opening the database and releases it on exit. A second instance exits if the lock is held. `store_open` enables foreign keys. For an empty database at version `0`, it creates the schema and sets the version in one transaction. It rejects nonempty unversioned databases and unsupported versions without overwriting them.
 
-- **Locking**: `app.c` acquires `session.db.lock` before opening the database and holds it until shutdown. If another instance holds the lock, the new process exits immediately.
-- **Startup and cleanup**: `store_open` enables foreign keys and verifies or initializes the schema before `store_load` reads session metadata and loads messages for the active session. After a successful load, `store_cleanup_images` queries `chats` and `messages` directly in SQLite and removes unreferenced UUID files from `attachments/`.
-- **Incremental saves**: `gchat` marks modified sessions dirty, tracks the lowest modified message index per session, and queues deleted session IDs. `store_save` runs one transaction that upserts dirty rows in `chats`, upserts or trims only modified rows in `messages`, updates `session_state`, and deletes queued rows from `chats` (cascading to `messages`). After the transaction commits, `gchat` clears the dirty flags and deletion queue.
+**Loading and cleanup.** Startup reads metadata for all sessions and messages for the active session. Only after a successful load does `gchat` check image references in `chats` and `messages` and remove unreferenced UUID files from `attachments/`. Searches of unloaded sessions use a separate query-only connection on a worker thread. On macOS, `PRAGMA query_only` restricts this connection without a read-only file descriptor, so the writer can acquire a reserved lock.
 
-## Schema migrations
-
-`PRAGMA user_version` tracks the schema version (currently `2`). `store_open` accepts version `0` only on an empty database, upgrades version `1` databases to version `2` in place, and rejects any `user_version` newer than supported without downgrading.
-
-To add a schema migration:
-
-1. Append a new migration function to `upgrade_schema` in [`store.c`](../store.c), where index `n` upgrades version `n` to `n + 1`; keep released steps immutable and keep normal read/write paths targeting only the latest schema.
-2. Run all SQL conversions inside the `BEGIN IMMEDIATE` transaction started by `store_open`, leaving `COMMIT` and `PRAGMA user_version` updates to `store_open` and unreferenced file cleanup to startup `store_cleanup_images`.
-3. Add regression fixtures in [`tests/test-store.c`](../tests/test-store.c) for upgrades and rollback on failure, then run:
-
-```sh
-meson test -C build store --print-errorlogs
-```
+**Saving sessions.** `gchat` uses one read/write connection with SQLite’s default rollback journal. In one transaction, `store_save` writes changed sessions, updates the active session and model settings, deletes queued sessions, and inserts pending usage events for replies and summaries. Message writes and trims start at the first changed index in each session. Only a successful commit clears dirty flags and both queues. If a save with pending usage fails, `gchat` retries once after 500 ms. Subsequent saves include any events still pending in memory. Clearing usage history also discards pending events.

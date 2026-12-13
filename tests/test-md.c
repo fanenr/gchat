@@ -809,6 +809,49 @@ image_timeout (void)
 }
 
 static void
+remote_image_policy (void)
+{
+  const gchar *url = "https://127.0.0.1:1/image.png";
+  md_set_auto_load_images (FALSE);
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (md_image_widget (url, "test", TRUE));
+  GtkWidget *button = gtk_widget_get_first_child (box);
+  g_assert_true (GTK_IS_BUTTON (button));
+  g_assert_cmpstr (gtk_widget_get_tooltip_text (button), ==, url);
+  const gchar *label = gtk_button_get_label (GTK_BUTTON (button));
+  g_assert_nonnull (strstr (label, "test"));
+  GtkWidget *caption = gtk_button_get_child (GTK_BUTTON (button));
+  g_assert_cmpint (gtk_label_get_ellipsize (GTK_LABEL (caption)), ==,
+                   PANGO_ELLIPSIZE_NONE);
+  g_autoptr (GtkWidget) long_alt = g_object_ref_sink (md_image_widget (
+      url, "A detailed description of a trail along the coast", TRUE));
+  GtkWidget *wide = gtk_widget_get_first_child (long_alt);
+  GtkWidget *child = gtk_button_get_child (GTK_BUTTON (wide));
+  g_assert_cmpint (gtk_label_get_ellipsize (GTK_LABEL (child)), ==,
+                   PANGO_ELLIPSIZE_END);
+  g_assert_cmpint (gtk_label_get_width_chars (GTK_LABEL (child)), >, 0);
+  gint minimum, natural;
+  gtk_widget_measure (box, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural,
+                      NULL, NULL);
+  g_assert_cmpint (minimum, ==, natural);
+  g_autoptr (GtkWidget) plain =
+      g_object_ref_sink (md_image_widget (url, "", TRUE));
+  GtkWidget *other = gtk_widget_get_first_child (plain);
+  g_assert_null (strstr (gtk_button_get_label (GTK_BUTTON (other)), "test"));
+  g_assert_null (g_object_get_data (G_OBJECT (box), "image-cancel"));
+  g_signal_emit_by_name (button, "clicked");
+  g_assert_nonnull (g_object_get_data (G_OBJECT (box), "image-cancel"));
+  md_set_auto_load_images (TRUE);
+  g_autoptr (GtkWidget) live =
+      g_object_ref_sink (md_image_widget (url, "test", FALSE));
+  g_assert_null (g_object_get_data (G_OBJECT (live), "image-cancel"));
+  g_autoptr (GtkWidget) automatic =
+      g_object_ref_sink (md_image_widget (url, "test", TRUE));
+  g_assert_nonnull (g_object_get_data (G_OBJECT (automatic), "image-cancel"));
+  md_set_auto_load_images (FALSE);
+}
+
+static void
 image_cancel_on_destroy (void)
 {
   GtkWidget *widget = g_object_ref_sink (
@@ -1121,6 +1164,127 @@ stream_unclosed_code_finish (void)
   g_assert_cmpstr (copied, ==, "int x = 1;\n");
   clear_box (box);
   g_assert_cmpuint (md_code_buffer_count (), ==, 0);
+}
+
+static void
+stream_block_parity (void)
+{
+  static const gchar *const cases[] = {
+    "<pre>\nalpha\n\n**beta**\n</pre>\n",
+    "<PRE class='demo'>\n\n- a\n- b\n</PRE>\n",
+    "<!-- first\n\nsecond -->\n",
+    "1. [x] first\n2. second\n3. third\n",
+    "```c\nabc",
+    "  ```c\n  abc  ",
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      const gchar *text = cases[i];
+      g_autoptr (GtkWidget) ref =
+          g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+      md_render (GTK_BOX (ref), text);
+      GtkWidget *expected = gtk_widget_get_first_child (ref);
+      g_assert_null (gtk_widget_get_next_sibling (expected));
+      for (gsize step = 1; step <= 9; step += 4)
+        {
+          g_autoptr (GtkWidget) box =
+              g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+          MdStream *stream = md_stream_new (GTK_BOX (box));
+          for (gsize pos = step; pos < strlen (text); pos += step)
+            md_stream_update (stream, text, pos, TRUE);
+          md_stream_finish (stream, text);
+          GtkWidget *actual = gtk_widget_get_first_child (box);
+          g_assert_nonnull (actual);
+          g_assert_null (gtk_widget_get_next_sibling (actual));
+          if (GTK_IS_TEXT_VIEW (expected))
+            {
+              g_assert_true (GTK_IS_TEXT_VIEW (actual));
+              g_autofree gchar *list = text_view_content (actual);
+              g_autofree gchar *full = text_view_content (expected);
+              g_assert_cmpstr (list, ==, full);
+              g_assert_nonnull (strstr (list, "2. second\n3. third"));
+            }
+          else
+            {
+              g_assert_true (gtk_widget_has_css_class (actual, "code-card"));
+              g_autofree gchar *code =
+                  md_code_card_copy_text (code_card_copy_button (actual));
+              g_autofree gchar *full =
+                  md_code_card_copy_text (code_card_copy_button (expected));
+              g_assert_cmpstr (code, ==, full);
+            }
+        }
+    }
+}
+
+/* Compare both the displayed prose and the exact bytes copied from cards. */
+static void
+assert_same_blocks (GtkWidget *actual,
+                    GtkWidget *expected)
+{
+  GtkWidget *a = gtk_widget_get_first_child (actual);
+  GtkWidget *b = gtk_widget_get_first_child (expected);
+  while (b != NULL)
+    {
+      g_assert_nonnull (a);
+      g_assert_true (G_OBJECT_TYPE (a) == G_OBJECT_TYPE (b));
+      gboolean prose = GTK_IS_TEXT_VIEW (b);
+      g_autofree gchar *left = prose
+          ? text_view_content (a)
+          : md_code_card_copy_text (code_card_copy_button (a));
+      g_autofree gchar *right = prose
+          ? text_view_content (b)
+          : md_code_card_copy_text (code_card_copy_button (b));
+      g_assert_cmpstr (left, ==, right);
+      a = gtk_widget_get_next_sibling (a);
+      b = gtk_widget_get_next_sibling (b);
+    }
+  g_assert_null (a);
+}
+
+static void
+stream_html_boundaries (void)
+{
+  static const struct
+  {
+    const gchar *prefix;
+    const gchar *tail;
+  } cases[] = {
+    { "    <pre>\n\nfirst\n\n", "second\n" },
+    { "\t<!-- demo\n\nfirst\n\n", "second\n" },
+    { "first\n\n", "<pre>\ntext\n\n**literal\n" },
+    { "first\n\n", "   <pre>\n\nnot prose\n" },
+    { "> <pre>\n> raw\n\nfirst\n\n", "second\n" },
+    { "> <!DOCTYPE html\n> example\n> >\n\n", "after\n" },
+    { "", "> <!DOCTYPE html\n> **literal\n" },
+    { "- <pre>\n  raw\n\nfirst\n\n", "second\n" },
+    { "first\n\n<pre>\nraw\n</pre>\n\n", "<!-- next\n\nraw\n" },
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      g_autofree gchar *text = g_strconcat (cases[i].prefix, cases[i].tail,
+                                            NULL);
+      g_autoptr (GtkWidget) ref =
+          g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+      md_render (GTK_BOX (ref), text);
+      gsize len = strlen (text);
+      const gsize steps[] = { 1, 5, len };
+      for (guint j = 0; j < G_N_ELEMENTS (steps); j++)
+        {
+          g_test_message ("case %u, step %zu", i, steps[j]);
+          g_autoptr (GtkWidget) box =
+              g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+          MdStream *stream = md_stream_new (GTK_BOX (box));
+          for (gsize n = steps[j]; n < len; n += steps[j])
+            md_stream_update (stream, text, n, TRUE);
+          md_stream_update (stream, text, len, TRUE);
+          g_assert_cmpuint (md_stream_committed (stream), ==,
+                            strlen (cases[i].prefix));
+          assert_same_blocks (box, ref);
+          md_stream_finish (stream, text);
+          assert_same_blocks (box, ref);
+        }
+    }
 }
 
 static void
@@ -1657,6 +1821,7 @@ main (int    argc,
   g_test_add_func ("/markdown/image/pixel-limit", image_pixel_limit);
   g_test_add_func ("/markdown/image/timeout", image_timeout);
   g_test_add_func ("/markdown/image/cancel", image_cancel_on_destroy);
+  g_test_add_func ("/markdown/image/policy", remote_image_policy);
   g_test_add_func ("/markdown/language-aliases", language_aliases);
   g_test_add_func ("/markdown/code-buffers-released", code_buffers_released);
   g_test_add_func ("/markdown/open-scopes-released", open_scopes_released);
@@ -1672,6 +1837,8 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/unclosed-code-finish",
                    stream_unclosed_code_finish);
   g_test_add_func ("/markdown/tight-list-after-card", tight_list_after_card);
+  g_test_add_func ("/markdown/stream/block-parity", stream_block_parity);
+  g_test_add_func ("/markdown/stream/html-boundaries", stream_html_boundaries);
   g_test_add_func ("/markdown/stream/edge-cases", stream_edge_cases);
   return g_test_run ();
 }

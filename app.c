@@ -444,13 +444,7 @@ search_preview (Chat   *chat,
       return g_strdup ("");
     }
   if (!chat->messages_loaded)
-    {
-      if (chat->message_count == 0 || app->db == NULL)
-        return NULL;
-      g_autofree gchar *matched =
-          store_search_message (app->db, chat->id, regex);
-      return matched != NULL ? format_search_excerpt (matched, regex) : NULL;
-    }
+    return NULL;
   for (guint i = 0; i < chat->messages->len; i++)
     {
       const Message *msg = g_ptr_array_index (chat->messages, i);
@@ -714,7 +708,9 @@ delete_chat (const gchar *id)
     {
       if (g_str_equal (((Chat *) g_ptr_array_index (app->chats, index))->id,
                        id))
-        break;
+        {
+          break;
+        }
     }
   if (index == app->chats->len)
     return;
@@ -838,17 +834,10 @@ sidebar_chat_row (Chat        *chat,
   return row;
 }
 
-void
-rebuild_sidebar (void)
+static void
+show_sidebar (GHashTable *matches)
 {
   app->syncing = TRUE;
-  g_autofree gchar *query = g_strstrip (
-      g_strdup (gtk_editable_get_text (GTK_EDITABLE (app->search))));
-  g_autofree gchar *pattern = g_regex_escape_string (query, -1);
-  g_autoptr (GRegex) regex =
-      *query
-          ? g_regex_new (pattern, G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, NULL)
-          : NULL;
   GtkWidget *child = gtk_widget_get_first_child (app->sidebar_list);
   while (child != NULL)
     {
@@ -880,9 +869,9 @@ rebuild_sidebar (void)
   for (guint i = 0; i < sorted->len; i++)
     {
       Chat *chat = g_array_index (sorted, Chat *, i);
-      g_autofree gchar *preview =
-          regex != NULL ? search_preview (chat, regex) : NULL;
-      if (regex != NULL && preview == NULL)
+      const gchar *preview =
+          matches != NULL ? g_hash_table_lookup (matches, chat->id) : NULL;
+      if (matches != NULL && preview == NULL)
         continue;
 
       const gchar *label_text =
@@ -902,6 +891,181 @@ rebuild_sidebar (void)
   if (current_row != NULL)
     gtk_list_box_select_row (GTK_LIST_BOX (app->sidebar_list), current_row);
   app->syncing = FALSE;
+}
+
+typedef struct
+{
+  gchar      *path;
+  gchar      *query;
+  GRegex     *regex;
+  GPtrArray  *ids;
+  GHashTable *matches;
+} SidebarSearch;
+
+static void
+sidebar_search_free (gpointer data)
+{
+  SidebarSearch *search = data;
+  g_free (search->path);
+  g_free (search->query);
+  g_regex_unref (search->regex);
+  g_ptr_array_unref (search->ids);
+  g_hash_table_unref (search->matches);
+  g_free (search);
+}
+
+static void
+cancel_search (void)
+{
+  g_clear_handle_id (&app->search_restart_source, g_source_remove);
+  if (app->search_cancel != NULL)
+    g_cancellable_cancel (app->search_cancel);
+  g_clear_object (&app->search_cancel);
+}
+
+static gboolean
+restart_search (gpointer data G_GNUC_UNUSED)
+{
+  app->search_restart_source = 0;
+  rebuild_sidebar ();
+  return G_SOURCE_REMOVE;
+}
+
+/* A rollback-journal writer needs all readers to release their locks at
+   commit. Resume the current filter only after the write has finished. */
+void
+pause_search_for_write (void)
+{
+  if (app->search_cancel == NULL)
+    return;
+  cancel_search ();
+  if (!app->preparing_close && !app->closing)
+    app->search_restart_source = g_idle_add (restart_search, NULL);
+}
+
+static gint
+search_cancelled (gpointer data)
+{
+  return g_cancellable_is_cancelled (data);
+}
+
+static void
+search_session (SidebarSearch *search,
+                sqlite3       *db,
+                const gchar   *id)
+{
+  g_autofree gchar *body = store_search_message (db, id, search->regex);
+  if (body != NULL)
+    {
+      gchar *preview = format_search_excerpt (body, search->regex);
+      g_hash_table_insert (search->matches, g_strdup (id), preview);
+    }
+}
+
+/* Never share the writer or live chat pointers with the search thread. */
+static void
+search_history (GTask        *task,
+                gpointer      source G_GNUC_UNUSED,
+                gpointer      data,
+                GCancellable *cancel)
+{
+  SidebarSearch *search = data;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (sqlite3) db = store_open_reader (search->path, &error);
+  if (db == NULL)
+    {
+      g_task_return_error (task, g_steal_pointer (&error));
+      return;
+    }
+  sqlite3_busy_timeout (db, 250);
+  sqlite3_progress_handler (db, 1000, search_cancelled, cancel);
+  for (guint i = 0; i < search->ids->len; i++)
+    {
+      if (g_cancellable_is_cancelled (cancel))
+        break;
+      const gchar *id = g_ptr_array_index (search->ids, i);
+      search_session (search, db, id);
+    }
+  g_task_return_boolean (task, TRUE);
+}
+
+static void
+search_done (GObject      *source G_GNUC_UNUSED,
+             GAsyncResult *result,
+             gpointer      data G_GNUC_UNUSED)
+{
+  GTask *task = G_TASK (result);
+  if (app == NULL || app->closing ||
+      app->search_cancel != g_task_get_cancellable (task))
+    {
+      return;
+    }
+  g_clear_object (&app->search_cancel);
+  SidebarSearch *search = g_task_get_task_data (task);
+  const gchar *current = gtk_editable_get_text (GTK_EDITABLE (app->search));
+  if (!g_str_equal (current, search->query))
+    return;
+  g_autoptr (GError) error = NULL;
+  if (!g_task_propagate_boolean (task, &error))
+    app_toast (error->message);
+  show_sidebar (search->matches);
+}
+
+void
+rebuild_sidebar (void)
+{
+  cancel_search ();
+  if (app->preparing_close || app->closing)
+    return;
+  const gchar *text = gtk_editable_get_text (GTK_EDITABLE (app->search));
+  g_autofree gchar *query = g_strstrip (g_strdup (text));
+  g_autofree gchar *pattern = g_regex_escape_string (query, -1);
+  g_autoptr (GRegex) regex = *query
+      ? g_regex_new (pattern, G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, NULL)
+      : NULL;
+  if (regex == NULL)
+    {
+      show_sidebar (NULL);
+      return;
+    }
+
+  SidebarSearch *search = g_new0 (SidebarSearch, 1);
+  search->query = g_strdup (text);
+  search->regex = g_steal_pointer (&regex);
+  search->ids = g_ptr_array_new_with_free_func (g_free);
+  search->matches = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                           g_free);
+  for (guint i = 0; i < app->chats->len; i++)
+    {
+      Chat *chat = g_ptr_array_index (app->chats, i);
+      gchar *preview = search_preview (chat, search->regex);
+      if (preview != NULL)
+        g_hash_table_insert (search->matches, g_strdup (chat->id), preview);
+      else if (!chat->messages_loaded && chat->message_count > 0)
+        g_ptr_array_add (search->ids, g_strdup (chat->id));
+    }
+  const gchar *path = app->db != NULL
+      ? sqlite3_db_filename (app->db, "main")
+      : NULL;
+  if (path == NULL || !*path || search->ids->len == 0)
+    {
+      /* A new connection cannot see a private in-memory database. */
+      for (guint i = 0; app->db != NULL && i < search->ids->len; i++)
+        {
+          const gchar *id = g_ptr_array_index (search->ids, i);
+          search_session (search, app->db, id);
+        }
+      show_sidebar (search->matches);
+      sidebar_search_free (search);
+      return;
+    }
+  show_sidebar (search->matches);
+  search->path = g_strdup (path);
+  app->search_cancel = g_cancellable_new ();
+  g_autoptr (GTask) task =
+      g_task_new (NULL, app->search_cancel, search_done, NULL);
+  g_task_set_task_data (task, search, sidebar_search_free);
+  g_task_run_in_thread (task, search_history);
 }
 
 static void
@@ -987,6 +1151,11 @@ void
 on_model_choice (GtkButton *button G_GNUC_UNUSED,
                  gpointer   value)
 {
+  if (!g_str_equal (app->model, value))
+    {
+      for (guint i = 0; i < app->chats->len; i++)
+        reset_token_estimate (g_ptr_array_index (app->chats, i));
+    }
   select_choice (&app->model, value);
 }
 
@@ -1290,20 +1459,53 @@ on_input_changed (GtkTextBuffer *buffer,
   if (app == NULL || app->closing)
     return;
   app->append_kill = FALSE;
-  if (!app->restoring_input)
-    {
-      GtkTextIter start, end;
-      gtk_text_buffer_get_bounds (buffer, &start, &end);
-      gchar **draft = app->chat->edit_from == G_MAXUINT ? &app->chat->draft
-                                                        : &app->chat->edit_text;
-      g_free (*draft);
-      *draft = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
-      app->chat->dirty = TRUE;
-      if (app->draft_save_source)
-        g_source_remove (app->draft_save_source);
-      app->draft_save_source = g_timeout_add (750, save_drafts, NULL);
-    }
-  refresh_input (!app->restoring_input);
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds (buffer, &start, &end);
+  gchar **draft = app->chat->edit_from == G_MAXUINT ? &app->chat->draft
+                                                    : &app->chat->edit_text;
+  g_free (*draft);
+  *draft = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+  app->chat->dirty = TRUE;
+  g_clear_handle_id (&app->draft_save_source, g_source_remove);
+  app->draft_save_source = g_timeout_add (750, save_drafts, NULL);
+  refresh_input (TRUE);
+}
+
+static void
+connect_input_buffer (GtkTextBuffer *buffer)
+{
+  g_signal_connect (buffer, "changed", G_CALLBACK (on_input_changed), NULL);
+  g_signal_connect (buffer, "mark-set", G_CALLBACK (on_input_mark_set), NULL);
+}
+
+void
+restore_input (void)
+{
+  if (app->image_cancel != NULL)
+    g_cancellable_cancel (app->image_cancel);
+  g_clear_object (&app->image_cancel);
+
+  /* GTK pastes asynchronously into the original buffer. Detach it before
+     changing drafts so even a late paste cannot update the new draft. */
+  GtkTextView *view = GTK_TEXT_VIEW (app->input);
+  GtkTextBuffer *old = gtk_text_view_get_buffer (view);
+  g_signal_handlers_disconnect_by_func (old, on_input_changed, NULL);
+  g_signal_handlers_disconnect_by_func (old, on_input_mark_set, NULL);
+  gtk_text_view_reset_im_context (view);
+  app->preedit = FALSE;
+  app->append_kill = FALSE;
+  gboolean editing = app->chat->edit_from != G_MAXUINT;
+  g_autoptr (GtkTextBuffer) buffer = gtk_text_buffer_new (NULL);
+  gtk_text_buffer_set_text (
+      buffer, editing ? app->chat->edit_text : app->chat->draft, -1);
+  GtkTextIter end;
+  gtk_text_buffer_get_end_iter (buffer, &end);
+  gtk_text_buffer_place_cursor (buffer, &end);
+  gtk_text_view_set_buffer (view, buffer);
+  connect_input_buffer (buffer);
+  gtk_widget_set_visible (app->edit_bar, editing);
+  refresh_images ();
+  refresh_input (FALSE);
 }
 
 static void
@@ -1322,12 +1524,14 @@ on_frame_width (GObject    *frame G_GNUC_UNUSED,
 void
 cancel_ui_updates (void)
 {
+  cancel_search ();
   cancel_stream_update ();
   clear_reflow_timers ();
   stop_preserve_scroll ();
   clear_deferred_jump ();
   g_clear_handle_id (&app->earlier_load_source, g_source_remove);
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
+  g_clear_handle_id (&app->usage_retry_source, g_source_remove);
   stick_stop_smooth (&app->chat_stick);
   g_clear_handle_id (&app->chat_stick.scroll_source, g_source_remove);
   g_clear_handle_id (&app->input_stick.scroll_source, g_source_remove);
@@ -1347,6 +1551,10 @@ on_close (GtkWindow *window G_GNUC_UNUSED,
 {
   if (app->closing)
     return FALSE;
+  if (app->preparing_close)
+    return TRUE;
+  app->preparing_close = TRUE;
+  cancel_search ();
   if (app->cancel != NULL)
     g_cancellable_cancel (app->cancel);
   if (app->image_cancel != NULL)
@@ -1357,8 +1565,13 @@ on_close (GtkWindow *window G_GNUC_UNUSED,
     end_encoding ();
   else
     flush_stream ();
-  if (!save_session ())
-    return TRUE; /* The draft is still in memory; do not lose it on a close. */
+  gboolean saved = save_session ();
+  app->preparing_close = FALSE;
+  if (!saved)
+    {
+      rebuild_sidebar ();
+      return TRUE;
+    }
   app->closing = TRUE;
   cancel_ui_updates ();
   g_queue_clear_full (&app->pending_toasts, g_object_unref);
@@ -1683,9 +1896,7 @@ build_content (void)
                     NULL);
   g_signal_connect (input_adj, "value-changed",
                     G_CALLBACK (on_input_value_changed), NULL);
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
-  g_signal_connect (buffer, "changed", G_CALLBACK (on_input_changed), NULL);
-  g_signal_connect (buffer, "mark-set", G_CALLBACK (on_input_mark_set), NULL);
+  connect_input_buffer (gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input)));
   g_signal_connect (app->input_frame, "notify::width",
                     G_CALLBACK (on_frame_width), NULL);
 
@@ -1826,13 +2037,14 @@ on_close_action (GSimpleAction *action G_GNUC_UNUSED,
   gtk_window_close (GTK_WINDOW (app->window));
 }
 
-static void
+void
 on_quit_action (GSimpleAction *action G_GNUC_UNUSED,
                 GVariant      *param G_GNUC_UNUSED,
                 gpointer       data G_GNUC_UNUSED)
 {
-  g_application_quit (G_APPLICATION (gtk_window_get_application (
-      GTK_WINDOW (app->window))));
+  /* GApplication::shutdown cannot veto a quit or wait for held tasks. */
+  if (!app->closing && !on_close (GTK_WINDOW (app->window), NULL))
+    gtk_window_destroy (GTK_WINDOW (app->window));
 }
 
 static void
@@ -1960,6 +2172,8 @@ gchat_main (int     argc,
   store_cleanup_images (db, path);
   app = g_new0 (App, 1);
   app->db = g_steal_pointer (&db);
+  /* Allow an in-progress read of an inactive session to release its lock. */
+  sqlite3_busy_timeout (app->db, 250);
   app->deleted_chat_ids = g_ptr_array_new_with_free_func (g_free);
   app->answer = g_string_new (NULL);
   app->reasoning = g_string_new (NULL);
@@ -1970,6 +2184,8 @@ gchat_main (int     argc,
   app->confirm_delete_chat = load_enabled_preference ("confirm_delete_chat");
   app->web_enabled = load_disabled_preference ("web_enabled");
   app->latest_reminder = load_disabled_preference ("latest_reminder");
+  app->auto_load_images = load_disabled_preference ("auto_load_images");
+  md_set_auto_load_images (app->auto_load_images);
   app->auto_compact = load_disabled_preference ("auto_compact");
   app->context_threshold = load_context_threshold ();
   app->context_keep_turns = load_context_keep_turns ();
@@ -2040,6 +2256,7 @@ gchat_main (int     argc,
   g_clear_pointer (&app->retry_last, message_unref);
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);
+  g_clear_pointer (&app->pending_usage, g_ptr_array_unref);
   sqlite3_close (app->db);
   g_string_free (app->answer, TRUE);
   g_string_free (app->reasoning, TRUE);

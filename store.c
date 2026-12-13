@@ -86,6 +86,7 @@ message_copy (const Message *msg)
   copy->annotations = g_strdup (msg->annotations);
   copy->server_tool_calls = g_strdup (msg->server_tool_calls);
   copy->truncated = msg->truncated;
+  copy->interrupted = msg->interrupted;
   copy->has_usage = msg->has_usage;
   if (msg->has_usage)
     {
@@ -310,10 +311,26 @@ db_finish (sqlite3  *db,
   return FALSE;
 }
 
+#define SCHEMA_VERSION 1
+
 static gboolean
-create_v1 (sqlite3 *db,
-           GError **error)
+ensure_schema (sqlite3 *db,
+               GError **error)
 {
+  gint version;
+  if (!db_read_int (db, "PRAGMA user_version", &version, error))
+    return FALSE;
+  if (version == SCHEMA_VERSION)
+    return TRUE;
+  if (version != 0)
+    {
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                   _ ("Unsupported conversation database version %d "
+                      "(maximum supported: %d)"),
+                   version, SCHEMA_VERSION);
+      return FALSE;
+    }
+
   gint occupied;
   if (!db_read_int (db,
                     "SELECT EXISTS(SELECT 1 FROM sqlite_schema"
@@ -365,6 +382,8 @@ create_v1 (sqlite3 *db,
       "  CHECK (usage_completion IS NULL OR usage_completion >= 0),"
       " usage_reasoning INTEGER"
       "  CHECK (usage_reasoning IS NULL OR usage_reasoning >= 0),"
+      " truncated INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)),"
+      " interrupted INTEGER NOT NULL DEFAULT 0 CHECK (interrupted IN (0, 1)),"
       " PRIMARY KEY (chat_id, idx)"
       ") STRICT;"
       "CREATE TABLE session_state ("
@@ -386,52 +405,9 @@ create_v1 (sqlite3 *db,
       " reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0)"
       ") STRICT;"
       "CREATE INDEX usage_events_created ON usage_events (created);"
-      "CREATE INDEX usage_events_chat_id ON usage_events (chat_id);",
+      "CREATE INDEX usage_events_chat_id ON usage_events (chat_id);"
+      "PRAGMA user_version = " G_STRINGIFY (SCHEMA_VERSION),
       error);
-}
-
-static gboolean
-upgrade_v1_to_v2 (sqlite3 *db,
-                  GError **error)
-{
-  return db_exec (
-      db,
-      "ALTER TABLE messages ADD COLUMN truncated"
-      " INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1));",
-      error);
-}
-
-static gboolean
-upgrade_schema (sqlite3 *db,
-                GError **error)
-{
-  /* The slot number is the version the step expects on entry. */
-  static gboolean (*const upgrades[]) (sqlite3 *, GError **) = {
-    create_v1,
-    upgrade_v1_to_v2,
-  };
-  const gint latest = G_N_ELEMENTS (upgrades);
-  gint version;
-  if (!db_read_int (db, "PRAGMA user_version", &version, error))
-    return FALSE;
-  if (version < 0 || version > latest)
-    {
-      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                   _ ("Unsupported conversation database version %d "
-                      "(maximum supported: %d)"),
-                   version, latest);
-      return FALSE;
-    }
-  if (version == latest)
-    return TRUE;
-
-  for (; version < latest; version++)
-    {
-      if (!upgrades[version] (db, error))
-        return FALSE;
-    }
-  g_autofree gchar *sql = g_strdup_printf ("PRAGMA user_version = %d", latest);
-  return db_exec (db, sql, error);
 }
 
 sqlite3 *
@@ -456,7 +432,7 @@ store_open (const gchar *path,
       return NULL;
     }
   if (!db_exec (db, "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE", error) ||
-      !db_finish (db, upgrade_schema (db, error), error))
+      !db_finish (db, ensure_schema (db, error), error))
     {
       return NULL;
     }
@@ -466,6 +442,32 @@ file_error:
   g_set_error (error, G_FILE_ERROR, g_file_error_from_errno (errno),
                "%s: %s", path, g_strerror (errno));
   return NULL;
+}
+
+sqlite3 *
+store_open_reader (const gchar *path,
+                   GError     **error)
+{
+  g_autoptr (sqlite3) db = NULL;
+#ifdef __APPLE__
+  /* With a read-only descriptor holding a shared lock, macOS SQLite can
+     fail the writer's BEGIN IMMEDIATE with SQLITE_IOERR_LOCK (EBADF).
+     Restrict the connection at the SQL level instead. */
+  gint flags = SQLITE_OPEN_READWRITE;
+#else
+  gint flags = SQLITE_OPEN_READONLY;
+#endif
+  gint rc = sqlite3_open_v2 (path, &db, flags, NULL);
+  if (rc != SQLITE_OK)
+    {
+      db_error (db, rc, error);
+      return NULL;
+    }
+#ifdef __APPLE__
+  if (!db_exec (db, "PRAGMA query_only = ON", error))
+    return NULL;
+#endif
+  return g_steal_pointer (&db);
 }
 
 static gboolean
@@ -781,7 +783,7 @@ read_messages (sqlite3     *db,
       db, "SELECT idx, role, content, reasoning, duration, latest_reminder,"
           " images, annotations, server_tool_calls, usage_model, usage_prompt,"
           " usage_cache_hit, usage_cache_miss, usage_completion,"
-          " usage_reasoning, truncated"
+          " usage_reasoning, truncated, interrupted"
           " FROM messages WHERE chat_id = ? ORDER BY idx",
       error);
   if (stmt == NULL)
@@ -881,18 +883,23 @@ read_messages (sqlite3     *db,
           msg->has_usage = TRUE;
         }
 
-      if (sqlite3_column_type (stmt, 15) != SQLITE_INTEGER)
+      if (sqlite3_column_type (stmt, 15) != SQLITE_INTEGER ||
+          sqlite3_column_type (stmt, 16) != SQLITE_INTEGER)
         {
           invalid_data (error);
           return NULL;
         }
       gint64 truncated = sqlite3_column_int64 (stmt, 15);
-      if ((truncated != 0 && truncated != 1) || (truncated != 0 && user))
+      gint64 interrupted = sqlite3_column_int64 (stmt, 16);
+      if ((truncated != 0 && truncated != 1) ||
+          (interrupted != 0 && interrupted != 1) ||
+          (user && (truncated || interrupted)))
         {
           invalid_data (error);
           return NULL;
         }
       msg->truncated = truncated != 0;
+      msg->interrupted = interrupted != 0;
 
       g_ptr_array_add (messages, g_steal_pointer (&msg));
       expected++;
@@ -988,8 +995,11 @@ write_message_row (sqlite3_stmt  *stmt,
                    const Message *msg,
                    GError       **error)
 {
-  if (msg->truncated && msg->role != MESSAGE_ROLE_ASSISTANT)
-    return invalid_data (error);
+  if ((msg->truncated || msg->interrupted) &&
+      msg->role != MESSAGE_ROLE_ASSISTANT)
+    {
+      return invalid_data (error);
+    }
   g_autofree gchar *images = images_to_text (msg->images);
   gboolean has_duration = msg->duration > 0 ||
                           (msg->reasoning != NULL && *msg->reasoning);
@@ -1040,8 +1050,11 @@ write_message_row (sqlite3_stmt  *stmt,
             return db_error (sqlite3_db_handle (stmt), rc, error);
         }
     }
-  if ((rc = sqlite3_bind_int (stmt, 17, msg->truncated ? 1 : 0)) != SQLITE_OK)
-    return db_error (sqlite3_db_handle (stmt), rc, error);
+  if ((rc = sqlite3_bind_int (stmt, 17, !!msg->truncated)) != SQLITE_OK ||
+      (rc = sqlite3_bind_int (stmt, 18, !!msg->interrupted)) != SQLITE_OK)
+    {
+      return db_error (sqlite3_db_handle (stmt), rc, error);
+    }
   return write_row (stmt, error);
 }
 
@@ -1056,7 +1069,7 @@ write_chat (sqlite3_stmt *stmt,
   if ((rc = bind_text (stmt, 1, chat->id)) != SQLITE_OK ||
       (rc = bind_text (stmt, 2, chat->title)) != SQLITE_OK ||
       (rc = sqlite3_bind_int64 (stmt, 3, chat->created)) != SQLITE_OK ||
-      (rc = sqlite3_bind_int (stmt, 4, chat->pinned)) != SQLITE_OK ||
+      (rc = sqlite3_bind_int (stmt, 4, !!chat->pinned)) != SQLITE_OK ||
       (rc = bind_text (stmt, 5, chat->draft)) != SQLITE_OK ||
       (rc = bind_text (stmt, 6, draft_images)) != SQLITE_OK ||
       (rc = chat->edit_from == G_MAXUINT
@@ -1136,9 +1149,10 @@ write_changes (sqlite3     *db,
                       " reasoning, duration, latest_reminder, images,"
                       " annotations, server_tool_calls, usage_model,"
                       " usage_prompt, usage_cache_hit, usage_cache_miss,"
-                      " usage_completion, usage_reasoning, truncated)"
+                      " usage_completion, usage_reasoning, truncated,"
+                      " interrupted)"
                       " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                      " ?)"
+                      " ?, ?)"
                       " ON CONFLICT(chat_id, idx) DO UPDATE SET"
                       " role=excluded.role, content=excluded.content,"
                       " reasoning=excluded.reasoning,"
@@ -1153,7 +1167,8 @@ write_changes (sqlite3     *db,
                       " usage_cache_miss=excluded.usage_cache_miss,"
                       " usage_completion=excluded.usage_completion,"
                       " usage_reasoning=excluded.usage_reasoning,"
-                      " truncated=excluded.truncated",
+                      " truncated=excluded.truncated,"
+                      " interrupted=excluded.interrupted",
                   error);
             }
           if (upsert_msg == NULL)
@@ -1225,6 +1240,7 @@ gboolean
 store_save (sqlite3     *db,
             GPtrArray   *chats,
             GPtrArray   *deleted_ids,
+            GPtrArray   *pending_usage,
             const gchar *current_id,
             const gchar *model,
             const gchar *effort,
@@ -1236,6 +1252,14 @@ store_save (sqlite3     *db,
     return FALSE;
   gboolean ok = write_changes (db, chats, deleted_ids, current_id, model,
                                effort, error);
+  if (pending_usage != NULL)
+    {
+      for (guint i = 0; ok && i < pending_usage->len; i++)
+        {
+          const UsageRecord *record = g_ptr_array_index (pending_usage, i);
+          ok = store_record_usage (db, record, error);
+        }
+    }
   if (!db_finish (db, ok, error))
     return FALSE;
   for (guint i = 0; i < chats->len; i++)
@@ -1252,6 +1276,8 @@ store_save (sqlite3     *db,
       chat->messages_dirty_from = G_MAXUINT;
     }
   g_ptr_array_set_size (deleted_ids, 0);
+  if (pending_usage != NULL)
+    g_ptr_array_set_size (pending_usage, 0);
   return TRUE;
 }
 

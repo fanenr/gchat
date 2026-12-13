@@ -84,6 +84,7 @@ teardown (void)
   g_clear_pointer (&app->retry_last, message_unref);
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);
+  g_clear_pointer (&app->pending_usage, g_ptr_array_unref);
   sqlite3_close (app->db);
   g_string_free (app->answer, TRUE);
   g_string_free (app->reasoning, TRUE);
@@ -242,8 +243,7 @@ sse_stream (gconstpointer data)
       ? ": keep-alive\r\nevent: message\r\n"
         "data: {\"choices\":\r\ndata\r\n"
         "data:[{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\r\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\r\n\r\n"
+        "data:   \r\n\r\n"
         "data: {\"choices\":[{\"delta\":{\"content\":\"!\"}}]}\r\n\r\n"
         "data: [DONE]\r\n\r\n"
         "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\r\n\r\n"
@@ -267,6 +267,7 @@ sse_stream (gconstpointer data)
   const Message *reply = g_ptr_array_index (app->chat->messages, 2);
   g_assert_cmpstr (reply->content, ==,
                    GPOINTER_TO_INT (data) == 0 ? "你好!" : "kept");
+  g_assert_cmpint (reply->interrupted, ==, GPOINTER_TO_INT (data) != 0);
   teardown ();
 }
 
@@ -446,7 +447,7 @@ stream_append_preserves_history (void)
 
   g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER,
                                            "follow-up question");
-  g_assert_true (commit_message (extra));
+  g_assert_true (commit_turn (extra, (ContextPrefix){ 0 }));
   g_autoptr (Message) reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
   prepare_reply_ui (reply_msg, app->chat->messages->len, FALSE);
   set_busy (TRUE);
@@ -836,6 +837,21 @@ payload_filters_reasoning (void)
 }
 
 static void
+set_summary (Chat  *chat,
+             gchar *summary,
+             guint  until,
+             guint  position)
+{
+  g_free (chat->summary);
+  chat->summary = summary;
+  chat->summary_until = until;
+  chat->summary_position = position;
+  chat->dirty = TRUE;
+  reset_token_estimate (chat);
+  invalidate_context_cache ();
+}
+
+static void
 context_payload (void)
 {
   setup ();
@@ -895,7 +911,7 @@ context_payload (void)
   g_assert_cmpuint (covered_fork->summary_position, ==, 2);
 
   app->chat->edit_from = 0;
-  g_assert_false (commit_message (extra));
+  g_assert_false (commit_turn (extra, (ContextPrefix){ 0 }));
   g_assert_cmpuint (app->chat->messages->len, ==, 4);
   g_assert_cmpuint (app->chat->edit_from, ==, 0);
   g_assert_nonnull (app->chat->summary);
@@ -1382,11 +1398,7 @@ latest_reminder_payload (void)
   g_assert_cmpstr (member_string (marker, "content"), ==, en);
   g_assert_cmpstr (member_string (json_array_get_object_element (messages, 3),
                                   "role"), ==, "user");
-  commit_message (user);
-  g_autoptr (GError) error = NULL;
-  g_assert_true (store_save (app->db, app->chats, app->deleted_chat_ids,
-                             app->chat->id, app->model, app->effort, &error));
-  g_assert_no_error (error);
+  g_assert_true (commit_turn (user, (ContextPrefix){ 0 }));
   g_autoptr (Chat) chat = reload_first_chat ();
   const Message *saved = g_ptr_array_index (chat->messages, 2);
   g_assert_cmpstr (saved->latest_reminder, ==, en);
@@ -1591,9 +1603,26 @@ image_import (void)
   g_assert_true (gdk_pixbuf_save (pixbuf, input, "png", &error, NULL));
   g_autoptr (GFile) file = g_file_new_for_path (input);
   g_autoptr (GCancellable) cancel = g_cancellable_new ();
-  g_autofree gchar *id = import_image (file, cancel, &error);
+  g_autoptr (GPtrArray) thumbs =
+      g_ptr_array_new_with_free_func (g_object_unref);
+  g_autofree gchar *id = import_image (file, cancel, thumbs, &error);
   g_assert_no_error (error);
   g_assert_nonnull (id);
+  g_assert_cmpuint (thumbs->len, ==, 1);
+  GdkTexture *thumb = g_ptr_array_index (thumbs, 0);
+  g_assert_cmpint (gdk_texture_get_width (thumb), ==, ATTACHMENT_THUMB_SIZE);
+  if (have_display)
+    {
+      g_autoptr (GtkWidget) box = g_object_ref_sink (image_widget (id, FALSE));
+      g_assert_true (GTK_IS_BOX (box));
+      g_autoptr (GtkWidget) pending =
+          g_object_ref (gtk_widget_get_first_child (box));
+      while (gtk_widget_get_first_child (box) == pending)
+        g_main_context_iteration (NULL, TRUE);
+      g_assert_true (GTK_IS_PICTURE (gtk_widget_get_first_child (box)));
+      g_autoptr (GtkWidget) hit = g_object_ref_sink (image_widget (id, FALSE));
+      g_assert_true (GTK_IS_PICTURE (hit));
+    }
   g_autofree gchar *path = image_path (id);
   g_autofree gchar *original = NULL;
   g_autofree gchar *copied = NULL;
@@ -1605,18 +1634,18 @@ image_import (void)
   g_assert_cmpint (g_stat (path, &statbuf), ==, 0);
   g_assert_cmpint (statbuf.st_mode & 0777, ==, 0600);
   g_cancellable_cancel (cancel);
-  g_autofree gchar *cancelled = import_image (file, cancel, &error);
+  g_autofree gchar *cancelled = import_image (file, cancel, NULL, &error);
   g_assert_null (cancelled);
   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
   g_clear_error (&error);
   g_assert_true (g_file_set_contents (input, "not an image", -1, NULL));
-  g_autofree gchar *invalid = import_image (file, NULL, &error);
+  g_autofree gchar *invalid = import_image (file, NULL, NULL, &error);
   g_assert_null (invalid);
   g_assert_nonnull (error);
   g_clear_error (&error);
   const gchar broken_png[] = "\x89PNG\r\n\x1a\n";
   g_assert_true (g_file_set_contents (input, broken_png, 8, NULL));
-  g_autofree gchar *broken = import_image (file, NULL, &error);
+  g_autofree gchar *broken = import_image (file, NULL, NULL, &error);
   g_assert_null (broken);
   g_assert_nonnull (error);
   g_clear_error (&error);
@@ -1624,24 +1653,43 @@ image_import (void)
       gdk_pixbuf_new (GDK_COLORSPACE_RGB, TRUE, 8, 8193, 1);
   gdk_pixbuf_fill (wide, 0xffffffff);
   g_assert_true (gdk_pixbuf_save (wide, input, "png", &error, NULL));
-  g_autofree gchar *dimensions = import_image (file, NULL, &error);
+  g_autofree gchar *dimensions = import_image (file, NULL, NULL, &error);
   g_assert_null (dimensions);
   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
   g_clear_error (&error);
   g_autofree gchar *large = g_malloc0 (IMAGE_MAX_SIZE + 1);
   g_assert_true (g_file_set_contents (input, large, IMAGE_MAX_SIZE + 1, NULL));
-  g_autofree gchar *oversize = import_image (file, NULL, &error);
+  g_autofree gchar *oversize = import_image (file, NULL, NULL, &error);
   g_assert_null (oversize);
   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NO_SPACE);
   g_clear_error (&error);
   g_autoptr (GBytes) large_bytes =
       g_bytes_new_static (large, IMAGE_MAX_SIZE + 1);
   g_autofree gchar *large_clipboard =
-      save_image_bytes (large_bytes, NULL, &error);
+      save_image_bytes (large_bytes, NULL, NULL, &error);
   g_assert_null (large_clipboard);
   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NO_SPACE);
   g_assert_cmpint (g_unlink (input), ==, 0);
   g_assert_cmpint (g_unlink (path), ==, 0);
+  if (have_display)
+    {
+      /* Missing and undecodable files share the same thumbnail geometry. */
+      g_autoptr (GtkWidget) missing =
+          g_object_ref_sink (image_widget (id, TRUE));
+      g_assert_true (GTK_IS_IMAGE (missing));
+      g_assert_true (g_file_set_contents (path, "invalid", -1, NULL));
+      g_autoptr (GtkWidget) failed =
+          g_object_ref_sink (image_widget (id, TRUE));
+      while (GTK_IS_LABEL (gtk_widget_get_first_child (failed)))
+        g_main_context_iteration (NULL, TRUE);
+      GtkWidget *icon = gtk_widget_get_first_child (failed);
+      g_assert_true (GTK_IS_IMAGE (icon));
+      gint width, height;
+      gtk_widget_get_size_request (icon, &width, &height);
+      g_assert_cmpint (width, ==, ATTACHMENT_THUMB_SIZE);
+      g_assert_cmpint (height, ==, ATTACHMENT_THUMB_SIZE);
+      g_assert_cmpint (g_unlink (path), ==, 0);
+    }
   g_autofree gchar *dir = g_path_get_dirname (path);
   g_rmdir (dir);
   teardown ();
@@ -1661,7 +1709,7 @@ message_whitespace (void)
   g_autofree gchar *text = input_message ();
   g_assert_cmpstr (text, ==, code);
   g_autoptr (Message) user_msg = new_user_message (text);
-  commit_message (user_msg);
+  commit_turn (user_msg, (ContextPrefix){ 0 });
   const Message *msg = g_ptr_array_index (app->chat->messages, 2);
   g_assert_cmpstr (msg->content, ==, code);
   teardown ();
@@ -1759,6 +1807,63 @@ new_chat_reuse (void)
 }
 
 static void
+draft_isolation (void)
+{
+  if (!setup_ui ())
+    return;
+  add_message ("user", "question two");
+  render_chat ();
+  GtkTextView *view = GTK_TEXT_VIEW (app->input);
+  g_autoptr (GtkTextBuffer) normal =
+      g_object_ref (gtk_text_view_get_buffer (view));
+  gtk_text_buffer_set_text (normal, "normal", -1);
+  on_edit_message (NULL, last_message_bubble (app->messages));
+  g_autoptr (GtkTextBuffer) edit =
+      g_object_ref (gtk_text_view_get_buffer (view));
+  gtk_text_buffer_set_text (edit, "changed two", -1);
+
+  /* Simulate a paste completing on the buffer retained by GTK. */
+  gtk_text_buffer_insert_at_cursor (normal, "late", -1);
+  g_assert_true (save_session ());
+  on_edit_message (NULL, gtk_widget_get_first_child (app->messages));
+  g_assert_cmpuint (app->chat->edit_from, ==, 2);
+  g_autoptr (Chat) saved = reload_first_chat ();
+  g_assert_cmpstr (saved->edit_text, ==, "changed two");
+  g_assert_cmpstr (saved->draft, ==, "normal");
+
+  activate_new_chat (chat_new_empty ());
+  gtk_text_buffer_insert_at_cursor (edit, "late", -1);
+  g_assert_cmpstr (app->chat->draft, ==, "");
+  g_assert_null (input_message ());
+  teardown ();
+}
+
+static void
+quit_save_failure (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  g_assert_true (save_session ());
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
+  gtk_text_buffer_set_text (buffer, "pending", -1);
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=ON", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
+  on_quit_action (NULL, NULL, NULL);
+  g_test_assert_expected_messages ();
+  g_assert_false (app->closing);
+  g_assert_true (app->chat->dirty);
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=OFF", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+  on_quit_action (NULL, NULL, NULL);
+  g_assert_true (app->closing);
+  g_autoptr (Chat) saved = reload_first_chat ();
+  g_assert_cmpstr (saved->draft, ==, "pending");
+  teardown ();
+}
+
+static void
 edit_and_fork (void)
 {
   if (!setup_ui ())
@@ -1797,7 +1902,7 @@ edit_and_fork (void)
   g_assert_nonnull (app->summary_marker);
 
   g_autoptr (Message) edited = new_user_message ("edited question two");
-  g_assert_true (commit_message (edited));
+  g_assert_true (commit_turn (edited, (ContextPrefix){ 0 }));
   g_assert_cmpuint (source->messages->len, ==, 3);
   const Message *edited_msg = g_ptr_array_index (source->messages, 2);
   g_assert_cmpstr (edited_msg->content, ==, "edited question two");
@@ -2429,11 +2534,15 @@ widget_contains_label (GtkWidget   *widget,
 {
   if (GTK_IS_LABEL (widget) &&
       g_strcmp0 (gtk_label_get_text (GTK_LABEL (widget)), text) == 0)
-    return TRUE;
+    {
+      return TRUE;
+    }
   for (GtkWidget *child = gtk_widget_get_first_child (widget); child != NULL;
        child = gtk_widget_get_next_sibling (child))
-    if (widget_contains_label (child, text))
-      return TRUE;
+    {
+      if (widget_contains_label (child, text))
+        return TRUE;
+    }
   return FALSE;
 }
 
@@ -2496,6 +2605,7 @@ open_settings_dialog (AdwDialog **dialog_out)
       gtk_builder_get_object (builder, "settings_dialog"));
   setup_switch_preference (builder, "auto_compact", &app->auto_compact);
   setup_switch_preference (builder, "latest_reminder", &app->latest_reminder);
+  setup_switch_preference (builder, "auto_load_images", &app->auto_load_images);
   setup_uint_preference (builder, "context_keep_turns",
                          &app->context_keep_turns);
   setup_combo_preference (builder, "language", LANGUAGES,
@@ -2528,6 +2638,13 @@ settings_preferences_and_feedback (void)
   adw_switch_row_set_active (reminder, FALSE);
   g_assert_false (app->latest_reminder);
   g_assert_false (load_disabled_preference ("latest_reminder"));
+  AdwSwitchRow *images = ADW_SWITCH_ROW (
+      gtk_builder_get_object (builder, "auto_load_images"));
+  g_assert_false (adw_switch_row_get_active (images));
+  adw_switch_row_set_active (images, TRUE);
+  g_assert_true (load_disabled_preference ("auto_load_images"));
+  adw_switch_row_set_active (images, FALSE);
+  g_assert_false (load_disabled_preference ("auto_load_images"));
 
   AdwComboRow *lang = ADW_COMBO_ROW (
       gtk_builder_get_object (builder, "language"));
@@ -2782,6 +2899,73 @@ usage_parse_and_format (void)
 }
 
 static void
+usage_lock_retry (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+
+  g_assert_true (save_session ());
+  const gchar *path = sqlite3_db_filename (app->db, "main");
+  g_autoptr (sqlite3) reader = store_open_reader (path, NULL);
+  g_assert_nonnull (reader);
+  g_assert_cmpint (sqlite3_exec (reader, "DELETE FROM messages", NULL, NULL,
+                                 NULL), ==, SQLITE_READONLY);
+  g_assert_cmpint (sqlite3_exec (reader, "BEGIN; SELECT content FROM messages",
+                                 NULL, NULL, NULL), ==, SQLITE_OK);
+
+  /* The read lock prevents COMMIT after both inserts have run. */
+  g_autofree gchar *original_id = g_strdup (app->chat->id);
+  UsageRecord summary = { 1000, original_id, "deepseek-flash", "summary",
+                          11, 0, 11, 2, 0 };
+  queue_usage (&summary);
+  g_clear_pointer (&original_id, g_free);
+  begin_reply (FALSE);
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*locked*");
+  run_sse_stream (
+      "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
+      "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,"
+      "\"completion_tokens\":3}}\n\n"
+      "data: [DONE]\n\n");
+  g_test_assert_expected_messages ();
+  g_assert_cmpuint (app->pending_usage->len, ==, 2);
+  g_assert_cmpuint (app->usage_retry_source, !=, 0);
+  UsageSummary totals = { 0 };
+  g_assert_true (store_query_usage (app->db, 0, NULL, &totals, NULL, NULL));
+  g_assert_cmpint (totals.requests, ==, 0);
+  g_assert_cmpint (sqlite3_exec (reader, "COMMIT", NULL, NULL, NULL), ==,
+                   SQLITE_OK);
+  g_clear_pointer (&reader, sqlite3_close);
+  while (app->usage_retry_source != 0)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpuint (app->pending_usage->len, ==, 0);
+  g_assert_true (save_session ());
+  g_assert_true (store_query_usage (app->db, 0, app->chat->id, &totals, NULL,
+                                    NULL));
+  g_assert_cmpint (totals.chat_requests, ==, 1);
+  g_assert_cmpint (totals.summary_requests, ==, 1);
+  g_assert_cmpint (totals.prompt_tokens, ==, 28);
+  g_autoptr (Chat) saved = reload_first_chat ();
+  Message *last = g_ptr_array_index (saved->messages, 2);
+  g_assert_cmpint (last->usage.prompt_tokens, ==, 17);
+
+  /* Regenerating replaces the reply, not the prior billable request. */
+  g_autoptr (Message) pending = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  prepare_reply_ui (pending, 2, TRUE);
+  app->cancel = g_cancellable_new ();
+  set_busy (TRUE);
+  run_sse_stream (
+      "data: {\"choices\":[{\"delta\":{\"content\":\"new\"}}]}\n\n"
+      "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20}}\n\n"
+      "data: [DONE]\n\n");
+  g_assert_cmpuint (app->chat->messages->len, ==, 3);
+  g_assert_true (store_query_usage (app->db, 0, NULL, &totals, NULL, NULL));
+  g_assert_cmpint (totals.chat_requests, ==, 2);
+  g_assert_cmpint (totals.prompt_tokens, ==, 48);
+  teardown ();
+}
+
+static void
 usage_stream_and_ui (void)
 {
   if (!setup_ui ())
@@ -2870,7 +3054,10 @@ usage_stream_and_ui (void)
   g_assert_cmpuint (page->model_rows->len, ==, 1);
 
   /* Clear usage history and verify both Settings and context update. */
+  queue_usage (&comp);
   on_clear_usage_response (NULL, "clear", dialog);
+  g_assert_cmpuint (app->pending_usage->len, ==, 0);
+  g_assert_true (save_session ());
   g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "0");
   g_assert_cmpstr (gtk_label_get_text (page->usage_total_value), ==, "0");
   g_assert_false (gtk_widget_get_sensitive (page->clear_usage));
@@ -2983,12 +3170,85 @@ windowed_and_lru (void)
   g_assert_cmpuint (loaded_inactive, <=, CHAT_RESIDENT_LIMIT);
   g_assert_false (first->messages_loaded);
 
-  g_autoptr (GRegex) re = g_regex_new ("needle-keyword-0", G_REGEX_CASELESS, 0,
-                                       NULL);
-  g_autofree gchar *preview = search_preview (first, re);
-  g_assert_nonnull (preview);
-  g_assert_nonnull (strstr (preview, "needle-keyword-0"));
+  gtk_editable_set_text (GTK_EDITABLE (app->search), "needle-keyword-1");
+  rebuild_sidebar ();
+  g_assert_nonnull (app->search_cancel);
+  gtk_editable_set_text (GTK_EDITABLE (app->search), "needle-keyword-0");
+  rebuild_sidebar ();
+  while (app->search_cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_nonnull (sidebar_row_for_chat (first));
+  g_assert_null (sidebar_row_for_chat (g_ptr_array_index (app->chats, 2)));
   g_assert_false (first->messages_loaded);
+
+  /* Without an on-disk path, use the original connection for cold rows. */
+  g_autoptr (sqlite3) disk = g_steal_pointer (&app->db);
+  rebuild_sidebar ();
+  g_assert_null (app->search_cancel);
+  g_assert_cmpint (sqlite3_open (":memory:", &app->db), ==, SQLITE_OK);
+  sqlite3_backup *backup = sqlite3_backup_init (app->db, "main", disk, "main");
+  g_assert_nonnull (backup);
+  g_assert_cmpint (sqlite3_backup_step (backup, -1), ==, SQLITE_DONE);
+  g_assert_cmpint (sqlite3_backup_finish (backup), ==, SQLITE_OK);
+  rebuild_sidebar ();
+  g_assert_null (app->search_cancel);
+  g_assert_nonnull (sidebar_row_for_chat (first));
+  g_clear_pointer (&disk, sqlite3_close);
+  teardown ();
+}
+
+static gint
+check_close_commit (gpointer data)
+{
+  gboolean *observed = data;
+  *observed = TRUE;
+  g_assert_null (app->search_cancel);
+  g_assert_cmpuint (app->search_restart_source, ==, 0);
+  return 0;
+}
+
+static void
+search_during_save (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  Chat *cold = chat_new ("cold", "archived");
+  g_ptr_array_add (app->chats, cold);
+  g_ptr_array_add (cold->messages, message_new (MESSAGE_ROLE_USER, "match"));
+  g_assert_true (save_session ());
+  chat_unload_messages (cold);
+  gtk_editable_set_text (GTK_EDITABLE (app->search), "match");
+  rebuild_sidebar ();
+  g_assert_nonnull (app->search_cancel);
+  g_autoptr (GCancellable) first = g_object_ref (app->search_cancel);
+  g_assert_true (save_session ());
+  g_assert_true (g_cancellable_is_cancelled (first));
+  while (app->search_restart_source != 0 || app->search_cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_nonnull (sidebar_row_for_chat (cold));
+
+  rebuild_sidebar ();
+  g_autoptr (GCancellable) second = g_object_ref (app->search_cancel);
+  begin_reply (FALSE);
+  g_string_assign (app->answer, "partial");
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=ON", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
+  g_assert_true (on_close (NULL, NULL));
+  g_test_assert_expected_messages ();
+  g_assert_true (g_cancellable_is_cancelled (second));
+  g_assert_nonnull (app->search_cancel);
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=OFF", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+  sqlite3_busy_timeout (app->db, 250);
+  gboolean observed = FALSE;
+  sqlite3_commit_hook (app->db, check_close_commit, &observed);
+  begin_reply (FALSE);
+  g_string_assign (app->answer, "another reply");
+  g_assert_false (on_close (NULL, NULL));
+  g_assert_true (observed);
+  sqlite3_commit_hook (app->db, NULL, NULL);
   teardown ();
 }
 
@@ -3197,7 +3457,7 @@ send_no_empty_placeholder (void)
     return;
   render_chat ();
   g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER, "question two");
-  g_assert_true (commit_message (extra));
+  g_assert_true (commit_turn (extra, (ContextPrefix){ 0 }));
   g_assert_true (save_session ());
 
   g_autoptr (Message) pending = message_new (MESSAGE_ROLE_ASSISTANT, "");
@@ -3527,7 +3787,7 @@ stale_retry_toast_ignored (void)
   /* Sending another user prompt invalidates the old toast even though the
      session still ends with a user message. */
   g_autoptr (Message) second = message_new (MESSAGE_ROLE_USER, "second prompt");
-  g_assert_true (commit_message (second));
+  g_assert_true (commit_turn (second, (ContextPrefix){ 0 }));
   render_chat ();
   g_clear_pointer (&app->api_key, g_free);
   on_retry_action (NULL, first_target, NULL);
@@ -3661,6 +3921,105 @@ balance_key_change_cancels_stale_fetch (void)
   adw_dialog_close (ADW_DIALOG (dialog));
   g_clear_object (&builder);
   soup_server_disconnect (server);
+  teardown ();
+}
+
+static void
+malformed_stream (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  begin_reply (FALSE);
+  run_sse_stream (
+      "data: {\"choices\":[{\"delta\":{\"content\":\"A\"}}]}\n\n"
+      "data: {invalid\n\n"
+      "data: {\"choices\":[{\"delta\":{\"content\":\"C\"}}]}\n\n"
+      "data: [DONE]\n\n");
+  g_autoptr (Chat) saved = reload_first_chat ();
+  Message *reply = g_ptr_array_index (saved->messages, 2);
+  g_assert_cmpstr (reply->content, ==, "A");
+  g_assert_true (reply->interrupted);
+  g_assert_false (reply->truncated);
+  render_chat ();
+  g_assert_true (widget_contains_label (
+      last_message_bubble (app->messages),
+      "The response was interrupted and may be incomplete"));
+  begin_reply (FALSE);
+  run_sse_stream ("data: not json\n\ndata: [DONE]\n\n");
+  g_assert_cmpuint (app->chat->messages->len, ==, 3);
+  g_assert_cmpuint (app->retry_active, >, 0);
+  teardown ();
+}
+
+static void
+model_calibration_reset (void)
+{
+  if (!setup_ui ())
+    return;
+  app->chat->usage_model = g_strdup (app->model);
+  app->chat->estimated_tokens = 1000;
+  app->chat->prompt_tokens = 1500;
+  on_model_choice (NULL, "deepseek-flash");
+  g_assert_cmpint (calibrated_prompt (1000), ==, 1500);
+  on_model_choice (NULL, "deepseek-v4-pro");
+  on_model_choice (NULL, "deepseek-flash");
+  g_assert_cmpint (calibrated_prompt (1000), ==, 1000);
+  teardown ();
+}
+
+static void
+send_save_failure (void)
+{
+  if (!setup_ui ())
+    return;
+  add_message ("user", "question two");
+  add_message ("assistant", "answer two");
+  render_chat ();
+  GtkTextView *view = GTK_TEXT_VIEW (app->input);
+  gtk_text_buffer_set_text (gtk_text_view_get_buffer (view), "draft", -1);
+  app->api_key = g_strdup ("test-key");
+  g_free (app->chat->title);
+  app->chat->title = g_strdup ("");
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=ON", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
+  send_message ();
+  g_test_assert_expected_messages ();
+  g_assert_false (app->busy);
+  g_assert_cmpuint (app->chat->messages->len, ==, 4);
+  g_assert_cmpstr (app->chat->title, ==, "");
+  g_assert_cmpstr (app->chat->draft, ==, "draft");
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=OFF", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+
+  GtkWidget *tail = last_message_bubble (app->messages);
+  on_edit_message (NULL, gtk_widget_get_prev_sibling (tail));
+  gtk_text_buffer_set_text (gtk_text_view_get_buffer (view), "revision", -1);
+  g_assert_true (save_session ());
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=ON", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
+  send_message ();
+  g_test_assert_expected_messages ();
+  g_assert_false (app->busy);
+  g_assert_cmpuint (app->chat->messages->len, ==, 4);
+  g_assert_cmpuint (app->chat->edit_from, ==, 2);
+  g_assert_cmpstr (app->chat->edit_text, ==, "revision");
+  g_assert_cmpstr (app->chat->draft, ==, "draft");
+  g_autoptr (Message) extra = new_user_message ("revision");
+  ContextPrefix prefix = { "new summary", 2 };
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
+  g_assert_false (commit_turn (extra, prefix));
+  g_test_assert_expected_messages ();
+  g_assert_null (app->chat->summary);
+  g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=OFF", NULL, NULL,
+                                 NULL), ==, SQLITE_OK);
+  g_assert_true (commit_turn (extra, prefix));
+  g_autoptr (Chat) saved = reload_first_chat ();
+  g_assert_cmpuint (saved->messages->len, ==, 3);
+  g_assert_cmpuint (saved->summary_position, ==, 2);
+  g_assert_cmpstr (saved->draft, ==, "draft");
   teardown ();
 }
 
@@ -3802,6 +4161,8 @@ main (int    argc,
   g_test_add_func ("/app/image-import", image_import);
   g_test_add_func ("/app/message-whitespace", message_whitespace);
   g_test_add_func ("/app/new-chat-reuse", new_chat_reuse);
+  g_test_add_func ("/app/draft-isolation", draft_isolation);
+  g_test_add_func ("/app/quit-save-failure", quit_save_failure);
   g_test_add_func ("/app/edit-and-fork", edit_and_fork);
   g_test_add_func ("/app/history-search", history_search);
   g_test_add_func ("/app/message-navigation/rows", message_navigation_rows);
@@ -3819,6 +4180,8 @@ main (int    argc,
   g_test_add_func ("/app/config-and-font-helpers", config_and_font_helpers);
   g_test_add_func ("/app/usage/parse-and-format", usage_parse_and_format);
   g_test_add_func ("/app/usage/stream-and-ui", usage_stream_and_ui);
+  g_test_add_func ("/app/usage/lock-retry", usage_lock_retry);
+  g_test_add_func ("/app/search-during-save", search_during_save);
   g_test_add_func ("/app/deferred-thought-and-copy", deferred_thought_and_copy);
   g_test_add_func ("/app/windowed-and-lru", windowed_and_lru);
   g_test_add_func ("/app/nav-jump-and-load-failure", nav_jump_and_load_failure);
@@ -3831,6 +4194,9 @@ main (int    argc,
   g_test_add_func ("/app/stale-retry-toast-ignored", stale_retry_toast_ignored);
   g_test_add_func ("/app/balance/key-change-cancels-stale-fetch",
                    balance_key_change_cancels_stale_fetch);
+  g_test_add_func ("/app/sse-stream/malformed", malformed_stream);
+  g_test_add_func ("/app/model-calibration-reset", model_calibration_reset);
+  g_test_add_func ("/app/send-save-failure", send_save_failure);
   g_test_add_data_func ("/app/sse-stream/error-empty", GINT_TO_POINTER (0),
                         sse_stream_error_event);
   g_test_add_data_func ("/app/sse-stream/error-partial", GINT_TO_POINTER (1),

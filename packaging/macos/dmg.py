@@ -60,13 +60,13 @@ def expanded(path, origin, executable):
     return Path(path)
 
 
-def render_iconset(work, iconset, svg, prefix, env):
+def render_iconset(work, iconset, svg, prefix, build_dir, env):
     renderer = work / "render-icon"
     cflags = read("pkg-config", "--cflags", "gtk4", "cairo", env=env).split()
     libs = read("pkg-config", "--libs", "gtk4", "cairo", env=env).split()
     run(
         "clang", "-Wall", "-Wextra", "-Werror",
-        "-isysroot", env["SDKROOT"],
+        "-isysroot", env["SDKROOT"], "-I", str(build_dir),
         str(HERE / "render-icon.c"), "-o", str(renderer),
         *cflags, *libs, f"-Wl,-rpath,{prefix}/lib",
         env=env,
@@ -91,7 +91,7 @@ def assemble_app(work, binary, info, svg, catalogs, prefix, env):
 
     iconset = work / "gchat.iconset"
     iconset.mkdir()
-    render_iconset(work, iconset, svg, prefix, env)
+    render_iconset(work, iconset, svg, prefix, info.parent, env)
     run("iconutil", "-c", "icns", "-o", resources / "gchat.icns", iconset)
     return app
 

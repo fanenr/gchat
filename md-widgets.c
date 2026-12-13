@@ -828,8 +828,18 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
   g_clear_handle_id (&request->timeout, g_source_remove);
   g_autoptr (GdkPixbuf) pixbuf = g_task_propagate_pointer (task, NULL);
   g_autoptr (GtkWidget) box = g_weak_ref_get (&request->widget);
-  if (pixbuf == NULL || box == NULL)
+  if (box == NULL)
     return;
+  if (pixbuf == NULL)
+    {
+      GtkWidget *child = gtk_widget_get_first_child (box);
+      if (GTK_IS_BUTTON (child))
+        {
+          gtk_widget_set_sensitive (child, TRUE);
+          app_toast (_ ("Image unavailable"));
+        }
+      return;
+    }
 
   g_autoptr (GBytes) pixels = gdk_pixbuf_read_pixel_bytes (pixbuf);
   GdkMemoryFormat format = gdk_pixbuf_get_has_alpha (pixbuf)
@@ -870,6 +880,23 @@ md_start_image_request (GtkWidget   *box,
   g_task_run_in_thread (task, image_load_thread);
 }
 
+static gboolean auto_load_images;
+
+void
+md_set_auto_load_images (gboolean enabled)
+{
+  auto_load_images = enabled;
+}
+
+static void
+load_image_clicked (GtkButton *button,
+                    GtkWidget *box)
+{
+  const gchar *url = g_object_get_data (G_OBJECT (button), "image-url");
+  gtk_widget_set_sensitive (GTK_WIDGET (button), FALSE);
+  md_start_image_request (box, url);
+}
+
 GtkWidget *
 md_image_widget (const gchar *url,
                  const gchar *alt,
@@ -878,11 +905,42 @@ md_image_widget (const gchar *url,
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
   const gchar *description = *alt != '\0' ? alt : _ ("Image");
   g_autofree gchar *fallback = g_strdup_printf ("[%s]", description);
-  gtk_box_append (GTK_BOX (box), gtk_label_new (fallback));
+  gboolean remote = fetch && md_image_url_allowed (url);
+  if (remote && !auto_load_images)
+    {
+      g_autofree gchar *label = *alt != '\0'
+          ? g_strdup_printf (_ ("Load image: %s"), alt)
+          : g_strdup (_ ("Load image"));
+      GtkWidget *button = gtk_button_new_with_label (label);
+      GtkLabel *caption =
+          GTK_LABEL (gtk_button_get_child (GTK_BUTTON (button)));
+      gtk_label_set_single_line_mode (caption, TRUE);
+      /* GtkTextView gives anchored children their minimum width. Let short
+         labels use their full width and reserve space for long ones. */
+      if (g_utf8_strlen (label, -1) > 24)
+        {
+          gtk_label_set_ellipsize (caption, PANGO_ELLIPSIZE_END);
+          gtk_label_set_width_chars (caption, 30);
+          gtk_label_set_max_width_chars (caption, 30);
+        }
+      gtk_accessible_update_property (GTK_ACCESSIBLE (button),
+                                      GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
+      gtk_widget_add_css_class (button, "flat");
+      gtk_widget_set_tooltip_text (button, url);
+      g_object_set_data_full (G_OBJECT (button), "image-url", g_strdup (url),
+                              g_free);
+      g_signal_connect_object (button, "clicked",
+                               G_CALLBACK (load_image_clicked), box, 0);
+      gtk_box_append (GTK_BOX (box), button);
+    }
+  else
+    {
+      gtk_box_append (GTK_BOX (box), gtk_label_new (fallback));
+    }
   gtk_widget_set_tooltip_text (box, description);
   g_object_set_data_full (G_OBJECT (box), "image-alt", g_strdup (description),
                           g_free);
-  if (fetch && md_image_url_allowed (url))
+  if (remote && auto_load_images)
     md_start_image_request (box, url);
   return box;
 }

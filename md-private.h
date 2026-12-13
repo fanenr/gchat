@@ -10,6 +10,8 @@
 #include <md4c.h>
 
 #define QUOTE_INDENT 14
+#define MD_RENDER_FLAGS (MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | \
+                         MD_FLAG_TASKLISTS | MD_FLAG_PERMISSIVEAUTOLINKS)
 
 typedef struct
 {
@@ -226,6 +228,7 @@ void               md_parse_into_ctx           (MdCtx            *ctx,
 G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC (MdCtx, md_ctx_clear)
 
 /* Streaming scanners (md-stream.c). */
+gsize              md_stream_committed         (const MdStream   *stream);
 gboolean           md_is_thematic_break        (const gchar      *line,
                                                 gsize             len);
 gboolean           md_parse_top_list_item      (const gchar      *line,

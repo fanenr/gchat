@@ -2,7 +2,7 @@
 
 **English** | [简体中文](DETAILS.zh-CN.md)
 
-This document describes the code structure, core mechanisms, packaging, tests, and known limits of `gchat`. For file paths, database schema, and migrations, see [Storage](STORAGE.md).
+This document covers the code structure, session handling, and packaging of `gchat`. See [Storage](STORAGE.md) for paths, settings, and the database schema.
 
 ## Code structure
 
@@ -16,7 +16,7 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 | `net.c` | `libsoup3` HTTP/SSE streaming, worker-thread request encoding, context estimation, and compression |
 | `settings.c` | Settings dialog, API key and prompt editors, theme/font CSS, and usage/balance page |
 | `md.h`, `md-private.h`, `md-widgets.c`, `md-view.c`, `md-stream.c` | `md4c` Markdown renderer, code cards, tables, remote images, and incremental streaming engine |
-| `store.c` / `store.h` | Atomically refcounted `Message` model, SQLite storage and migrations, process lock, and cached `config.json` access |
+| `store.c` / `store.h` | `Message` reference management, SQLite schema and persistence, process lock, and configuration cache |
 | `i18n.c` / `i18n.h` | Startup locale matching and `gettext` setup |
 | `macos-bundle.c` / `macos-bundle.h` | macOS `.app` bundle `XDG_DATA_DIRS`, `GIO_MODULE_DIR`, gettext domains, and TLS trust store setup |
 | `ui/` | Blueprint UI definitions, CSS styles, and `GResource` manifest |
@@ -28,29 +28,55 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 ### Requests and streaming
 
-- **SSE streaming**: `net.c` reads SSE streams asynchronously over `libsoup3`. It joins multi-line `data:` fields and dispatches each event on a blank line. On each GTK frame clock tick, `gchat` paces buffered reasoning and answer deltas along UTF-8 boundaries and feeds incremental Markdown updates to `md-stream.c`: committed blocks stay frozen, active prose updates in place with temporary inline-marker closure and a drawn trailing caret, and open fenced code blocks stream directly into a live `GtkSourceView` card. Normal sends append new bubbles without rebuilding prior history, reasoning collapses smoothly via `GtkRevealer`, and auto-follow eases downward with exponential damping without waking a faded scrollbar. `gchat` keeps the pending assistant message out of session history until reasoning or answer text arrives, so sending saves only the user prompt before the first token and failed or cancelled regenerations restore the previous reply. When DeepSeek ends a stream with `finish_reason = "length"`, `gchat` keeps the received output, persists the truncation flag, shows an inline notice below the reply, and raises a toast.
-- **History payload**: Each request sends the effective system prompt, any summary, and all uncovered user and assistant messages (including images) in order. Without a summary, `gchat` sends the full history up to the current turn. Requests exclude unsent drafts and saved `reasoning_content`. When a request includes image attachments, `gchat` encodes the payload on a `GTask` worker thread from a thread-exclusive snapshot.
-- **User metadata**: This setting is off by default. When enabled, `gchat` stores a `latest_reminder` string with each new user message and sends it before that message. The string contains the local date, weekday, `App`, and active interface language, with an empty location. When disabled, `gchat` omits all `latest_reminder` entries. Older messages without `latest_reminder` stay empty, including when regenerated.
-- **Web search and page reading**: Available on `deepseek-flash` only. When enabled, DeepSeek can run server-side search and page-reading tools. During streaming, `gchat` shows tool progress and renders deduplicated HTTP/HTTPS citations in a collapsed disclosure below the reply. Subsequent `deepseek-flash` requests replay `server_tool_calls` to keep previously read pages in context.
-- **Automatic titles**: On the first turn of an untitled `deepseek-flash` session, `gchat` sets a provisional title from the first line of user text. If the stream finishes with a server-generated title, `gchat` replaces the provisional title.
-- **Usage tracking and balance**: Streaming chat requests (`stream_options.include_usage`) and non-streaming context compression requests parse DeepSeek's `usage` payload (`prompt_tokens`, `prompt_cache_hit_tokens` / `prompt_tokens_details.cached_tokens`, `prompt_cache_miss_tokens`, `completion_tokens`, and `completion_tokens_details.reasoning_tokens`). `gchat` stores each assistant reply's snapshot in the message object to power its per-reply breakdown popover, and writes every completed request (including compressions) to `usage_events` for per-session totals in **Conversation context** and global statistics by time range (`All time`, `Today`, `Last 7 days`, `Last 30 days`) and model in **Settings → Usage**. Opening **Settings → Usage** or clicking refresh queries `GET /user/balance` asynchronously with the active API key to display current balances. Clearing usage history empties `usage_events` without modifying sessions.
+`net.c` builds the request from the effective system prompt, the summary, messages outside the summary, and the current question, in that order. Without a summary, the request includes the full history. Unsent drafts and saved reasoning stay local. For requests with images, a `GTask` worker encodes a private snapshot of the messages.
+
+Before sending a chat request, `gchat` saves the user message and any new summary in one transaction. If the save fails, the request stops and the history, summary, and drafts remain intact. When regenerating, the new reply replaces the previous one only after reasoning or answer text arrives.
+
+`libsoup3` reads the SSE stream asynchronously. `net.c` joins multiple `data:` lines in the same event, parses the JSON at the next blank line, and ignores empty heartbeats. `[DONE]` signals the end of the stream.
+
+| Response state | Session behavior |
+| --- | --- |
+| `finish_reason = "length"` | Keep the reply and display an output limit notice. |
+| Network or server error, invalid JSON, or missing `[DONE]` | Mark partial output as interrupted. Offer a retry if no output arrived. |
+| User stops generation | Keep any output received without saving an empty reply. |
+
+#### Request options
+
+- **User metadata**: When enabled, `gchat` sends a `latest_reminder` before each new user message and stores it with that message. It includes the local date, weekday, `App`, and interface language, with an empty location. Disabling the option omits all metadata from requests. Regeneration never fills in missing metadata.
+- **Web search**: `deepseek-flash` can search and read pages on the server. The UI shows tool progress and groups distinct HTTP/HTTPS citations in a collapsed panel below the reply. Later `deepseek-flash` requests replay `server_tool_calls` to retain page context.
+- **Session titles**: An untitled session takes its title from the first line of the question. With automatic titles enabled, a title returned by `deepseek-flash` on the first turn replaces this provisional title.
 
 ### Context management
 
-- **System prompt**: A session inherits the default system prompt unless it overrides or omits it. If the effective prompt is nonempty, `gchat` sends it as the first `system` message, including on regeneration.
-- **Compression scope**: Manual and automatic compression keep the configured number of recent user turns verbatim (default 2). During automatic compression, the pending new message does not count toward kept turns and is sent as written. Changing this setting does not alter existing summaries.
-- **Summary request**: `gchat` sends a separate non-streaming `deepseek-flash` request to compress older messages, attached images, and any prior summary. This request disables reasoning and web tools. It excludes the session's system prompt, saved reasoning, and `server_tool_calls`.
-- **Storage and replay**: `gchat` stores the summary text and the count of original messages it covers. Later requests replay the summary as historical context, not as a system prompt. Original messages and attachments stay intact. A forked session inherits the summary only if the fork includes all covered messages.
-- **Marker and read-only boundary**: The collapsed **Context compressed** marker records where compression happened, independent of the covered message count. Manual compression appends the marker and scrolls to the bottom. Automatic compression inserts the marker before the pending new message. Click the marker to show or hide the summary. All messages before the marker are read-only, even if the summary does not cover them: `gchat` hides edit, delete, and regenerate actions and blocks retries before the marker. Copy and fork remain available.
-- **Automatic trigger and calibration**: Automatic compression is off by default. When enabled, `gchat` compares the estimated input tokens with the configured threshold before sending. Streaming chat requests set `stream_options.include_usage`. When DeepSeek returns `usage.prompt_tokens`, `gchat` calibrates in-memory estimates using that session's latest reading for the same model. Calibration is disabled in edit mode and resets on model change until the new model returns usage. The threshold is not a model context limit.
-- **Context ring**: The ring and popover estimate the next request size, covering the effective system prompt, summary, active history, current draft, and attached images (1,024 tokens per image). In edit mode, they count only the history before the edited message. The ring compares against the compression threshold even when automatic compression is off. The arc caps at 100%, while the percentage label can exceed 100%. The ring turns orange at 80% and red at 100%.
-- **Failure and cancellation**: If compression fails or is cancelled, `gchat` keeps the prior summary, history, and draft unchanged. Each send attempts compression at most once. The final chat request remains subject to request-size and model limits.
+A session can inherit the default system prompt, supply its own, or omit it. A nonempty prompt is always the first `system` message, including on regeneration.
+
+**Input estimate.** The ring beside the input shows the estimated size of the next request. It counts the prompt, summary, active history, and draft, with 1,024 tokens per image. During editing, history stops before the selected message. The latest `usage.prompt_tokens` reading for the session and model calibrates the estimate. Editing bypasses calibration and switching models clears it.
+
+The ring compares the estimate with the compression threshold, not the model context limit. It turns orange at 80% and red at 100%. The arc stops at one full circle, but the label shows the actual percentage.
+
+**Summarization.** Start compression manually or enable automatic compression when the estimate reaches the threshold before sending. By default, the two most recent turns stay verbatim. The pending message does not count toward these turns. Each send attempts compression at most once. The final request must still fit the payload and model limits.
+
+A separate non-streaming `deepseek-flash` request summarizes older messages, their images, and the previous summary. It disables reasoning and web tools and excludes the session prompt, saved reasoning, and `server_tool_calls`. Failure or cancellation leaves the session intact. Later requests send the summary as historical context. Original messages and attachments remain local.
+
+**Summary coverage and read-only range.** `summary_until` counts the messages the summary replaces. `summary_position` places the **Context compressed** marker at the end of the session for manual compression or before the pending question for automatic compression. Click the marker to read the summary.
+
+For example, five question-and-answer pairs contain ten messages. Keeping two recent turns puts the first six messages in the summary and the marker after message ten. All messages before the marker allow copying and forking but not editing, deletion, retry, or regeneration. A fork inherits the summary only if it contains all the messages the summary covers.
+
+### Usage and balance
+
+Chat requests set `stream_options.include_usage`. Both chat and compression requests read input, cache hit and miss, output, and reasoning token counts from `usage`. The cache hit count comes from `prompt_cache_hit_tokens` or, if absent, `prompt_tokens_details.cached_tokens`.
+
+Each assistant message stores its own usage snapshot. The independent `usage_events` table provides session totals and statistics by time range and model in **Settings → Usage**. Clearing usage history leaves messages and snapshots intact. Opening the usage page or clicking refresh queries `GET /user/balance` asynchronously with the active API key.
 
 ### Markdown and media
 
-- **Native widget tree**: `md-view.c` and `md-widgets.c` parse CommonMark and GFM extensions via `md4c` into native GTK4 widgets (`GtkTextView` for prose, `GtkGrid` for tables, and `GtkSourceView` inside cards for code blocks). Dragging from blank margins or gaps in the chat viewport starts text selection in the corresponding text widget and clears existing selections on click.
-- **Remote images**: `gchat` fetches HTTPS images outside tables asynchronously without API credentials and without following redirects. External links open only `http`, `https`, and `mailto` URIs.
-- **Image input**: On `deepseek-flash`, users can attach PNG, JPEG, GIF, and (when a `gdk-pixbuf` WebP loader is available) WebP images via the file picker or clipboard paste. The file picker exposes only formats supported by active `gdk-pixbuf` loaders. `gchat` copies accepted files into `attachments/` by UUID and removes unreferenced files after a successful database load at startup.
+`md4c` parses CommonMark and GFM extensions. Prose uses `GtkTextView`, tables use `GtkGrid`, and code cards use `GtkSourceView`. Dragging from a margin or gap selects text in a nearby widget. Clicking a blank area clears the selection.
+
+The GTK frame clock paces output at UTF-8 character boundaries. `md-stream.c` keeps completed blocks in place and updates the trailing prose or code card. For raw HTML, `md4c` identifies block boundaries using the same rules for indentation, lists, and quotes as the final render. Prose temporarily closes incomplete inline markers and shows a caret. New bubbles append without rebuilding history. `GtkRevealer` collapses reasoning, and the viewport follows the output smoothly.
+
+**Remote images.** HTTPS images outside tables load when you click **Load image** by default. The button shows the alt text when present. Its tooltip shows the URL. Automatic loading applies to subsequently rendered images and is independent of web search. Image requests carry no API credentials and do not follow redirects. External links allow only `http`, `https`, and `mailto`.
+
+**Local attachments.** `deepseek-flash` accepts PNG, JPEG, and GIF from the file picker or clipboard, plus WebP when a `gdk-pixbuf` loader is available. Imports save the original file under a UUID and reuse decoded pixels for the thumbnail. On a preview cache miss, a worker reads and decodes the image. Destroying the widget cancels the task.
 
 | Scope | Limits |
 | --- | --- |
@@ -60,12 +86,15 @@ This document describes the code structure, core mechanisms, packaging, tests, a
 
 ### Sessions and drafts
 
-- Each session stores its own message list, reasoning history, normal draft, and edit draft.
-- Starting a new session reuses an existing blank session (untitled, unpinned, without messages, drafts, attachments, or a custom system prompt) instead of creating another one.
-- Typing triggers a debounced save after 750 ms. Switching sessions, sending a message, or closing the window flushes changes immediately in one SQLite transaction (see [Storage](STORAGE.md#lifecycle-and-transactions) for incremental write rules).
-- Startup loads metadata for all sessions and messages only for the active session. Long sessions render a window of the most recent messages first and prepend earlier turns automatically on scroll-up or navigation jump; inactive persisted sessions unload their message arrays beyond an LRU resident limit, reload on demand, and search directly against `messages.content` in SQLite.
-- Editing or forking a message preserves image references. `gchat` leaves prior history unchanged until the edited message is sent.
-- The message navigator lists the user messages currently shown in the session in order. Search matches the full text of each message. Jumping to an earlier turn pauses auto-follow; **Jump to latest** resumes it.
+Each session stores a normal draft and an edit draft separately. Editing displays only the history before the selected message. Sending the edit replaces that message and the subsequent history. Sending or cancelling the edit restores the normal draft. Each draft gets its own text buffer so an asynchronous paste affects only the original buffer.
+
+Drafts save after 750 ms of inactivity. Switching sessions, sending, closing the window, or quitting saves immediately. If the save fails on close or quit, the window stays open. See [Storage](STORAGE.md#lifecycle-and-transactions) for transaction and attachment cleanup rules.
+
+Startup loads metadata for all sessions and messages only for the active session. Starting a session reuses an untitled, unpinned session with no messages, drafts, attachments, or custom system prompt when one is available.
+
+- **Sidebar search**: Match titles and loaded messages in memory. A worker searches unloaded messages over a read-only SQLite connection. Before saving, `gchat` cancels pending searches. It resumes the current query after the write unless the window is closing. If saving fails on close, the window stays open and the query resumes.
+- **History loading**: Up to four saved inactive sessions keep their messages in memory. Long sessions display the most recent 30 messages first. Scrolling up or jumping to an earlier turn loads more history.
+- **Message navigation**: The navigator lists questions in order and searches their full text. Jumping to an earlier message pauses automatic scrolling. **Jump to latest** resumes it.
 
 ### Localization
 
@@ -93,9 +122,9 @@ Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, l
 
 `packaging/macos/recipes.py` builds an isolated `arm64` prefix in `.cache/macos/` targeting macOS 13.0 (`--deployment-target` or `GCHAT_MACOS_DEPLOYMENT_TARGET`). The prefix links macOS system libraries (`libsqlite3`, `libz`, `libiconv`, `libffi`, `libxml2`, `libicucore`), enables native Quartz and CoreText backends without X11 or Fontconfig, builds PNG/JPEG/GIF `gdk-pixbuf` loaders inline (without WebP), relies on GTK4's built-in `GtkSvg` instead of `librsvg`, and uses `glib-networking`'s OpenSSL module for TLS.
 
-`packaging/macos/dmg.py` (also exposed as the `macos-arm64` Meson target) builds and tests `gchat` against that prefix, assembles `gchat.app` in a staging directory without Adwaita X11 cursors, writes dependency versions, checksums, and license notices to `Contents/Resources/Licenses`, rewrites Mach-O load commands to bundle-relative paths, verifies dependency closure and deployment targets, signs the bundle, and writes a verified `ULMO` DMG.
+`packaging/macos/dmg.py` implements the Meson `macos-arm64` target. It builds and tests `gchat` against the isolated prefix and stages `gchat.app` with the Adwaita icon theme but no X11 cursors. `GtkSvg` renders the app icon at multiple sizes. Invalid input or fully transparent output stops packaging. Dependency versions, checksums, and licenses live in `Contents/Resources/Licenses`.
 
-The macOS build uses `-Oz` and `-dead_strip`. The packager keeps the icon theme, strips local symbols only from staged Mach-O files before signing, and uses HFS+ for the image.
+The macOS build uses `-Oz` and `-dead_strip`. Before signing, the packager rewrites Mach-O load commands to bundle-relative paths, strips local symbols only from staged files, and verifies dependencies and deployment targets. The disk image uses HFS+ and the `ULMO` format.
 
 ### AppImage
 
@@ -117,7 +146,7 @@ The [Flatpak manifest](../packaging/flatpak/io.github.fanenr.gchat.yml) builds a
 
 ## Tests
 
-The regression suite in `tests/` runs against temporary directories with no external network access (`meson test -C build --print-errorlogs`, or `xvfb-run -a meson test -C build` when headless).
+The regression suite in `tests/` runs against temporary directories with no external network access (`meson test -C build --print-errorlogs`, or `xvfb-run -a meson test -C build` when headless). On Apple silicon with GTK 4.22 or later, the icon tests check the dimensions of all ten PNG files and reject empty SVG input.
 
 ## Known limits
 

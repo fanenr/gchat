@@ -284,25 +284,40 @@ cancel_stream_update (void)
 }
 
 static void
-commit_reply_usage (void)
+usage_record_free (gpointer data)
 {
-  if (!app->reply_has_usage || app->reply_usage_recorded || app->db == NULL)
-    return;
-  UsageRecord record = app->reply_usage;
-  record.created = g_get_real_time () / 1000;
-  record.chat_id = app->chat != NULL ? app->chat->id : NULL;
-  record.model =
-      app->reply_usage_model != NULL ? app->reply_usage_model : app->model;
-  record.kind = "chat";
-  g_autoptr (GError) error = NULL;
-  if (!store_record_usage (app->db, &record, &error))
-    g_warning ("cannot record usage: %s", error->message);
-  app->reply_usage_recorded = TRUE;
+  UsageRecord *record = data;
+  g_free ((gchar *) record->chat_id);
+  g_free ((gchar *) record->model);
+  g_free ((gchar *) record->kind);
+  g_free (record);
+}
+
+void
+queue_usage (const UsageRecord *usage)
+{
+  if (app->pending_usage == NULL)
+    app->pending_usage = g_ptr_array_new_with_free_func (usage_record_free);
+  UsageRecord *record = g_memdup2 (usage, sizeof *usage);
+  record->chat_id = g_strdup (usage->chat_id);
+  record->model = g_strdup (usage->model);
+  record->kind = g_strdup (usage->kind);
+  g_ptr_array_add (app->pending_usage, record);
 }
 
 static void
 clear_stream_state (void)
 {
+  if (app->reply_has_usage)
+    {
+      UsageRecord record = app->reply_usage;
+      record.created = g_get_real_time () / 1000;
+      record.chat_id = app->chat->id;
+      record.model = app->reply_usage_model != NULL ? app->reply_usage_model
+                                                    : app->model;
+      record.kind = "chat";
+      queue_usage (&record);
+    }
   cancel_stream_update ();
   g_clear_pointer (&app->reply_stream, md_stream_free);
   g_clear_object (&app->cancel);
@@ -310,7 +325,6 @@ clear_stream_state (void)
   g_clear_pointer (&app->reply_usage_model, g_free);
   app->reply_usage = (UsageRecord){ 0 };
   app->reply_has_usage = FALSE;
-  app->reply_usage_recorded = FALSE;
   app->request_title = FALSE;
   app->request_token_estimate = 0;
   app->reply_bubble = NULL;
@@ -339,7 +353,6 @@ clear_stream_state (void)
 void
 drop_reply (void)
 {
-  commit_reply_usage ();
   gboolean restored = !app->reply_committed &&
                       app->chat->messages->len > app->reply_base;
   if (app->reply_bubble != NULL)
@@ -406,6 +419,16 @@ record_reply (void)
   return TRUE;
 }
 
+static gboolean
+retry_usage_save (gpointer data G_GNUC_UNUSED)
+{
+  /* Leave the source ID set during the retry to avoid a permanent loop. */
+  if (app->pending_usage != NULL && app->pending_usage->len > 0)
+    save_session ();
+  app->usage_retry_source = 0;
+  return G_SOURCE_REMOVE;
+}
+
 gboolean
 save_session (void)
 {
@@ -414,11 +437,18 @@ save_session (void)
   app->draft_save_source = 0;
   if (app->busy && app->reply_msg != NULL)
     record_reply ();
+  pause_search_for_write ();
   g_autoptr (GError) error = NULL;
   gboolean ok = store_save (app->db, app->chats, app->deleted_chat_ids,
-                            app->chat->id, app->model, app->effort, &error);
+                            app->pending_usage, app->chat->id, app->model,
+                            app->effort, &error);
   if (!ok)
     {
+      if (app->pending_usage != NULL && app->pending_usage->len > 0 &&
+          app->usage_retry_source == 0 && !app->closing)
+        {
+          app->usage_retry_source = g_timeout_add (500, retry_usage_save, NULL);
+        }
       g_warning ("cannot save conversations: %s", error->message);
       app_toast (_ ("Failed to save conversation"));
     }
@@ -600,7 +630,7 @@ finish_stream (gboolean save,
   else if (app->answer->len > 0)
     md_render (GTK_BOX (app->reply_body), app->answer->str);
   render_citations (GTK_BOX (app->reply_body), app->reply_msg);
-  render_truncated_notice (GTK_BOX (app->reply_body), app->reply_msg);
+  render_reply_notice (GTK_BOX (app->reply_body), app->reply_msg);
   set_copy_message (app->reply_bubble, app->reply_msg);
 
   /* A streaming bubble starts with copy only; add the other actions at the
@@ -620,7 +650,6 @@ finish_stream (gboolean save,
   add_usage_action (app->reply_bubble, app->reply_msg);
   update_bubble_permissions (app->reply_bubble,
                              can_regenerate_last_user (app->chat));
-  commit_reply_usage ();
   clear_stream_state ();
   if (save)
     save_session ();
@@ -645,6 +674,7 @@ fail_stream (const gchar *reason)
      regenerate. */
   if (app->answer->len || app->reasoning->len)
     {
+      app->reply_msg->interrupted = TRUE;
       end_stream ();
       app_toast (reason);
       return;
@@ -746,7 +776,14 @@ sse_error_message (JsonObject *response)
 void
 process_sse_event (const gchar *event)
 {
+  if (event == NULL || event[strspn (event, " \t\r\n")] == '\0')
+    return;
   g_autoptr (JsonObject) response = parse_response (event, -1);
+  if (response == NULL)
+    {
+      fail_stream (_ ("Invalid response data. The stream was interrupted"));
+      return;
+    }
   UsageRecord usage = { 0 };
   if (parse_usage_object (response, &usage))
     {
@@ -855,14 +892,8 @@ stream_line_cb (GObject      *src,
         }
       else
         {
-          /* The server sends [DONE] first in the normal case; a stream that
-             ends without it holds a truncated reply. */
-          if (app->answer->len || app->reasoning->len)
-            {
-              app_toast (
-                  _ ("Connection interrupted. The response may be incomplete"));
-            }
-          end_stream ();
+          fail_stream (
+              _ ("Connection interrupted. The response may be incomplete"));
         }
       return;
     }
@@ -2177,30 +2208,100 @@ refresh_context (void)
   update_context_display (FALSE);
 }
 
-/* Truncate the history when the edit draft is sent; a normal draft is
-   unaffected by an edit and resend. */
+/* Stage a turn and its optional summary together. Until SQLite commits,
+   the previous chat owns the draft, title, summary and full history. */
 gboolean
-commit_message (Message *user_msg)
+commit_turn (Message       *user_msg,
+             ContextPrefix  prefix)
 {
-  guint edit_from = app->chat->edit_from;
-  if (message_is_read_only (app->chat, edit_from))
-    return FALSE;
-  gboolean editing = edit_from != G_MAXUINT;
-  if (editing)
-    reset_token_estimate (app->chat);
-  guint dirty_from = editing ? edit_from : app->chat->messages->len;
-  if (editing && app->chat->messages->len > edit_from)
-    g_ptr_array_set_size (app->chat->messages, edit_from);
-  clear_edit (app->chat);
-  if (!editing)
+  Chat *chat = app->chat;
+  Chat before = *chat;
+  gboolean editing = chat->edit_from != G_MAXUINT;
+  guint count = editing ? chat->edit_from : chat->messages->len;
+  if (message_is_read_only (chat, count))
     {
-      g_free (app->chat->draft);
-      app->chat->draft = g_strdup ("");
-      g_clear_pointer (&app->chat->draft_images, g_ptr_array_unref);
+      read_only_notice ();
+      return FALSE;
     }
-  g_ptr_array_add (app->chat->messages, message_ref (user_msg));
-  chat_dirty_messages (app->chat, dirty_from);
+
+  g_autoptr (GPtrArray) history = NULL;
+  g_autofree gchar *title = NULL;
+  g_autofree gchar *empty = NULL;
+  if (user_msg != NULL)
+    {
+      if (editing)
+        {
+          history = g_ptr_array_new_full (count + 1,
+                                          (GDestroyNotify) message_unref);
+          for (guint i = 0; i < count; i++)
+            {
+              Message *msg = g_ptr_array_index (chat->messages, i);
+              g_ptr_array_add (history, message_ref (msg));
+            }
+          chat->messages = history;
+        }
+      g_ptr_array_add (chat->messages, message_ref (user_msg));
+      chat_dirty_messages (chat, count);
+      empty = g_strdup ("");
+      if (editing)
+        {
+          chat->edit_from = G_MAXUINT;
+          chat->edit_text = empty;
+          chat->edit_images = NULL;
+        }
+      else
+        {
+          chat->draft = empty;
+          chat->draft_images = NULL;
+        }
+      if (!*chat->title)
+        {
+          title = short_title (user_msg->content);
+          if (title != NULL)
+            chat->title = title;
+        }
+    }
+  if (prefix.summary != NULL)
+    {
+      chat->summary = g_strdup (prefix.summary);
+      chat->summary_until = prefix.until;
+      chat->summary_position = count;
+      chat->dirty = TRUE;
+    }
+  if (!save_session ())
+    {
+      if (user_msg != NULL && !editing)
+        g_ptr_array_set_size (chat->messages, count);
+      if (prefix.summary != NULL)
+        g_free (chat->summary);
+      *chat = before;
+      return FALSE;
+    }
+  if (user_msg != NULL)
+    {
+      if (editing)
+        {
+          g_ptr_array_unref (before.messages);
+          (void) g_steal_pointer (&history);
+        }
+      (void) g_steal_pointer (&empty);
+      g_free (editing ? before.edit_text : before.draft);
+      if (editing)
+        g_clear_pointer (&before.edit_images, g_ptr_array_unref);
+      else
+        g_clear_pointer (&before.draft_images, g_ptr_array_unref);
+      if (title != NULL)
+        {
+          g_free (before.title);
+          (void) g_steal_pointer (&title);
+        }
+    }
+  if (prefix.summary != NULL)
+    g_free (before.summary);
+  if (editing || prefix.summary != NULL)
+    reset_token_estimate (chat);
   invalidate_retry ();
+  invalidate_context_cache ();
   return TRUE;
 }
 
@@ -2316,7 +2417,6 @@ start_request (gchar   *body,
   app->reply_usage_model = g_strdup (app->model);
   app->reply_usage = (UsageRecord){ 0 };
   app->reply_has_usage = FALSE;
-  app->reply_usage_recorded = FALSE;
   app->request_title = request_title;
   app->request_token_estimate = estimate;
   app->request_started = g_get_monotonic_time ();
@@ -2329,32 +2429,22 @@ start_request (gchar   *body,
 
 /* Consume the body; extra is borrowed and retained in the chat. */
 static void
-submit_message (Message *extra,
-                gchar   *body,
-                gsize    len,
-                gboolean request_title,
-                gint64   estimate)
+submit_message (Message      *extra,
+                gchar        *body,
+                gsize         len,
+                gboolean      request_title,
+                gint64        estimate,
+                ContextPrefix prefix)
 {
   g_autofree gchar *payload = body;
   gboolean editing = app->chat->edit_from != G_MAXUINT;
-  if (!commit_message (extra))
-    {
-      read_only_notice ();
-      return;
-    }
-  if (!*app->chat->title)
-    {
-      g_autofree gchar *title = short_title (extra->content);
-      if (title != NULL)
-        {
-          g_free (app->chat->title);
-          app->chat->title = g_steal_pointer (&title);
-          update_title ();
-        }
-    }
+  if (!commit_turn (extra, prefix))
+    return;
+  update_title ();
   restore_input ();
   rebuild_sidebar ();
-  save_session ();
+  if (prefix.summary != NULL)
+    toast_context_compressed ();
   start_request (g_steal_pointer (&payload), len, request_title, estimate,
                  editing, app->chat->messages->len);
 }
@@ -2489,7 +2579,8 @@ request_build_done (GObject      *source G_GNUC_UNUSED,
   if (cont->kind == ENCODE_CHAT_SEND)
     {
       submit_message (cont->extra, g_steal_pointer (&spec->body), spec->len,
-                      cont->request_title, cont->estimate);
+                      cont->request_title, cont->estimate,
+                      (ContextPrefix){ 0 });
     }
   else if (cont->kind == ENCODE_CHAT_REGENERATE)
     {
@@ -2498,11 +2589,9 @@ request_build_done (GObject      *source G_GNUC_UNUSED,
     }
   else if (cont->kind == ENCODE_CHAT_APPLY_COMPACT)
     {
-      set_summary (app->chat, g_steal_pointer (&cont->pending_summary),
-                   cont->until, cont->turns);
+      ContextPrefix summary = { cont->pending_summary, cont->until };
       submit_message (cont->extra, g_steal_pointer (&spec->body), spec->len,
-                      FALSE, cont->estimate);
-      toast_context_compressed ();
+                      FALSE, cont->estimate, summary);
     }
 }
 
@@ -2548,20 +2637,19 @@ apply_compression (const Compression *compression,
                    gchar             *summary)
 {
   g_autofree gchar *text = summary;
+  ContextPrefix prefix = { text, compression->until };
   if (compression->extra == NULL)
     {
-      set_summary (app->chat, g_steal_pointer (&text), compression->until,
-                   compression->turns);
+      if (!commit_turn (NULL, prefix))
+        return;
       refresh_summary_marker ();
       refresh_context ();
       if (app->summary_marker != NULL)
         scroll_bottom ();
-      if (save_session ())
-        toast_context_compressed ();
+      toast_context_compressed ();
       return;
     }
 
-  ContextPrefix prefix = { text, compression->until };
   gint64 estimate = estimate_prompt (prefix, compression->turns,
                                      compression->extra);
   if (app->window != NULL &&
@@ -2597,11 +2685,8 @@ apply_compression (const Compression *compression,
       compression_error (error->message);
       return;
     }
-  set_summary (app->chat, g_steal_pointer (&text), compression->until,
-               compression->turns);
   submit_message (compression->extra, g_steal_pointer (&body), len, FALSE,
-                  estimate);
-  toast_context_compressed ();
+                  estimate, prefix);
 }
 
 static void
@@ -2649,9 +2734,11 @@ compression_done (GObject      *source,
       usage.chat_id = compression->chat_id;
       usage.model = SUMMARY_MODEL;
       usage.kind = "summary";
-      g_autoptr (GError) usage_error = NULL;
-      if (!store_record_usage (app->db, &usage, &usage_error))
-        g_warning ("cannot record summary usage: %s", usage_error->message);
+      /* Compression is billable even if the summary is unusable or the
+         next request cannot be encoded. */
+      queue_usage (&usage);
+      if (!save_session ())
+        return;
     }
   if (summary == NULL)
     compression_error (_ ("DeepSeek did not return a complete summary"));
@@ -2781,7 +2868,8 @@ send_message (void)
       return;
     }
 
-  submit_message (extra, g_steal_pointer (&body), len, request_title, estimate);
+  submit_message (extra, g_steal_pointer (&body), len, request_title, estimate,
+                  (ContextPrefix){ 0 });
 }
 
 /* Resend the last user message; regenerate and retry after a failure both

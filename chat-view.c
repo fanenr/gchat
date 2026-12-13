@@ -740,75 +740,6 @@ layout_user_bubble (GtkWidget   *body,
   gtk_widget_set_size_request (body, MIN (width + 2, 520), -1);
 }
 
-static GtkWidget *
-image_widget (const gchar *id,
-              gboolean     thumbnail)
-{
-  g_autofree gchar *path = image_path (id);
-  goffset file_size = 0;
-  gint64 mtime = 0;
-  gboolean has_stat = stat_image_file (path, &file_size, &mtime);
-  g_autofree gchar *cache_key =
-      has_stat ? g_strdup_printf ("%s:%c", path, thumbnail ? 't' : 'p') : NULL;
-  g_autoptr (GdkTexture) texture =
-      cache_key != NULL ? image_texture_cache_get (cache_key, file_size, mtime)
-                        : NULL;
-
-  if (texture == NULL)
-    {
-      g_autoptr (GFile) file =
-          has_stat ? g_file_new_for_path (path) : NULL;
-      g_autoptr (GBytes) bytes =
-          file != NULL ? read_image_bytes (file, NULL, NULL) : NULL;
-      const gchar *mime = NULL;
-      gint longest_side = 0;
-      g_autoptr (GdkPixbuf) pixbuf =
-          bytes != NULL ? decode_image (bytes, &mime, &longest_side, NULL)
-                        : NULL;
-      if (pixbuf == NULL)
-        {
-          if (!thumbnail)
-            return gtk_label_new (_ ("Image unavailable"));
-          GtkWidget *missing = gtk_image_new_from_icon_name (
-              "image-missing-symbolic");
-          gtk_widget_set_size_request (missing, ATTACHMENT_THUMB_SIZE,
-                                       ATTACHMENT_THUMB_SIZE);
-          gtk_widget_set_tooltip_text (missing, _ ("Image unavailable"));
-          return missing;
-        }
-      image_meta_cache_put (path, mime, longest_side, file_size, mtime);
-      if (thumbnail)
-        {
-          gint width = gdk_pixbuf_get_width (pixbuf);
-          gint height = gdk_pixbuf_get_height (pixbuf);
-          gint side = MIN (width, height);
-          g_autoptr (GdkPixbuf) square = gdk_pixbuf_new_subpixbuf (
-              pixbuf, (width - side) / 2, (height - side) / 2, side, side);
-          g_clear_object (&pixbuf);
-          pixbuf = gdk_pixbuf_scale_simple (square, ATTACHMENT_THUMB_SIZE,
-                                            ATTACHMENT_THUMB_SIZE,
-                                            GDK_INTERP_BILINEAR);
-        }
-      g_autoptr (GBytes) pixels = gdk_pixbuf_read_pixel_bytes (pixbuf);
-      GdkMemoryFormat format = gdk_pixbuf_get_has_alpha (pixbuf)
-                                   ? GDK_MEMORY_R8G8B8A8
-                                   : GDK_MEMORY_R8G8B8;
-      texture = gdk_memory_texture_new (
-          gdk_pixbuf_get_width (pixbuf), gdk_pixbuf_get_height (pixbuf), format,
-          pixels, gdk_pixbuf_get_rowstride (pixbuf));
-      if (cache_key != NULL)
-        image_texture_cache_put (cache_key, texture, file_size, mtime);
-    }
-
-  GtkWidget *picture = gtk_picture_new_for_paintable (GDK_PAINTABLE (texture));
-  gtk_picture_set_alternative_text (GTK_PICTURE (picture),
-                                    _ ("Attached image"));
-  gtk_widget_set_size_request (picture, gdk_texture_get_width (texture),
-                               gdk_texture_get_height (texture));
-  gtk_widget_set_halign (picture, GTK_ALIGN_START);
-  return picture;
-}
-
 static void
 on_remove_image (GtkButton *button G_GNUC_UNUSED,
                  gpointer   data)
@@ -1163,17 +1094,19 @@ render_citations (GtkBox        *body,
 }
 
 void
-render_truncated_notice (GtkBox        *body,
-                         const Message *msg)
+render_reply_notice (GtkBox        *body,
+                     const Message *msg)
 {
-  if (msg == NULL || !msg->truncated)
+  if (msg == NULL || (!msg->truncated && !msg->interrupted))
     return;
   GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
   gtk_widget_add_css_class (row, "truncated-notice");
   GtkWidget *icon = gtk_image_new_from_icon_name ("dialog-warning-symbolic");
   gtk_image_set_pixel_size (GTK_IMAGE (icon), 13);
-  GtkWidget *label =
-      gtk_label_new (_ ("Output limit reached. The response was truncated"));
+  const gchar *notice = msg->interrupted
+      ? _ ("The response was interrupted and may be incomplete")
+      : _ ("Output limit reached. The response was truncated");
+  GtkWidget *label = gtk_label_new (notice);
   gtk_widget_add_css_class (label, "caption");
   gtk_label_set_wrap (GTK_LABEL (label), TRUE);
   gtk_label_set_wrap_mode (GTK_LABEL (label), PANGO_WRAP_WORD_CHAR);
@@ -1280,23 +1213,6 @@ invalidate_context_cache (void)
   app->context_cache.chat = NULL;
 }
 
-/* Take ownership of summary and invalidate the prior token estimate. */
-void
-set_summary (Chat  *chat,
-             gchar *summary,
-             guint  until,
-             guint  position)
-{
-  g_free (chat->summary);
-  chat->summary = summary;
-  chat->summary_until = until;
-  chat->summary_position = position;
-  chat->dirty = TRUE;
-  invalidate_retry ();
-  reset_token_estimate (chat);
-  invalidate_context_cache ();
-}
-
 void
 on_delete_message (GtkButton *button G_GNUC_UNUSED,
                    gpointer   data)
@@ -1329,8 +1245,11 @@ on_edit_message (GtkButton *button G_GNUC_UNUSED,
                  gpointer   data)
 {
   guint index = bubble_index (data);
-  if (app->busy || index >= app->chat->messages->len)
-    return;
+  if (app->busy || app->chat->edit_from != G_MAXUINT ||
+      index >= app->chat->messages->len)
+    {
+      return;
+    }
   if (message_is_read_only (app->chat, index))
     {
       read_only_notice ();
@@ -1610,9 +1529,13 @@ render_message_bubble_at (guint      index,
       /* User messages and replies share the same Markdown rendering. */
       md_render (body, content);
       layout_user_bubble (GTK_WIDGET (body), content);
-      add_bubble_change_action (bubble, "document-edit-symbolic",
-                                _ ("Edit and resend"),
-                                G_CALLBACK (on_edit_message), CHANGE_MESSAGE);
+      if (app->chat->edit_from == G_MAXUINT)
+        {
+          add_bubble_change_action (bubble, "document-edit-symbolic",
+                                    _ ("Edit and resend"),
+                                    G_CALLBACK (on_edit_message),
+                                    CHANGE_MESSAGE);
+        }
     }
   else
     {
@@ -1620,7 +1543,7 @@ render_message_bubble_at (guint      index,
         gtk_box_append (body, thought_widget_for_message (msg, msg->duration));
       md_render (body, content);
       render_citations (body, msg);
-      render_truncated_notice (body, msg);
+      render_reply_notice (body, msg);
       /* Only the last message is worth regenerating, and only when it replies
          directly to the preceding user message. */
       if (index + 1 == count && app->chat->edit_from == G_MAXUINT && index > 0)
@@ -1736,26 +1659,6 @@ render_history (guint count)
     render_message_bubble (i, count, &turn);
   refresh_summary_marker ();
   sync_message_nav (turn);
-}
-
-void
-restore_input (void)
-{
-  if (app->image_cancel != NULL)
-    g_cancellable_cancel (app->image_cancel);
-  g_clear_object (&app->image_cancel);
-  gboolean editing = app->chat->edit_from != G_MAXUINT;
-  app->restoring_input = TRUE;
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
-  gtk_text_buffer_set_text (
-      buffer, editing ? app->chat->edit_text : app->chat->draft, -1);
-  GtkTextIter end;
-  gtk_text_buffer_get_end_iter (buffer, &end);
-  gtk_text_buffer_place_cursor (buffer, &end);
-  app->restoring_input = FALSE;
-  gtk_widget_set_visible (app->edit_bar, editing);
-  refresh_images ();
-  refresh_input (FALSE);
 }
 
 void

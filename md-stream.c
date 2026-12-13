@@ -235,13 +235,173 @@ md_parse_top_list_item (const gchar *line,
   return FALSE;
 }
 
+/* Skip nested blockquote, indentation, and list-item prefixes on one line. */
+static gsize
+strip_container_prefix (const gchar *line,
+                        gsize        len)
+{
+  gsize i = 0;
+  for (;;)
+    {
+      while (i < len && (line[i] == ' ' || line[i] == '\t'))
+        i++;
+      if (i < len && line[i] == '>')
+        {
+          i++;
+          if (i < len && line[i] == ' ')
+            i++;
+          continue;
+        }
+      gchar kind = 0;
+      gint64 num = -1;
+      if (i < len &&
+          md_parse_top_list_item (line + i, len - i, &kind, &num))
+        {
+          if (num < 0)
+            {
+              i += 2;
+            }
+          else
+            {
+              while (i < len && g_ascii_isdigit (line[i]))
+                i++;
+              i += 2;
+            }
+          continue;
+        }
+      break;
+    }
+  return i;
+}
+
+/* Use the renderer's dialect for raw HTML. Only md4c knows where an
+   enclosing list or quote ends and whether indentation starts code. */
+typedef struct
+{
+  gsize    start, end;
+  gboolean top_level;
+} HtmlRange;
+
+typedef struct
+{
+  const gchar *text;
+  gsize        len;
+  GArray      *ranges;
+  guint        depth;
+  gboolean     in_html;
+  HtmlRange    block;
+} HtmlScan;
+
+static int
+scan_enter_block (MD_BLOCKTYPE  type,
+                  void         *detail G_GNUC_UNUSED,
+                  void         *data)
+{
+  HtmlScan *scan = data;
+  if (type == MD_BLOCK_HTML)
+    {
+      scan->in_html = TRUE;
+      scan->block = (HtmlRange){ G_MAXSIZE, 0, scan->depth == 1 };
+    }
+  scan->depth++;
+  return 0;
+}
+
+static int
+scan_leave_block (MD_BLOCKTYPE  type,
+                  void         *detail G_GNUC_UNUSED,
+                  void         *data)
+{
+  HtmlScan *scan = data;
+  scan->depth--;
+  if (type == MD_BLOCK_HTML)
+    {
+      if (scan->block.start == G_MAXSIZE ||
+          scan->block.end <= scan->block.start)
+        {
+          return 1;
+        }
+      g_array_append_val (scan->ranges, scan->block);
+      scan->in_html = FALSE;
+    }
+  return 0;
+}
+
+static int
+scan_span (MD_SPANTYPE  type G_GNUC_UNUSED,
+           void        *detail G_GNUC_UNUSED,
+           void        *data G_GNUC_UNUSED)
+{
+  return 0;
+}
+
+static int
+scan_html_text (MD_TEXTTYPE     type,
+                const MD_CHAR  *text,
+                MD_SIZE         size,
+                void           *data)
+{
+  HtmlScan *scan = data;
+  if (!scan->in_html || type != MD_TEXT_HTML || size == 0)
+    return 0;
+
+  /* md4c emits source slices plus synthetic indentation and one LF per
+     verbatim line. Only a source slice can locate the opening tag. */
+  HtmlRange *block = &scan->block;
+  if (block->start == G_MAXSIZE && text[0] == '<')
+    {
+      guintptr offset = (guintptr) text - (guintptr) scan->text;
+      if (offset >= scan->len)
+        return 1;
+      while (offset > 0 && scan->text[offset - 1] != '\n')
+        offset--;
+      block->start = block->end = offset;
+    }
+  if (size == 1 && text[0] == '\n' && block->start != G_MAXSIZE)
+    {
+      const gchar *nl = memchr (scan->text + block->end, '\n',
+                                scan->len - block->end);
+      block->end = nl != NULL ? (gsize) (nl - scan->text) + 1 : scan->len;
+    }
+  return 0;
+}
+
+static const MD_PARSER HTML_SCAN_PARSER = {
+  .flags = MD_RENDER_FLAGS,
+  .enter_block = scan_enter_block,
+  .leave_block = scan_leave_block,
+  .enter_span = scan_span,
+  .leave_span = scan_span,
+  .text = scan_html_text,
+};
+
 /* Scan markdown[start..len) for the latest safe top-level block boundary. */
 static gsize
 find_commit_boundary (const gchar *text,
                       gsize        start,
                       gsize        len,
-                      gboolean    *list_cont_out)
+                      gboolean    *list_cont_out,
+                      gboolean    *html_tail)
 {
+  g_autoptr (GArray) ranges = NULL;
+  guint range_index = 0;
+  if (memchr (text + start, '<', len - start) != NULL)
+    {
+      ranges = g_array_new (FALSE, FALSE, sizeof (HtmlRange));
+      HtmlScan scan = { .text = text, .len = len, .ranges = ranges };
+      if (md_parse (text + start, (MD_SIZE) (len - start),
+                    &HTML_SCAN_PARSER, &scan) != 0)
+        {
+          /* If source positions are unavailable, keep the tail reparsable. */
+          *html_tail = TRUE;
+          return start;
+        }
+      if (ranges->len > 0)
+        {
+          HtmlRange last = g_array_index (ranges, HtmlRange, ranges->len - 1);
+          *html_tail = last.end == len;
+        }
+    }
   gboolean in_fence = FALSE;
   gchar fence_char = 0;
   guint fence_len = 0;
@@ -279,6 +439,26 @@ find_commit_boundary (const gchar *text,
             }
           pos = next;
           continue;
+        }
+
+      if (ranges != NULL && range_index < ranges->len)
+        {
+          HtmlRange block = g_array_index (ranges, HtmlRange, range_index);
+          if (block.start == pos)
+            {
+              if (seen_blank && block.top_level)
+                {
+                  best = blank_end;
+                  best_list_cont = FALSE;
+                }
+              in_container = !block.top_level;
+              seen_content = TRUE;
+              seen_blank = FALSE;
+              in_top_list = FALSE;
+              pos = block.end;
+              range_index++;
+              continue;
+            }
         }
 
       if (!complete)
@@ -451,45 +631,6 @@ has_link_reference_def (const gchar *text,
       pos = next;
     }
   return FALSE;
-}
-
-/* Skip nested blockquote, indentation, and list-item prefixes on one line. */
-static gsize
-strip_container_prefix (const gchar *line,
-                        gsize        len)
-{
-  gsize i = 0;
-  for (;;)
-    {
-      while (i < len && (line[i] == ' ' || line[i] == '\t'))
-        i++;
-      if (i < len && line[i] == '>')
-        {
-          i++;
-          if (i < len && line[i] == ' ')
-            i++;
-          continue;
-        }
-      gchar kind = 0;
-      gint64 num = -1;
-      if (i < len &&
-          md_parse_top_list_item (line + i, len - i, &kind, &num))
-        {
-          if (num < 0)
-            {
-              i += 2;
-            }
-          else
-            {
-              while (i < len && g_ascii_isdigit (line[i]))
-                i++;
-              i += 2;
-            }
-          continue;
-        }
-      break;
-    }
-  return i;
 }
 
 /* Return TRUE if a trailing partial line looks like a fence opener being typed
@@ -1145,7 +1286,17 @@ stream_finish_live_code (MdStream    *stream,
                          gsize        len,
                          gsize        commit_end)
 {
-  stream_live_code_set_text (stream, code, len, TRUE);
+  /* md4c supplies the final LF for an unterminated line at EOF. */
+  if (len > 0 && code[len - 1] != '\n')
+    {
+      g_autoptr (GString) final = g_string_new_len (code, len);
+      g_string_append_c (final, '\n');
+      stream_live_code_set_text (stream, final->str, final->len, TRUE);
+    }
+  else
+    {
+      stream_live_code_set_text (stream, code, len, TRUE);
+    }
   stream->live_code_card = NULL;
   stream->live_code_buffer = NULL;
   stream->live_code_copy = NULL;
@@ -1295,7 +1446,8 @@ static void
 stream_render_tail (MdStream    *stream,
                     const gchar *tail,
                     gsize        len,
-                    gboolean     show_cursor)
+                    gboolean     show_cursor,
+                    gboolean     html_tail)
 {
   SavedSelection saved = save_committed_selection (stream);
 
@@ -1314,7 +1466,8 @@ stream_render_tail (MdStream    *stream,
       return;
     }
 
-  g_autofree gchar *closed = md_close_incomplete_tail (tail, len);
+  g_autofree gchar *closed =
+      html_tail ? NULL : md_close_incomplete_tail (tail, len);
   const gchar *render_text = closed != NULL ? closed : tail;
   gsize render_len = closed != NULL ? strlen (closed) : len;
 
@@ -1397,6 +1550,12 @@ md_stream_new (GtkBox *box)
   stream->tail_widgets = g_ptr_array_new ();
   stream->tail_link_tags = g_ptr_array_new ();
   return stream;
+}
+
+gsize
+md_stream_committed (const MdStream *stream)
+{
+  return stream->committed;
 }
 
 static void
@@ -1504,8 +1663,9 @@ stream_advance (MdStream    *stream,
     }
 
   gboolean next_list_cont = FALSE;
-  gsize boundary =
-      find_commit_boundary (markdown, stream->committed, len, &next_list_cont);
+  gboolean html_tail = FALSE;
+  gsize boundary = find_commit_boundary (markdown, stream->committed, len,
+                                         &next_list_cont, &html_tail);
   if (boundary > stream->committed)
     stream_commit_range (stream, markdown, boundary, next_list_cont);
 
@@ -1537,7 +1697,10 @@ stream_advance (MdStream    *stream,
     }
 
   if (render_tail)
-    stream_render_tail (stream, markdown + tail_start, tail_len, show_cursor);
+    {
+      stream_render_tail (stream, markdown + tail_start, tail_len, show_cursor,
+                          html_tail);
+    }
 }
 
 void

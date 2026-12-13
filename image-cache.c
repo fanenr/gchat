@@ -398,10 +398,182 @@ clear_image_caches (void)
   g_clear_pointer (&image_meta_cache, g_hash_table_unref);
 }
 
+/* Textures are immutable. Only the main thread updates the shared caches. */
+static GdkTexture *
+preview_texture (GdkPixbuf *pixbuf,
+                 gboolean   thumbnail)
+{
+  g_autoptr (GdkPixbuf) scaled = NULL;
+  if (thumbnail)
+    {
+      gint width = gdk_pixbuf_get_width (pixbuf);
+      gint height = gdk_pixbuf_get_height (pixbuf);
+      gint side = MIN (width, height);
+      g_autoptr (GdkPixbuf) square = gdk_pixbuf_new_subpixbuf (
+          pixbuf, (width - side) / 2, (height - side) / 2, side, side);
+      scaled = gdk_pixbuf_scale_simple (square, ATTACHMENT_THUMB_SIZE,
+                                        ATTACHMENT_THUMB_SIZE,
+                                        GDK_INTERP_BILINEAR);
+      pixbuf = scaled;
+    }
+  g_autoptr (GBytes) pixels = gdk_pixbuf_read_pixel_bytes (pixbuf);
+  GdkMemoryFormat format = gdk_pixbuf_get_has_alpha (pixbuf)
+                               ? GDK_MEMORY_R8G8B8A8
+                               : GDK_MEMORY_R8G8B8;
+  return gdk_memory_texture_new (
+      gdk_pixbuf_get_width (pixbuf), gdk_pixbuf_get_height (pixbuf), format,
+      pixels, gdk_pixbuf_get_rowstride (pixbuf));
+}
+
+typedef struct
+{
+  GWeakRef     box;
+  gchar       *path, *key;
+  goffset      size;
+  gint64       mtime;
+  gboolean     thumbnail;
+  const gchar *mime;
+  gint         longest_side;
+} Preview;
+
+static void
+preview_free (gpointer data)
+{
+  Preview *preview = data;
+  g_weak_ref_clear (&preview->box);
+  g_free (preview->path);
+  g_free (preview->key);
+  g_free (preview);
+}
+
+static void
+preview_cancel (gpointer data)
+{
+  g_cancellable_cancel (data);
+  g_object_unref (data);
+}
+
+static void
+preview_thread (GTask        *task,
+                gpointer      source G_GNUC_UNUSED,
+                gpointer      data,
+                GCancellable *cancel)
+{
+  Preview *preview = data;
+  if (g_task_return_error_if_cancelled (task))
+    return;
+  g_autoptr (GFile) file = g_file_new_for_path (preview->path);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GBytes) bytes = read_image_bytes (file, cancel, &error);
+  g_autoptr (GdkPixbuf) pixbuf = NULL;
+  if (bytes != NULL)
+    {
+      pixbuf = decode_image (bytes, &preview->mime, &preview->longest_side,
+                             &error);
+    }
+  if (pixbuf == NULL)
+    {
+      g_task_return_error (task, g_steal_pointer (&error));
+    }
+  else
+    {
+      GdkTexture *texture = preview_texture (pixbuf, preview->thumbnail);
+      g_task_return_pointer (task, texture, g_object_unref);
+    }
+}
+
+static GtkWidget *
+preview_picture (GdkTexture *texture)
+{
+  GtkWidget *picture = gtk_picture_new_for_paintable (GDK_PAINTABLE (texture));
+  gtk_picture_set_alternative_text (GTK_PICTURE (picture),
+                                    _ ("Attached image"));
+  gtk_widget_set_size_request (picture, gdk_texture_get_width (texture),
+                               gdk_texture_get_height (texture));
+  gtk_widget_set_halign (picture, GTK_ALIGN_START);
+  return picture;
+}
+
+static GtkWidget *
+missing_preview (gboolean thumbnail)
+{
+  if (!thumbnail)
+    return gtk_label_new (_ ("Image unavailable"));
+  GtkWidget *icon = gtk_image_new_from_icon_name ("image-missing-symbolic");
+  gtk_widget_set_size_request (icon, ATTACHMENT_THUMB_SIZE,
+                               ATTACHMENT_THUMB_SIZE);
+  gtk_widget_set_tooltip_text (icon, _ ("Image unavailable"));
+  return icon;
+}
+
+static void
+preview_done (GObject      *source G_GNUC_UNUSED,
+              GAsyncResult *result,
+              gpointer      data G_GNUC_UNUSED)
+{
+  GTask *task = G_TASK (result);
+  Preview *preview = g_task_get_task_data (task);
+  g_autoptr (GtkBox) box = g_weak_ref_get (&preview->box);
+  if (box == NULL || app == NULL || app->closing)
+    return;
+  g_autoptr (GdkTexture) texture = g_task_propagate_pointer (task, NULL);
+  clear_box_children (box);
+  if (texture == NULL)
+    {
+      gtk_box_append (box, missing_preview (preview->thumbnail));
+      return;
+    }
+  image_meta_cache_put (preview->path, preview->mime, preview->longest_side,
+                        preview->size, preview->mtime);
+  image_texture_cache_put (preview->key, texture, preview->size,
+                           preview->mtime);
+  gtk_box_append (box, preview_picture (texture));
+}
+
+GtkWidget *
+image_widget (const gchar *id,
+              gboolean     thumbnail)
+{
+  g_autofree gchar *path = image_path (id);
+  goffset size;
+  gint64 mtime;
+  if (!stat_image_file (path, &size, &mtime))
+    return missing_preview (thumbnail);
+  g_autofree gchar *key =
+      g_strdup_printf ("%s:%c", path, thumbnail ? 't' : 'p');
+  g_autoptr (GdkTexture) texture = image_texture_cache_get (key, size, mtime);
+  if (texture != NULL)
+    return preview_picture (texture);
+
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_set_halign (box, GTK_ALIGN_START);
+  if (thumbnail)
+    {
+      gtk_widget_set_size_request (box, ATTACHMENT_THUMB_SIZE,
+                                   ATTACHMENT_THUMB_SIZE);
+    }
+  gtk_box_append (GTK_BOX (box), gtk_label_new ("…"));
+  Preview *preview = g_new0 (Preview, 1);
+  g_weak_ref_init (&preview->box, box);
+  preview->thumbnail = thumbnail;
+  preview->path = g_steal_pointer (&path);
+  preview->key = g_steal_pointer (&key);
+  preview->size = size;
+  preview->mtime = mtime;
+  GCancellable *cancel = g_cancellable_new ();
+  g_object_set_data_full (G_OBJECT (box), "preview-cancel", cancel,
+                          preview_cancel);
+  g_autoptr (GTask) task = g_task_new (NULL, cancel, preview_done, NULL);
+  g_task_set_task_data (task, preview, preview_free);
+  g_task_run_in_thread (task, preview_thread);
+  return box;
+}
+
 typedef struct
 {
   GCancellable *cancel;
   GPtrArray    *files;
+  GPtrArray    *thumbnails;
   GApplication *held_app;
 
   gboolean      has_texture;
@@ -414,6 +586,7 @@ image_pick_new (void)
   app->image_cancel = g_cancellable_new ();
   ImagePick *pick = g_new0 (ImagePick, 1);
   pick->cancel = g_object_ref (app->image_cancel);
+  pick->thumbnails = g_ptr_array_new_with_free_func (g_object_unref);
   return pick;
 }
 
@@ -445,6 +618,7 @@ image_pick_free (ImagePick *pick)
     }
   g_clear_object (&pick->cancel);
   g_clear_pointer (&pick->files, g_ptr_array_unref);
+  g_ptr_array_unref (pick->thumbnails);
   g_free (pick);
 }
 
@@ -464,6 +638,7 @@ image_pick_finished (ImagePick *pick)
 gchar *
 save_image_bytes (GBytes        *bytes,
                   GCancellable  *cancellable,
+                  GPtrArray     *thumbnails,
                   GError       **error)
 {
   if (g_bytes_get_size (bytes) > IMAGE_MAX_SIZE)
@@ -498,6 +673,8 @@ save_image_bytes (GBytes        *bytes,
       g_unlink (path);
       return NULL;
     }
+  if (thumbnails != NULL)
+    g_ptr_array_add (thumbnails, preview_texture (preview, TRUE));
   return g_steal_pointer (&id);
 }
 
@@ -505,10 +682,13 @@ save_image_bytes (GBytes        *bytes,
 gchar *
 import_image (GFile         *file,
               GCancellable  *cancellable,
+              GPtrArray     *thumbnails,
               GError       **error)
 {
   g_autoptr (GBytes) bytes = read_image_bytes (file, cancellable, error);
-  return bytes != NULL ? save_image_bytes (bytes, cancellable, error) : NULL;
+  return bytes != NULL
+      ? save_image_bytes (bytes, cancellable, thumbnails, error)
+      : NULL;
 }
 
 /* Only discard files from a batch that was never committed to a draft. */
@@ -534,7 +714,8 @@ import_image_thread (GTask        *task,
     {
       GFile *file = g_ptr_array_index (pick->files, i);
       g_autoptr (GError) error = NULL;
-      g_autofree gchar *id = import_image (file, cancellable, &error);
+      g_autofree gchar *id =
+          import_image (file, cancellable, pick->thumbnails, &error);
       if (id == NULL)
         {
           g_autofree gchar *name = g_file_get_basename (file);
@@ -569,7 +750,19 @@ import_image_done (GObject      *source G_GNUC_UNUSED,
       if (*images == NULL)
         *images = g_ptr_array_new_with_free_func (g_free);
       for (guint i = 0; i < ids->len; i++)
-        g_ptr_array_add (*images, g_strdup (g_ptr_array_index (ids, i)));
+        {
+          const gchar *id = g_ptr_array_index (ids, i);
+          g_ptr_array_add (*images, g_strdup (id));
+          g_autofree gchar *path = image_path (id);
+          goffset size;
+          gint64 mtime;
+          if (stat_image_file (path, &size, &mtime))
+            {
+              g_autofree gchar *key = g_strconcat (path, ":t", NULL);
+              GdkTexture *texture = g_ptr_array_index (pick->thumbnails, i);
+              image_texture_cache_put (key, texture, size, mtime);
+            }
+        }
       app->chat->dirty = TRUE;
       refresh_images ();
       save_session ();
@@ -667,7 +860,7 @@ on_attach_image (GtkButton *button G_GNUC_UNUSED,
 static void
 import_texture_thread (GTask        *task,
                        gpointer      source,
-                       gpointer      task_data G_GNUC_UNUSED,
+                       gpointer      task_data,
                        GCancellable *cancellable)
 {
   GdkTexture *texture = GDK_TEXTURE (source);
@@ -691,7 +884,9 @@ import_texture_thread (GTask        *task,
                                _ ("Unable to encode clipboard image"));
       return;
     }
-  g_autofree gchar *id = save_image_bytes (bytes, cancellable, &error);
+  ImagePick *pick = task_data;
+  g_autofree gchar *id =
+      save_image_bytes (bytes, cancellable, pick->thumbnails, &error);
   if (id == NULL)
     {
       g_task_return_error (task, g_steal_pointer (&error));

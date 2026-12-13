@@ -1578,12 +1578,14 @@ on_enter_block (MD_BLOCKTYPE type,
         else if (*counter >= 0)
           {
             g_snprintf (marker, sizeof marker, "%" G_GINT64_FORMAT ".",
-                        (*counter)++);
+                        *counter);
           }
         else
           {
             g_strlcpy (marker, "•", sizeof marker);
           }
+        if (*counter >= 0)
+          (*counter)++;
 
         break_line (ctx, "gap4");
         g_autofree gchar *prefix = g_strdup_printf ("%s ", marker);
@@ -2294,8 +2296,7 @@ md_refresh_fonts (GtkBox *box)
 
 static const MD_PARSER MD_STREAM_PARSER = {
   .abi_version = 0,
-  .flags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS |
-           MD_FLAG_PERMISSIVEAUTOLINKS,
+  .flags = MD_RENDER_FLAGS,
   .enter_block = on_enter_block,
   .leave_block = on_leave_block,
   .enter_span = on_enter_span,

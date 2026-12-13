@@ -28,6 +28,7 @@
 | `language` | `"system"`（默认）、`"en"` 或 `"zh_CN"`（重启后生效） |
 | `web_enabled` | `"true"` 或 `"false"`（默认 `"false"`） |
 | `auto_title` | `"true"`（默认）或 `"false"` |
+| `auto_load_images` | `"true"` 或 `"false"`（默认 `"false"`）；是否自动加载 Markdown 远程图片 |
 | `latest_reminder` | `"true"` 或 `"false"`（默认 `"false"`）；开启时随新用户消息发送日期、星期、平台和语言 |
 | `confirm_delete_chat` | `"true"`（默认）或 `"false"` |
 | `default_system_prompt` | 多行文本；为空或缺失时不发送默认系统提示词 |
@@ -37,9 +38,9 @@
 | `message_font`、`code_font` | 字体族名称；为空或缺失时使用默认字体 |
 | `message_font_size`、`code_font_size` | 逻辑像素十进制字号（`6`–`72`；正文默认 `14`，代码默认 `13`） |
 
-## 数据库结构（版本 2）
+## 数据库结构
 
-[`store.c`](../store.c) 定义了四张 SQLite `STRICT` 表。
+[`store.c`](../store.c) 定义四张 SQLite `STRICT` 表。数据库版本由 `PRAGMA user_version` 标识，当前为 `1`。
 
 ### `chats`
 
@@ -68,7 +69,8 @@
 | `images` | 可选的非空附件 UUID JSON 数组（仅用户消息使用，否则为 `NULL`） |
 | `annotations`、`server_tool_calls` | 可选的 JSON 数组，分别保存助手引用来源与回传的联网工具记录（无记录时为 `NULL`） |
 | `usage_model`、`usage_prompt`、`usage_cache_hit`、`usage_cache_miss`、`usage_completion`、`usage_reasoning` | 可选的助手单条回复用量快照（无用量时均为 `NULL`；否则为非空模型 ID 与非负整数） |
-| `truncated` | `0` 或 `1` 的整数；助手回复因达到输出上限被截断（`finish_reason = "length"`）时为 `1` |
+| `truncated` | 助手回复达到输出上限时为 `1`，否则为 `0` |
+| `interrupted` | 助手回复因网络、服务端或数据错误中断时为 `1`，否则为 `0` |
 
 ### `session_state`
 
@@ -88,22 +90,8 @@
 
 ## 生命周期与事务
 
-`gchat` 保持单条 SQLite 连接并使用默认回滚日志（不启用 WAL）。
+**打开数据库**。`gchat` 在打开数据库前获取 `session.db.lock`，退出时释放。若已有实例持锁，新进程直接退出。`store_open` 启用外键，在同一事务中为版本号为 `0` 的空数据库建表并设置版本号。非空的无版本数据库和不支持的版本均不会被覆盖。
 
-- **进程锁**：`app.c` 在打开数据库前获取 `session.db.lock` 并持有至退出。另一个实例持有锁时，新进程立即退出。
-- **启动与清理**：`store_open` 启用外键并在 `store_load` 载入会话元数据与当前会话消息前校验或初始化表结构。加载成功后，`store_cleanup_images` 直接查询 SQLite 中的 `chats` 与 `messages` 表，删除 `attachments/` 中没有引用的 UUID 文件。
-- **增量保存**：`gchat` 将改动的会话标记为脏、记录各会话修改的最小消息索引，并将待删除的会话 ID 加入队列。`store_save` 在单个事务内更新或插入脏 `chats` 行、增量更新或裁剪 `messages` 表中变动的消息行、更新 `session_state`，并删除队列中的 `chats` 行（级联删除其 `messages` 行）。事务提交成功后，`gchat` 清空脏标记和删除队列。
+**读取与清理**。启动时读取所有会话的元数据和当前会话的消息。只有加载成功后，`gchat` 才检查 `chats` 和 `messages` 中的图片引用，清理 `attachments/` 中没有引用的 UUID 文件。搜索未加载的会话时，后台任务使用独立的只读连接。在 macOS 上，`gchat` 通过 `PRAGMA query_only` 限制搜索连接，不以只读方式打开文件，以便写入连接获取预留锁。
 
-## 格式升级
-
-`PRAGMA user_version` 记录数据库结构版本（当前为 `2`）。`store_open` 仅在空数据库上接受版本 `0`，原地将版本 `1` 升级为版本 `2`，并拒绝高于当前支持版本的数据库，不做降级读取。
-
-新增格式升级步骤：
-
-1. 在 [`store.c`](../store.c) 的 `upgrade_schema` 末尾追加新的升级函数（下标 `n` 将版本 `n` 升级为 `n + 1`）；已发布步骤保持不可变，日常读写路径只面向最新表结构。
-2. 所有 SQL 转换在 `store_open` 开启的 `BEGIN IMMEDIATE` 事务内执行，由 `store_open` 统一负责提交事务与更新 `PRAGMA user_version`，由启动后的 `store_cleanup_images` 统一清理未引用的附件。
-3. 在 [`tests/test-store.c`](../tests/test-store.c) 中补充测试夹具，覆盖格式升级和失败回滚，再运行：
-
-```sh
-meson test -C build store --print-errorlogs
-```
+**保存会话**。`gchat` 使用一条读写连接和 SQLite 默认回滚日志。`store_save` 在同一事务中写入有改动的会话、更新当前会话和模型设置、删除待移除的会话，并写入待保存的回复和摘要用量记录。每个会话只从首条改动的消息开始写入或裁剪。事务提交成功后才清除修改标记、删除队列和用量队列。如果保存失败且有待写入的用量记录，`gchat` 会在 500 毫秒后重试一次。后续保存会继续写入内存中尚未提交的记录。清空用量记录时也会清空用量队列。

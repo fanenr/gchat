@@ -35,6 +35,7 @@ typedef struct
   gchar        *server_tool_calls; /* Owned JSON array string, or NULL. */
 
   gboolean      truncated;
+  gboolean      interrupted;
 
   gboolean      has_usage;
   MessageUsage  usage;
@@ -140,6 +141,10 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC (sqlite3, sqlite3_close)
 sqlite3     *store_open           (const gchar       *path,
                                    GError           **error);
 
+/* Return an owned query-only connection to an existing session database. */
+sqlite3     *store_open_reader    (const gchar       *path,
+                                   GError           **error);
+
 /* Return an owned array and owned output strings; only the active session's
    messages are loaded on return. Return NULL if invalid or unreadable. */
 GPtrArray   *store_load           (sqlite3           *db,
@@ -158,10 +163,12 @@ gchar       *store_search_message (sqlite3           *db,
                                    const gchar       *chat_id,
                                    GRegex            *regex);
 
-/* On commit, clear dirty flags and empty the owned-string deletion queue. */
+/* On commit, clear dirty flags, deleted_ids and the optional array of
+   pending UsageRecord pointers. All containers are borrowed. */
 gboolean     store_save           (sqlite3           *db,
                                    GPtrArray         *chats,
                                    GPtrArray         *deleted_ids,
+                                   GPtrArray         *pending_usage,
                                    const gchar       *current_id,
                                    const gchar       *model,
                                    const gchar       *effort,

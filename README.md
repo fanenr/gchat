@@ -6,23 +6,22 @@
 
 ## Features
 
-- **Models and reasoning**: Supports `deepseek-flash` and `deepseek-v4-pro`, four reasoning levels (`none`, `low`, `high`, `max`), and collapsible reasoning blocks.
-- **Web search and images**: On `deepseek-flash`, supports optional web search with source citations and multi-image input from files or the clipboard.
-- **Native Markdown**: Renders headings, lists, blockquotes, tables, syntax-highlighted code blocks, and HTTPS images as GTK widgets without a WebView.
-- **Sessions**: Search, pin, rename, duplicate, and delete sessions. Copy, edit and resend, regenerate, or fork messages into a new session. Supports automatic titles and per-session drafts.
-- **Context management**: Set a default or per-session system prompt, and compress older history into a summary manually or automatically without deleting original messages (see [Details](docs/DETAILS.md#context-management)).
-- **Usage statistics**: Inspect per-reply token breakdowns (input, cache hit/miss, output, and reasoning), cumulative per-session totals in **Conversation context**, and global statistics by time range and model in **Settings → Usage**, plus live DeepSeek account balance lookup.
-- **User metadata**: Optionally send the local date, weekday, app platform, and interface language to DeepSeek. This option is off by default and excludes location.
-- **Message navigation**: Open the numbered list in the header to search your messages, jump to an earlier turn, or return to the latest message.
-- **Appearance and language**: Choose system, light, or dark theme, plus separate fonts and sizes for prose and code blocks. Supports English and Simplified Chinese; restart `gchat` after changing the language.
+- **Chat**: Choose `deepseek-flash` or `deepseek-v4-pro` and a reasoning level (`none`, `low`, `high`, or `max`). Expand or collapse reasoning as you read.
+- **Web search and images**: With `deepseek-flash`, search the web, inspect citations, and attach multiple images from files or the clipboard.
+- **Reading**: Native GTK widgets display Markdown, tables, and syntax-highlighted code. By default, **Load image** shows the image description, if available. Click it to download the remote image. Enable automatic loading in **Settings → General**.
+- **Sessions**: Each session has its own draft and title. Search, pin, rename, duplicate, or delete sessions in the sidebar. Use the header navigator to search your questions, jump to a message, or return to the latest reply.
+- **Editing and forking**: Edit and resend a question or regenerate the last reply. To keep the original session intact, fork a new session from any message.
+- **Context**: Set a default or per-session system prompt. Summarize earlier messages manually or automatically without deleting the originals or attachments. See [Context management](docs/DETAILS.md#context-management).
+- **Usage**: Inspect token counts per reply and totals per session. **Settings → Usage** shows statistics by time range and model, along with your account balance.
+- **Appearance and language**: Follow the system theme or choose light or dark. Set separate fonts and sizes for prose and code. Restart after switching between English and Simplified Chinese.
 
 ## Build and run
 
 Dependencies:
 
 - Meson, Ninja, and Blueprint Compiler
-- GLib 2.66 or later
-- GTK 4.12 or later
+- GLib 2.76 or later
+- GTK 4.14 or later
 - libadwaita 1.5 or later
 - libsoup 3
 - JSON-GLib 1.6 or later
@@ -137,10 +136,13 @@ flatpak build-bundle \
 
 On macOS, the message input also supports Emacs-style cursor keys (`Ctrl+F/B`, `Ctrl+P/N`, `Ctrl+A/E`) and kill/yank (`Ctrl+K`, `Ctrl+Y`) with an internal kill buffer.
 
-## Data
+## Data and privacy
 
-- Sessions and attachments live in `~/.local/share/gchat/`; configuration lives in `~/.config/gchat/config.json`.
-- If `DEEPSEEK_API_KEY` is set, it overrides the stored API key. For permissions, backups, and schema details, see [Storage](docs/STORAGE.md).
+Sessions and attachments live in `~/.local/share/gchat/`. To back them up, quit `gchat` and copy `session.db` and `attachments/` together.
+
+The API key and preferences live separately in `~/.config/gchat/config.json`. You can also set `DEEPSEEK_API_KEY` to override the saved key.
+
+**Share user metadata** is off by default. When enabled, `gchat` sends the local date, weekday, app platform, and interface language with new messages. It does not send your location.
 
 ## Tests
 
@@ -152,5 +154,5 @@ In a headless environment, run `xvfb-run -a meson test -C build`.
 
 ## More
 
-- [Storage](docs/STORAGE.md): file paths, backups, database schema, and migrations.
+- [Storage](docs/STORAGE.md): file paths, backups, settings, and database schema.
 - [Details](docs/DETAILS.md): code structure, core mechanisms, packaging, and known limits.

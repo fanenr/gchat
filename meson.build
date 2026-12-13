@@ -48,12 +48,12 @@ resources = gnome.compile_resources('gchat-resources',
   dependencies: ui_files,
 )
 
-i18n_deps = [dependency('glib-2.0', version: '>=2.66')]
+i18n_deps = [dependency('glib-2.0', version: '>=2.76')]
 i18n_sources = files('i18n.c')
 if host_machine.system() == 'darwin'
   i18n_deps += [
     dependency('appleframeworks', modules: ['CoreFoundation']),
-    dependency('gio-2.0', version: '>=2.66'),
+    dependency('gio-2.0', version: '>=2.76'),
   ]
   i18n_sources += files('macos-bundle.c')
 endif
@@ -67,8 +67,9 @@ store_deps = [
 ]
 cc = meson.get_compiler('c')
 math_dep = cc.find_library('m', required: false)
+gtk_dep = dependency('gtk4', version: '>=4.14')
 md_deps = [
-  dependency('gtk4', version: '>=4.12'),
+  gtk_dep,
   dependency('libadwaita-1', version: '>=1.5'),
   dependency('md4c'),
   dependency('gtksourceview-5'),
@@ -122,6 +123,17 @@ if (build_machine.system() == 'darwin' and host_machine.system() == 'darwin' and
     '--source', meson.project_source_root(),
     '--output', meson.current_build_dir(),
   ])
+  if gtk_dep.version().version_compare('>=4.22')
+    icon_renderer = executable('test-render-icon',
+      'packaging/macos/render-icon.c', dependencies: [gtk_dep, dependency('cairo')])
+    icon_test = files('tests/test-render-icon.py')
+    test('icon-render', find_program('python3'), args: [
+      '-B', icon_test, icon_renderer, files('assets/gchat.svg'),
+    ])
+    test('icon-empty', find_program('python3'), args: [
+      '-B', icon_test, icon_renderer, '--empty',
+    ])
+  endif
 endif
 
 store_tests = executable('test-store', ['tests/test-store.c', 'store.c'],
