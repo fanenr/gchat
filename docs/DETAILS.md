@@ -12,7 +12,8 @@ This document covers the code structure, session handling, and packaging of `gch
 | `main.c`, `app.c`, `app-private.h` | Process entry, window shell, sidebar, search, input box, and quit flow |
 | `chat-view.c` | Message bubbles, citations, lazy usage popovers, windowed rendering, and message navigator |
 | `selection.c` | Smooth auto-follow, scrollbar fade, macOS scroll and click guards, blank-area selection, and input auto-fit |
-| `image-cache.c` | Attachment decode/validation, bounded LRU texture/metadata caches, and image import/paste |
+| `image-decode.c`, `image-private.h` | Bounded reads, format and dimension checks, preview decoding and texture creation for attachments and remote images |
+| `image-cache.c` | Attachment previews, bounded LRU texture and metadata caches, file import and clipboard paste |
 | `net.c` | `libsoup3` HTTP/SSE streaming, worker-thread request encoding, context estimation, and compression |
 | `settings.c` | Settings dialog, API key and prompt editors, theme/font CSS, and usage/balance page |
 | `md.h`, `md-private.h`, `md-widgets.c`, `md-view.c`, `md-stream.c` | `md4c` Markdown renderer, code cards, tables, remote images, and incremental streaming engine |
@@ -31,6 +32,8 @@ This document covers the code structure, session handling, and packaging of `gch
 `net.c` builds the request from the effective system prompt, the summary, messages outside the summary, and the current question, in that order. Without a summary, the request includes the full history. Unsent drafts and saved reasoning stay local. For requests with images, a `GTask` worker encodes a private snapshot of the messages.
 
 Before sending a chat request, `gchat` saves the user message and any new summary in one transaction. If the save fails, the request stops and the history, summary, and drafts remain intact. When regenerating, the new reply replaces the previous one only after reasoning or answer text arrives.
+
+`chat-view.c` adds citations, notices, and actions to completed replies the same way for streamed and saved messages. Only the last reply can offer regeneration, and its preceding message must be an editable user prompt.
 
 `libsoup3` reads the SSE stream asynchronously. `net.c` joins multiple `data:` lines in the same event, parses the JSON at the next blank line, and ignores empty heartbeats. `[DONE]` signals the end of the stream.
 
@@ -73,6 +76,8 @@ Each assistant message stores its own usage snapshot. The independent `usage_eve
 `md4c` parses CommonMark and GFM extensions. Prose uses `GtkTextView`, tables use `GtkGrid`, and code cards use `GtkSourceView`. Dragging from a margin or gap selects text in a nearby widget. Clicking a blank area clears the selection.
 
 The GTK frame clock paces output at UTF-8 character boundaries. `md-stream.c` keeps completed blocks in place and updates the trailing prose or code card. For raw HTML, `md4c` identifies block boundaries using the same rules for indentation, lists, and quotes as the final render. Prose temporarily closes incomplete inline markers and shows a caret. New bubbles append without rebuilding history. `GtkRevealer` collapses reasoning, and the viewport follows the output smoothly.
+
+Streaming and full rendering share the same code card. It hides one final line break on screen but preserves it when copying. When the stream reparses the last block, it reuses code cards by language and tables by column count.
 
 **Remote images.** HTTPS images outside tables load when you click **Load image** by default. The button shows the alt text when present. Its tooltip shows the URL. Automatic loading applies to subsequently rendered images and is independent of web search. Image requests carry no API credentials and do not follow redirects. External links allow only `http`, `https`, and `mailto`.
 

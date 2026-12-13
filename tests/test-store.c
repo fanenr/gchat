@@ -119,16 +119,18 @@ static GPtrArray *
 load (sqlite3     *db,
       const gchar *expected_id)
 {
-  g_autofree gchar *current = NULL;
+  Chat *current = NULL;
   g_autofree gchar *model = NULL;
   g_autofree gchar *effort = NULL;
   g_autoptr (GError) error = NULL;
   GPtrArray *chats = store_load (db, &current, &model, &effort, &error);
   g_assert_no_error (error);
   g_assert_nonnull (chats);
-  g_assert_cmpstr (current, ==, expected_id);
+  g_assert_cmpstr (current != NULL ? current->id : NULL, ==, expected_id);
   if (expected_id != NULL)
     {
+      g_assert_true (g_ptr_array_find (chats, current, NULL));
+      g_assert_nonnull (current->messages);
       g_assert_cmpstr (model, ==, "deepseek-flash");
       g_assert_cmpstr (effort, ==, "high");
     }
@@ -201,7 +203,7 @@ roundtrip (Fixture      *f,
   g_assert_cmpint (saved->created, ==, chat->created);
   g_assert_true (saved->pinned);
   g_assert_false (saved->dirty);
-  g_assert_true (saved->messages_loaded);
+  g_assert_nonnull (saved->messages);
   g_assert_cmpuint (saved->messages->len, ==, 3);
   const Message *first = g_ptr_array_index (saved->messages, 0);
   g_assert_cmpint (first->role, ==, MESSAGE_ROLE_USER);
@@ -222,17 +224,22 @@ roundtrip (Fixture      *f,
   g_assert_cmpint (saved_reply->usage.reasoning_tokens, ==, 100);
 
   /* Non-active chat starts unloaded and searches directly in SQLite. */
-  g_assert_false (other->messages_loaded);
   g_assert_null (other->messages);
   g_assert_cmpuint (other->message_count, ==, 1);
   g_autoptr (GRegex) re = g_regex_new ("needle", G_REGEX_CASELESS, 0, NULL);
   g_autofree gchar *hit = store_search_message (db, other->id, re);
   g_assert_cmpstr (hit, ==, "archived needle text");
-  g_assert_false (other->messages_loaded);
+  g_assert_null (other->messages);
   g_autoptr (GError) error = NULL;
   g_assert_true (store_load_messages (db, other, &error));
   g_assert_no_error (error);
   g_assert_cmpuint (other->messages->len, ==, 1);
+
+  save (f, db, archived->id);
+  g_autoptr (GPtrArray) switched = load (db, archived->id);
+  const Chat *inactive = g_ptr_array_index (switched, 0);
+  g_assert_null (inactive->messages);
+  g_assert_cmpuint (inactive->message_count, ==, 3);
 }
 
 static void
@@ -245,7 +252,7 @@ incremental (Fixture      *f,
   add_message (chat, MESSAGE_ROLE_ASSISTANT, "world");
   add_chat (f, "untouched");
   save (f, db, chat->id);
-  g_assert_true (chat->persisted);
+  g_assert_cmpuint (chat->message_count, ==, 2);
   g_assert_false (chat->dirty);
   g_assert_cmpuint (chat->messages_dirty_from, ==, G_MAXUINT);
 
@@ -304,12 +311,10 @@ lazy_unload_reload (Fixture      *f,
   add_message (chat, MESSAGE_ROLE_ASSISTANT, "first answer");
   /* Dirty messages must never be unloaded before commit. */
   chat_unload_messages (chat);
-  g_assert_true (chat->messages_loaded);
   g_assert_nonnull (chat->messages);
 
   save (f, db, "lazy-1");
   chat_unload_messages (chat);
-  g_assert_false (chat->messages_loaded);
   g_assert_null (chat->messages);
   g_assert_cmpuint (chat->message_count, ==, 2);
 
@@ -318,12 +323,11 @@ lazy_unload_reload (Fixture      *f,
   chat->title = g_strdup ("Unloaded Renamed");
   chat->dirty = TRUE;
   save (f, db, "lazy-1");
-  g_assert_false (chat->messages_loaded);
+  g_assert_null (chat->messages);
 
   g_autoptr (GError) error = NULL;
   g_assert_true (store_load_messages (db, chat, &error));
   g_assert_no_error (error);
-  g_assert_true (chat->messages_loaded);
   g_assert_nonnull (chat->messages);
   g_assert_cmpuint (chat->messages->len, ==, 2);
 }
@@ -345,6 +349,8 @@ save_rollback (Fixture      *f,
                               "deepseek-flash", "high", &error));
   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_FAILED);
   g_assert_true (chat->dirty);
+  chat_unload_messages (chat);
+  g_assert_nonnull (chat->messages);
   g_assert_cmpuint (f->deleted_ids->len, ==, 1);
   g_autoptr (GPtrArray) before = load (db, "old");
   g_assert_cmpuint (before->len, ==, 1);
@@ -357,6 +363,8 @@ save_rollback (Fixture      *f,
   g_assert_cmpuint (after->len, ==, 1);
   Chat *saved = g_ptr_array_index (after, 0);
   g_assert_cmpstr (saved->id, ==, "new");
+  g_assert_nonnull (saved->messages);
+  g_assert_cmpuint (saved->messages->len, ==, 0);
 }
 
 static void
@@ -506,6 +514,15 @@ usage_events (Fixture      *f,
   g_assert_cmpint (totals.prompt_tokens, ==, 1500);
   g_assert_cmpint (totals.completion_tokens, ==, 300);
 
+  /* Both filters apply to the totals and the model breakdown. */
+  g_clear_pointer (&models, g_ptr_array_unref);
+  g_assert_true (store_query_usage (db, 2000, "c1", &totals, &models, &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (models->len, ==, 1);
+  g_assert_cmpint (totals.requests, ==, 1);
+  g_assert_cmpint (totals.summary_requests, ==, 1);
+  g_assert_cmpint (totals.completion_tokens, ==, 100);
+
   /* Deleting a conversation preserves its historical usage events. */
   g_ptr_array_add (f->deleted_ids, g_strdup ("c1"));
   g_ptr_array_remove_index (f->chats, 0);
@@ -555,7 +572,7 @@ invalid_row (Fixture      *f,
   add_message (chat, MESSAGE_ROLE_ASSISTANT, "Answer");
   save (f, db, chat->id);
   exec_sql (db, data);
-  g_autofree gchar *current = NULL;
+  Chat *current = NULL;
   g_autofree gchar *model = NULL;
   g_autofree gchar *effort = NULL;
   g_autoptr (GError) error = NULL;
@@ -840,6 +857,7 @@ main (int    argc,
     " usage_cache_hit = 0, usage_cache_miss = 1, usage_completion = 1,"
     " usage_reasoning = 0 WHERE idx = 0",
     "UPDATE messages SET usage_model = 'm', usage_prompt = 1 WHERE idx = 1",
+    "UPDATE messages SET usage_prompt = 1 WHERE idx = 1",
     "UPDATE messages SET truncated = 1 WHERE idx = 0",
     "UPDATE messages SET interrupted = 1 WHERE idx = 0",
     "UPDATE messages SET idx = 2 WHERE idx = 1",

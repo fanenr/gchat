@@ -106,7 +106,7 @@ Chat *
 chat_new (const gchar *id,
           const gchar *title)
 {
-  g_autoptr (Chat) chat = g_new0 (Chat, 1);
+  Chat *chat = g_new0 (Chat, 1);
   chat->id = g_strdup (id);
   chat->title = g_strdup (title);
   chat->draft = g_strdup ("");
@@ -114,11 +114,10 @@ chat_new (const gchar *id,
   chat->edit_from = G_MAXUINT;
   chat->dirty = TRUE;
   chat->messages_dirty_from = 0;
-  chat->messages_loaded = TRUE;
   chat->created = g_get_real_time () / 1000;
   chat->messages =
       g_ptr_array_new_with_free_func ((GDestroyNotify) message_unref);
-  return g_steal_pointer (&chat);
+  return chat;
 }
 
 Chat *
@@ -132,24 +131,15 @@ void
 chat_dirty_messages (Chat  *chat,
                      guint  from)
 {
-  if (chat == NULL)
-    return;
-  if (from < chat->messages_dirty_from)
-    chat->messages_dirty_from = from;
+  chat->messages_dirty_from = MIN (chat->messages_dirty_from, from);
   chat->dirty = TRUE;
 }
 
 void
 chat_unload_messages (Chat *chat)
 {
-  if (chat == NULL || !chat->messages_loaded || !chat->persisted ||
-      chat->messages_dirty_from != G_MAXUINT)
-    {
-      return;
-    }
-  chat->message_count = chat->messages != NULL ? chat->messages->len : 0;
-  g_clear_pointer (&chat->messages, g_ptr_array_unref);
-  chat->messages_loaded = FALSE;
+  if (chat->messages_dirty_from == G_MAXUINT)
+    g_clear_pointer (&chat->messages, g_ptr_array_unref);
 }
 
 void
@@ -591,6 +581,29 @@ message_is_user (sqlite3     *db,
   return role != NULL && g_str_equal (role, "user");
 }
 
+static gboolean
+read_nonneg_int64 (sqlite3_stmt *stmt,
+                   gint          column,
+                   gint64       *out)
+{
+  if (sqlite3_column_type (stmt, column) != SQLITE_INTEGER)
+    return FALSE;
+  *out = sqlite3_column_int64 (stmt, column);
+  return *out >= 0;
+}
+
+static gboolean
+read_boolean (sqlite3_stmt *stmt,
+              gint          column,
+              gboolean     *out)
+{
+  gint64 value;
+  if (!read_nonneg_int64 (stmt, column, &value) || value > 1)
+    return FALSE;
+  *out = value != 0;
+  return TRUE;
+}
+
 static Chat *
 read_chat (sqlite3      *db,
            sqlite3_stmt *stmt)
@@ -599,52 +612,44 @@ read_chat (sqlite3      *db,
   const gchar *title = column_text (stmt, 1);
   const gchar *draft = column_text (stmt, 4);
   const gchar *edit_text = column_text (stmt, 7);
+  g_autoptr (Chat) chat = g_new0 (Chat, 1);
+  gint64 count, until;
   if (id == NULL || !*id || title == NULL || draft == NULL ||
-      edit_text == NULL || sqlite3_column_type (stmt, 2) != SQLITE_INTEGER ||
-      sqlite3_column_type (stmt, 3) != SQLITE_INTEGER ||
-      sqlite3_column_type (stmt, 13) != SQLITE_INTEGER)
-    {
-      return NULL;
-    }
-  gint64 created = sqlite3_column_int64 (stmt, 2);
-  gint64 pinned = sqlite3_column_int64 (stmt, 3);
-  gint64 count = sqlite3_column_int64 (stmt, 13);
-  if (created < 0 || (pinned != 0 && pinned != 1) || count < 0)
-    return NULL;
-
-  const gchar *prompt = column_text (stmt, 9);
-  const gchar *summary = column_text (stmt, 10);
-  gint64 summary_until = sqlite3_column_int64 (stmt, 11);
-  guint message_count = (guint) count;
-  if ((prompt == NULL && sqlite3_column_type (stmt, 9) != SQLITE_NULL) ||
-      (summary == NULL && sqlite3_column_type (stmt, 10) != SQLITE_NULL) ||
-      sqlite3_column_type (stmt, 11) != SQLITE_INTEGER ||
-      summary_until < 0 || summary_until > message_count ||
-      (summary == NULL ? summary_until != 0 : !*summary || summary_until == 0))
-    {
-      return NULL;
-    }
-  gint position_type = sqlite3_column_type (stmt, 12);
-  gint64 position = sqlite3_column_int64 (stmt, 12);
-  gint expected_type = summary == NULL ? SQLITE_NULL : SQLITE_INTEGER;
-  if (position_type != expected_type || position < summary_until ||
-      position > message_count)
+      edit_text == NULL || !read_nonneg_int64 (stmt, 2, &chat->created) ||
+      !read_boolean (stmt, 3, &chat->pinned) ||
+      !read_images (stmt, 5, &chat->draft_images) ||
+      !read_images (stmt, 8, &chat->edit_images) ||
+      !read_optional_text (stmt, 9, &chat->system_prompt) ||
+      !read_optional_text (stmt, 10, &chat->summary) ||
+      !read_nonneg_int64 (stmt, 11, &until) ||
+      !read_nonneg_int64 (stmt, 13, &count) || count > G_MAXUINT)
     {
       return NULL;
     }
 
-  g_autoptr (Chat) chat = chat_new (id, title);
-  if (!read_images (stmt, 5, &chat->draft_images) ||
-      !read_images (stmt, 8, &chat->edit_images))
+  if (chat->summary != NULL)
+    {
+      gint64 position;
+      if (!*chat->summary || until == 0 ||
+          !read_nonneg_int64 (stmt, 12, &position) ||
+          position < until || position > count)
+        {
+          return NULL;
+        }
+      chat->summary_until = (guint) until;
+      chat->summary_position = (guint) position;
+    }
+  else if (until != 0 || sqlite3_column_type (stmt, 12) != SQLITE_NULL)
     {
       return NULL;
     }
+
+  chat->edit_from = G_MAXUINT;
   gint edit_type = sqlite3_column_type (stmt, 6);
   if (edit_type == SQLITE_INTEGER)
     {
       gint64 index = sqlite3_column_int64 (stmt, 6);
-      if (index < 0 || index >= message_count ||
-          !message_is_user (db, id, index))
+      if (index < 0 || index >= count || !message_is_user (db, id, index))
         {
           return NULL;
         }
@@ -655,35 +660,44 @@ read_chat (sqlite3      *db,
       return NULL;
     }
 
-  chat->created = created;
-  chat->pinned = pinned != 0;
-  chat->system_prompt = g_strdup (prompt);
-  chat->summary = g_strdup (summary);
-  chat->summary_until = (guint) summary_until;
-  chat->summary_position = (guint) position;
-  g_free (chat->draft);
+  chat->id = g_strdup (id);
+  chat->title = g_strdup (title);
   chat->draft = g_strdup (draft);
-  g_free (chat->edit_text);
   chat->edit_text = g_strdup (edit_text);
-  g_clear_pointer (&chat->messages, g_ptr_array_unref);
-  chat->message_count = message_count;
-  chat->messages_loaded = FALSE;
-  chat->dirty = FALSE;
+  chat->message_count = (guint) count;
   chat->messages_dirty_from = G_MAXUINT;
-  chat->persisted = TRUE;
   return g_steal_pointer (&chat);
 }
 
 GPtrArray *
 store_load (sqlite3  *db,
-            gchar   **current_id,
+            Chat    **current,
             gchar   **model,
             gchar   **effort,
             GError  **error)
 {
-  *current_id = NULL;
+  *current = NULL;
   *model = NULL;
   *effort = NULL;
+  g_autoptr (sqlite3_stmt) state = db_prepare (
+      db, "SELECT current_id, model, effort FROM session_state WHERE id = 1",
+      error);
+  if (state == NULL)
+    return NULL;
+  gint rc = sqlite3_step (state);
+  if (rc != SQLITE_ROW)
+    {
+      if (rc == SQLITE_DONE)
+        invalid_data (error);
+      else
+        db_error (db, rc, error);
+      return NULL;
+    }
+  const gchar *current_id = column_text (state, 0);
+  const gchar *saved_model = column_text (state, 1);
+  const gchar *saved_effort = column_text (state, 2);
+  Chat *active = NULL;
+
   g_autoptr (sqlite3_stmt) rows = db_prepare (
       db, "SELECT c.id, c.title, c.created, c.pinned, c.draft, c.draft_images,"
           " c.edit_from, c.edit_text, c.edit_images, c.system_prompt,"
@@ -695,7 +709,6 @@ store_load (sqlite3  *db,
     return NULL;
   g_autoptr (GPtrArray) chats =
       g_ptr_array_new_with_free_func ((GDestroyNotify) chat_free);
-  gint rc;
   while ((rc = sqlite3_step (rows)) == SQLITE_ROW)
     {
       g_autoptr (Chat) chat = read_chat (db, rows);
@@ -704,6 +717,8 @@ store_load (sqlite3  *db,
           invalid_data (error);
           return NULL;
         }
+      if (g_strcmp0 (chat->id, current_id) == 0)
+        active = chat;
       g_ptr_array_add (chats, g_steal_pointer (&chat));
     }
   if (rc != SQLITE_DONE)
@@ -712,36 +727,10 @@ store_load (sqlite3  *db,
       return NULL;
     }
 
-  g_autoptr (sqlite3_stmt) state = db_prepare (
-      db, "SELECT current_id, model, effort FROM session_state WHERE id = 1",
-      error);
-  if (state == NULL)
-    return NULL;
-  rc = sqlite3_step (state);
-  if (rc != SQLITE_ROW)
-    {
-      if (rc == SQLITE_DONE)
-        invalid_data (error);
-      else
-        db_error (db, rc, error);
-      return NULL;
-    }
-  const gchar *current = column_text (state, 0);
-  const gchar *saved_model = column_text (state, 1);
-  const gchar *saved_effort = column_text (state, 2);
-  Chat *active = NULL;
-  gboolean found = chats->len == 0 &&
-                   sqlite3_column_type (state, 0) == SQLITE_NULL;
-  for (guint i = 0; !found && current != NULL && i < chats->len; i++)
-    {
-      Chat *chat = g_ptr_array_index (chats, i);
-      if (g_str_equal (chat->id, current))
-        {
-          active = chat;
-          found = TRUE;
-        }
-    }
-  if (!found || saved_model == NULL || saved_effort == NULL)
+  gboolean valid_current = chats->len == 0
+                               ? sqlite3_column_type (state, 0) == SQLITE_NULL
+                               : active != NULL;
+  if (!valid_current || saved_model == NULL || saved_effort == NULL)
     {
       invalid_data (error);
       return NULL;
@@ -749,167 +738,100 @@ store_load (sqlite3  *db,
   if (active != NULL && !store_load_messages (db, active, error))
     return NULL;
 
-  *current_id = g_strdup (current);
+  *current = active;
   *model = g_strdup (saved_model);
   *effort = g_strdup (saved_effort);
   return g_steal_pointer (&chats);
 }
 
+/* A usage snapshot is either complete or absent. */
 static gboolean
-read_nonneg_int64 (sqlite3_stmt *stmt,
-                   gint          column,
-                   gint64       *out)
+read_message_usage (sqlite3_stmt *stmt,
+                    Message      *msg)
 {
-  if (sqlite3_column_type (stmt, column) != SQLITE_INTEGER)
-    return FALSE;
-  gint64 value = sqlite3_column_int64 (stmt, column);
-  if (value < 0)
-    return FALSE;
-  *out = value;
+  if (sqlite3_column_type (stmt, 9) == SQLITE_NULL)
+    {
+      for (gint col = 10; col <= 14; col++)
+        {
+          if (sqlite3_column_type (stmt, col) != SQLITE_NULL)
+            return FALSE;
+        }
+      return TRUE;
+    }
+
+  const gchar *model = column_text (stmt, 9);
+  MessageUsage *usage = &msg->usage;
+  if (msg->role != MESSAGE_ROLE_ASSISTANT || model == NULL || !*model ||
+      !read_nonneg_int64 (stmt, 10, &usage->prompt_tokens) ||
+      !read_nonneg_int64 (stmt, 11, &usage->cache_hit_tokens) ||
+      !read_nonneg_int64 (stmt, 12, &usage->cache_miss_tokens) ||
+      !read_nonneg_int64 (stmt, 13, &usage->completion_tokens) ||
+      !read_nonneg_int64 (stmt, 14, &usage->reasoning_tokens))
+    {
+      return FALSE;
+    }
+  usage->model = g_strdup (model);
+  msg->has_usage = TRUE;
   return TRUE;
 }
 
-static GPtrArray *
-read_messages (sqlite3     *db,
-               const gchar *chat_id,
-               GError     **error)
+static Message *
+read_message (sqlite3_stmt *stmt,
+              guint         index)
 {
-  if (db == NULL || chat_id == NULL || !*chat_id)
+  const gchar *role = column_text (stmt, 1);
+  const gchar *content = column_text (stmt, 2);
+  if (sqlite3_column_type (stmt, 0) != SQLITE_INTEGER ||
+      sqlite3_column_int64 (stmt, 0) != index ||
+      role == NULL || content == NULL)
     {
-      invalid_data (error);
       return NULL;
     }
-  g_autoptr (sqlite3_stmt) stmt = db_prepare (
-      db, "SELECT idx, role, content, reasoning, duration, latest_reminder,"
-          " images, annotations, server_tool_calls, usage_model, usage_prompt,"
-          " usage_cache_hit, usage_cache_miss, usage_completion,"
-          " usage_reasoning, truncated, interrupted"
-          " FROM messages WHERE chat_id = ? ORDER BY idx",
-      error);
-  if (stmt == NULL)
+  gboolean user = g_str_equal (role, "user");
+  if (!user && !g_str_equal (role, "assistant"))
     return NULL;
-  gint rc = sqlite3_bind_text (stmt, 1, chat_id, -1, SQLITE_TRANSIENT);
-  if (rc != SQLITE_OK)
+
+  g_autoptr (Message) msg =
+      message_new (user ? MESSAGE_ROLE_USER : MESSAGE_ROLE_ASSISTANT, content);
+  if (!read_optional_text (stmt, 3, &msg->reasoning) ||
+      !read_optional_text (stmt, 5, &msg->latest_reminder) ||
+      !read_images (stmt, 6, &msg->images) ||
+      !read_optional_text (stmt, 7, &msg->annotations) ||
+      !read_optional_text (stmt, 8, &msg->server_tool_calls) ||
+      !read_message_usage (stmt, msg) ||
+      !read_boolean (stmt, 15, &msg->truncated) ||
+      !read_boolean (stmt, 16, &msg->interrupted))
     {
-      db_error (db, rc, error);
       return NULL;
     }
 
-  g_autoptr (GPtrArray) messages =
-      g_ptr_array_new_with_free_func ((GDestroyNotify) message_unref);
-  guint expected = 0;
-  while ((rc = sqlite3_step (stmt)) == SQLITE_ROW)
+  gint type = sqlite3_column_type (stmt, 4);
+  if (type != SQLITE_NULL)
     {
-      if (sqlite3_column_type (stmt, 0) != SQLITE_INTEGER ||
-          sqlite3_column_int64 (stmt, 0) != (gint64) expected)
-        {
-          invalid_data (error);
-          return NULL;
-        }
-      const gchar *role_text = column_text (stmt, 1);
-      const gchar *content = column_text (stmt, 2);
-      if (role_text == NULL || content == NULL)
-        {
-          invalid_data (error);
-          return NULL;
-        }
-      gboolean user = g_str_equal (role_text, "user");
-      if (!user && !g_str_equal (role_text, "assistant"))
-        {
-          invalid_data (error);
-          return NULL;
-        }
-
-      g_autoptr (Message) msg =
-          message_new (user ? MESSAGE_ROLE_USER : MESSAGE_ROLE_ASSISTANT,
-                       content);
-      if (!read_optional_text (stmt, 3, &msg->reasoning) ||
-          !read_optional_text (stmt, 5, &msg->latest_reminder) ||
-          !read_images (stmt, 6, &msg->images) ||
-          !read_optional_text (stmt, 7, &msg->annotations) ||
-          !read_optional_text (stmt, 8, &msg->server_tool_calls))
-        {
-          invalid_data (error);
-          return NULL;
-        }
-
-      gint dur_type = sqlite3_column_type (stmt, 4);
-      if (dur_type == SQLITE_FLOAT || dur_type == SQLITE_INTEGER)
-        {
-          gdouble value = sqlite3_column_double (stmt, 4);
-          if (!isfinite (value) || value < 0)
-            {
-              invalid_data (error);
-              return NULL;
-            }
-          msg->duration = value;
-        }
-      else if (dur_type != SQLITE_NULL)
-        {
-          invalid_data (error);
-          return NULL;
-        }
-
-      if ((msg->images != NULL && !user) ||
-          (msg->annotations != NULL &&
-           (user || !json_array_text_valid (msg->annotations))) ||
-          (msg->server_tool_calls != NULL &&
-           (user || !json_array_text_valid (msg->server_tool_calls))))
-        {
-          invalid_data (error);
-          return NULL;
-        }
-
-      gboolean any_usage = FALSE;
-      for (gint col = 9; col <= 14; col++)
-        {
-          if (sqlite3_column_type (stmt, col) != SQLITE_NULL)
-            any_usage = TRUE;
-        }
-      if (any_usage)
-        {
-          const gchar *usage_model = column_text (stmt, 9);
-          if (user || usage_model == NULL || !*usage_model ||
-              !read_nonneg_int64 (stmt, 10, &msg->usage.prompt_tokens) ||
-              !read_nonneg_int64 (stmt, 11, &msg->usage.cache_hit_tokens) ||
-              !read_nonneg_int64 (stmt, 12, &msg->usage.cache_miss_tokens) ||
-              !read_nonneg_int64 (stmt, 13, &msg->usage.completion_tokens) ||
-              !read_nonneg_int64 (stmt, 14, &msg->usage.reasoning_tokens))
-            {
-              invalid_data (error);
-              return NULL;
-            }
-          msg->usage.model = g_strdup (usage_model);
-          msg->has_usage = TRUE;
-        }
-
-      if (sqlite3_column_type (stmt, 15) != SQLITE_INTEGER ||
-          sqlite3_column_type (stmt, 16) != SQLITE_INTEGER)
-        {
-          invalid_data (error);
-          return NULL;
-        }
-      gint64 truncated = sqlite3_column_int64 (stmt, 15);
-      gint64 interrupted = sqlite3_column_int64 (stmt, 16);
-      if ((truncated != 0 && truncated != 1) ||
-          (interrupted != 0 && interrupted != 1) ||
-          (user && (truncated || interrupted)))
-        {
-          invalid_data (error);
-          return NULL;
-        }
-      msg->truncated = truncated != 0;
-      msg->interrupted = interrupted != 0;
-
-      g_ptr_array_add (messages, g_steal_pointer (&msg));
-      expected++;
+      if (type != SQLITE_FLOAT && type != SQLITE_INTEGER)
+        return NULL;
+      msg->duration = sqlite3_column_double (stmt, 4);
+      if (!isfinite (msg->duration) || msg->duration < 0)
+        return NULL;
     }
-  if (rc != SQLITE_DONE)
+
+  if (user)
     {
-      db_error (db, rc, error);
+      if (msg->annotations != NULL || msg->server_tool_calls != NULL ||
+          msg->truncated || msg->interrupted)
+        {
+          return NULL;
+        }
+    }
+  else if (msg->images != NULL ||
+           (msg->annotations != NULL &&
+            !json_array_text_valid (msg->annotations)) ||
+           (msg->server_tool_calls != NULL &&
+            !json_array_text_valid (msg->server_tool_calls)))
+    {
       return NULL;
     }
-  return g_steal_pointer (&messages);
+  return g_steal_pointer (&msg);
 }
 
 gboolean
@@ -919,16 +841,36 @@ store_load_messages (sqlite3  *db,
 {
   if (chat == NULL)
     return invalid_data (error);
-  if (chat->messages_loaded)
+  if (chat->messages != NULL)
     return TRUE;
-  g_autoptr (GPtrArray) messages = read_messages (db, chat->id, error);
-  if (messages == NULL)
+  if (db == NULL || chat->id == NULL || !*chat->id)
+    return invalid_data (error);
+  g_autoptr (sqlite3_stmt) stmt = db_prepare (
+      db, "SELECT idx, role, content, reasoning, duration, latest_reminder,"
+          " images, annotations, server_tool_calls, usage_model, usage_prompt,"
+          " usage_cache_hit, usage_cache_miss, usage_completion,"
+          " usage_reasoning, truncated, interrupted"
+          " FROM messages WHERE chat_id = ? ORDER BY idx",
+      error);
+  if (stmt == NULL)
     return FALSE;
+  gint rc = sqlite3_bind_text (stmt, 1, chat->id, -1, SQLITE_TRANSIENT);
+  if (rc != SQLITE_OK)
+    return db_error (db, rc, error);
+
+  g_autoptr (GPtrArray) messages =
+      g_ptr_array_new_with_free_func ((GDestroyNotify) message_unref);
+  while ((rc = sqlite3_step (stmt)) == SQLITE_ROW)
+    {
+      Message *msg = read_message (stmt, messages->len);
+      if (msg == NULL)
+        return invalid_data (error);
+      g_ptr_array_add (messages, msg);
+    }
+  if (rc != SQLITE_DONE)
+    return db_error (db, rc, error);
   chat->message_count = messages->len;
-  g_clear_pointer (&chat->messages, g_ptr_array_unref);
   chat->messages = g_steal_pointer (&messages);
-  chat->messages_loaded = TRUE;
-  chat->messages_dirty_from = G_MAXUINT;
   return TRUE;
 }
 
@@ -1105,11 +1047,8 @@ write_changes (sqlite3     *db,
   for (guint i = 0; i < chats->len; i++)
     {
       Chat *chat = g_ptr_array_index (chats, i);
-      if (!chat->dirty && chat->persisted &&
-          chat->messages_dirty_from == G_MAXUINT)
-        {
-          continue;
-        }
+      if (!chat->dirty)
+        continue;
       if (upsert == NULL)
         {
           upsert = db_prepare (
@@ -1133,13 +1072,10 @@ write_changes (sqlite3     *db,
       if (upsert == NULL || !write_chat (upsert, chat, error))
         return FALSE;
 
-      if (chat->messages_dirty_from == G_MAXUINT || !chat->messages_loaded ||
-          chat->messages == NULL)
-        {
-          continue;
-        }
+      guint from = chat->messages_dirty_from;
+      if (from == G_MAXUINT)
+        continue;
       guint count = chat->messages->len;
-      guint from = MIN (chat->messages_dirty_from, count);
       if (from < count)
         {
           if (upsert_msg == NULL)
@@ -1180,7 +1116,7 @@ write_changes (sqlite3     *db,
                 return FALSE;
             }
         }
-      if (chat->persisted && count < chat->message_count)
+      if (count < chat->message_count)
         {
           if (trim_msgs == NULL)
             {
@@ -1265,12 +1201,7 @@ store_save (sqlite3     *db,
   for (guint i = 0; i < chats->len; i++)
     {
       Chat *chat = g_ptr_array_index (chats, i);
-      if (chat->dirty || !chat->persisted ||
-          chat->messages_dirty_from != G_MAXUINT)
-        {
-          chat->persisted = TRUE;
-        }
-      if (chat->messages_loaded && chat->messages != NULL)
+      if (chat->messages_dirty_from != G_MAXUINT)
         chat->message_count = chat->messages->len;
       chat->dirty = FALSE;
       chat->messages_dirty_from = G_MAXUINT;
@@ -1403,52 +1334,36 @@ store_query_usage (sqlite3       *db,
   if (db == NULL || since < 0)
     return invalid_data (error);
 
+  if (totals == NULL && by_model == NULL)
+    return TRUE;
   const gchar *filter_chat = chat_id != NULL && *chat_id ? chat_id : NULL;
-  const gchar *where = usage_where_clause (since, filter_chat);
-
-  if (by_model == NULL)
-    {
-      if (totals == NULL)
-        return TRUE;
-      g_autofree gchar *sql = g_strconcat (
-          "SELECT COUNT(*),"
-          " COALESCE(SUM(CASE WHEN kind = 'chat' THEN 1 ELSE 0 END), 0),"
-          " COALESCE(SUM(CASE WHEN kind = 'summary' THEN 1 ELSE 0 END), 0),"
-          " COALESCE(SUM(prompt_tokens), 0),"
-          " COALESCE(SUM(cache_hit_tokens), 0),"
-          " COALESCE(SUM(cache_miss_tokens), 0),"
-          " COALESCE(SUM(completion_tokens), 0),"
-          " COALESCE(SUM(reasoning_tokens), 0)"
-          " FROM usage_events",
-          where, NULL);
-      g_autoptr (sqlite3_stmt) stmt = db_prepare (db, sql, error);
-      if (stmt == NULL || !bind_usage_filter (stmt, since, filter_chat, error))
-        return FALSE;
-      gint rc = sqlite3_step (stmt);
-      if (rc != SQLITE_ROW)
-        return db_error (db, rc, error);
-      read_usage_summary (stmt, 0, totals);
-      return TRUE;
-    }
-
+  const gchar *group = " GROUP BY model"
+                       " ORDER BY SUM(prompt_tokens) + SUM(completion_tokens)"
+                       " DESC, model";
   g_autofree gchar *sql = g_strconcat (
-      "SELECT model, COUNT(*),"
-      " COALESCE(SUM(CASE WHEN kind = 'chat' THEN 1 ELSE 0 END), 0),"
-      " COALESCE(SUM(CASE WHEN kind = 'summary' THEN 1 ELSE 0 END), 0),"
+      by_model != NULL ? "SELECT model, " : "SELECT ",
+      "COUNT(*),"
+      " COUNT(*) FILTER (WHERE kind = 'chat'),"
+      " COUNT(*) FILTER (WHERE kind = 'summary'),"
       " COALESCE(SUM(prompt_tokens), 0),"
       " COALESCE(SUM(cache_hit_tokens), 0),"
       " COALESCE(SUM(cache_miss_tokens), 0),"
       " COALESCE(SUM(completion_tokens), 0),"
       " COALESCE(SUM(reasoning_tokens), 0)"
       " FROM usage_events",
-      where,
-      " GROUP BY model"
-      " ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens)) DESC,"
-      " model ASC",
+      usage_where_clause (since, filter_chat), by_model != NULL ? group : "",
       NULL);
   g_autoptr (sqlite3_stmt) rows = db_prepare (db, sql, error);
   if (rows == NULL || !bind_usage_filter (rows, since, filter_chat, error))
     return FALSE;
+  if (by_model == NULL)
+    {
+      gint rc = sqlite3_step (rows);
+      if (rc != SQLITE_ROW)
+        return db_error (db, rc, error);
+      read_usage_summary (rows, 0, totals);
+      return TRUE;
+    }
 
   g_autoptr (GPtrArray) models =
       g_ptr_array_new_with_free_func ((GDestroyNotify) model_usage_free);

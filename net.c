@@ -123,25 +123,16 @@ format_tokens_compact (gint64 count)
 {
   if (count < 1000)
     return g_strdup_printf ("%" G_GINT64_FORMAT, count);
-  if (count < 1000000)
-    {
-      gdouble thousands = count / 1000.0;
-      if (thousands >= 999.5)
-        return g_strdup ("1M");
-      if (thousands >= 99.95)
-        return g_strdup_printf ("%.0fK", thousands);
-      g_autofree gchar *text = g_strdup_printf ("%.1f", thousands);
-      if (g_str_has_suffix (text, ".0"))
-        text[strlen (text) - 2] = '\0';
-      return g_strconcat (text, "K", NULL);
-    }
-  gdouble millions = count / 1000000.0;
-  if (millions >= 99.95)
-    return g_strdup_printf ("%.0fM", millions);
-  g_autofree gchar *text = g_strdup_printf ("%.1f", millions);
+  if (count >= 999500 && count < 1000000)
+    return g_strdup ("1M");
+  const gchar *unit = count < 1000000 ? "K" : "M";
+  gdouble value = count / (count < 1000000 ? 1000.0 : 1000000.0);
+  if (value >= 99.95)
+    return g_strdup_printf ("%.0f%s", value, unit);
+  g_autofree gchar *text = g_strdup_printf ("%.1f", value);
   if (g_str_has_suffix (text, ".0"))
     text[strlen (text) - 2] = '\0';
-  return g_strconcat (text, "M", NULL);
+  return g_strconcat (text, unit, NULL);
 }
 
 guint
@@ -333,7 +324,6 @@ clear_stream_state (void)
   g_clear_pointer (&app->reply_msg, message_unref);
   app->reply_base = 0;
   app->reply_committed = FALSE;
-  app->reply_truncated = FALSE;
   app->reason_box = NULL;
   app->reason_view = NULL;
   app->reason_title = NULL;
@@ -390,7 +380,6 @@ record_reply (void)
     }
   g_free (app->reply_msg->content);
   app->reply_msg->content = g_strdup (app->answer->str);
-  app->reply_msg->truncated = app->reply_truncated;
   chat_dirty_messages (app->chat, app->reply_base);
   if (app->reasoning->len)
     {
@@ -526,9 +515,13 @@ append_reasoning_to (gsize target)
 }
 
 static void
-append_pending_reasoning (void)
+remove_reply_label (void)
 {
-  append_reasoning_to (app->reasoning->len);
+  if (app->reply_label != NULL)
+    {
+      gtk_box_remove (GTK_BOX (app->reply_body), app->reply_label);
+      app->reply_label = NULL;
+    }
 }
 
 /* Advance paced reasoning and Markdown output once per GTK frame. */
@@ -562,11 +555,7 @@ update_stream_frame (GtkWidget     *widget G_GNUC_UNUSED,
                                        &app->answer_carry, dt);
       if (next > app->answer_shown)
         {
-          if (app->reply_label != NULL)
-            {
-              gtk_box_remove (GTK_BOX (app->reply_body), app->reply_label);
-              app->reply_label = NULL;
-            }
+          remove_reply_label ();
           if (app->reply_stream == NULL)
             app->reply_stream = md_stream_new (GTK_BOX (app->reply_body));
           app->answer_shown = next;
@@ -598,8 +587,7 @@ queue_stream_update (void)
 }
 
 static void
-finish_stream (gboolean save,
-               gboolean notify_empty)
+finish_stream (gboolean save)
 {
   if (!app->busy || app->reply_msg == NULL)
     return;
@@ -607,20 +595,17 @@ finish_stream (gboolean save,
     {
       drop_reply ();
       if (save)
-        save_session ();
-      if (notify_empty)
-        app_toast (_ ("No response received"));
+        {
+          save_session ();
+          app_toast (_ ("No response received"));
+        }
       return;
     }
   cancel_stream_update ();
-  if (app->reply_label != NULL)
-    {
-      gtk_box_remove (GTK_BOX (app->reply_body), app->reply_label);
-      app->reply_label = NULL;
-    }
+  remove_reply_label ();
   if (app->reason_box != NULL)
     {
-      append_pending_reasoning ();
+      append_reasoning_to (app->reasoning->len);
       set_thought_label (app->reply_msg->duration);
       if (app->answer->len == 0)
         set_disclosure_expanded (app->reason_box, FALSE);
@@ -629,27 +614,7 @@ finish_stream (gboolean save,
     md_stream_finish (g_steal_pointer (&app->reply_stream), app->answer->str);
   else if (app->answer->len > 0)
     md_render (GTK_BOX (app->reply_body), app->answer->str);
-  render_citations (GTK_BOX (app->reply_body), app->reply_msg);
-  render_reply_notice (GTK_BOX (app->reply_body), app->reply_msg);
-  set_copy_message (app->reply_bubble, app->reply_msg);
-
-  /* A streaming bubble starts with copy only; add the other actions at the
-     end so it matches a re-rendered message. */
-  guint total = app->chat->messages->len;
-  app->rendered_count = total;
-  bubble_state (app->reply_bubble)->index = total - 1;
-  invalidate_chat_gap_targets ();
-  add_bubble_change_action (app->reply_bubble, "view-refresh-symbolic",
-                            _ ("Regenerate"),
-                            G_CALLBACK (on_regenerate_message),
-                            REGENERATE_MESSAGE);
-  add_fork_action (app->reply_bubble);
-  add_bubble_change_action (app->reply_bubble, "user-trash-symbolic",
-                            _ ("Delete message"),
-                            G_CALLBACK (on_delete_message), CHANGE_MESSAGE);
-  add_usage_action (app->reply_bubble, app->reply_msg);
-  update_bubble_permissions (app->reply_bubble,
-                             can_regenerate_last_user (app->chat));
+  finish_reply_ui ();
   clear_stream_state ();
   if (save)
     save_session ();
@@ -658,13 +623,13 @@ finish_stream (gboolean save,
 void
 end_stream (void)
 {
-  finish_stream (TRUE, TRUE);
+  finish_stream (TRUE);
 }
 
 void
 flush_stream (void)
 {
-  finish_stream (FALSE, FALSE);
+  finish_stream (FALSE);
 }
 
 void
@@ -817,7 +782,7 @@ process_sse_event (const gchar *event)
   const gchar *finish = member_string (choice, "finish_reason");
   if (finish != NULL && *finish)
     {
-      app->reply_truncated = g_str_equal (finish, "length");
+      app->reply_msg->truncated = g_str_equal (finish, "length");
       JsonArray *calls = member_array (delta, "server_tool_calls");
       JsonArray *annotations = member_array (delta, "annotations");
       if (calls != NULL)
@@ -929,7 +894,7 @@ stream_line_cb (GObject      *src,
               update_title ();
             }
           gboolean truncated =
-              app->reply_truncated &&
+              app->reply_msg->truncated &&
               (app->answer->len > 0 || app->reasoning->len > 0);
           end_stream ();
           if (truncated)
@@ -1236,125 +1201,81 @@ request_meta_snap_free (gpointer data)
   g_free (snap);
 }
 
-typedef enum
-{
-  ENCODE_CHAT_SEND = 1,
-  ENCODE_CHAT_REGENERATE,
-  ENCODE_CHAT_APPLY_COMPACT,
-  ENCODE_SUMMARY,
-} RequestEncodeKind;
-
-/* Main-thread-only continuation state for async request encoding. */
-typedef struct
-{
-  RequestEncodeKind  kind;
-  GCancellable      *cancel;
-  GApplication      *held_app;
-  Message           *extra;
-  gchar             *chat_id;
-  guint              turns;
-  guint              until;
-  gint64             estimate;
-  gchar             *pending_summary;
-  gboolean           request_title;
-} RequestContinuation;
-
 static void
-request_continuation_free (gpointer data)
+compression_free (Compression *compression)
 {
-  RequestContinuation *cont = data;
-  if (cont == NULL)
-    return;
-  if (cont->held_app != NULL)
-    {
-      g_application_release (cont->held_app);
-      g_clear_object (&cont->held_app);
-    }
-  g_clear_object (&cont->cancel);
-  g_clear_pointer (&cont->extra, message_unref);
-  g_free (cont->chat_id);
-  g_free (cont->pending_summary);
-  g_free (cont);
+  g_clear_object (&compression->message);
+  g_clear_object (&compression->cancel);
+  g_clear_pointer (&compression->extra, message_unref);
+  g_free (compression->chat_id);
+  g_free (compression);
 }
 
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (RequestContinuation, request_continuation_free)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (Compression, compression_free)
 
 typedef struct
 {
-  gboolean             is_summary;
+  gchar       *image_dir;
+  gchar       *model;
+  gchar       *effort;
+  gchar       *system_prompt;
+  gchar       *summary;
+  gboolean     latest_reminder;
+  gboolean     web_enabled;
+  gboolean     web_tools_supported;
+  gboolean     request_title;
+  gboolean     has_images;
 
-  gchar               *image_dir;
-  gchar               *model;
-  gchar               *effort;
-  gchar               *system_prompt;
-  gchar               *summary;
-  gboolean             latest_reminder;
-  gboolean             web_enabled;
-  gboolean             web_tools_supported;
-  gboolean             request_title;
+  /* The worker reads private copies and records newly decoded metadata. */
+  GPtrArray   *messages;
+  GHashTable  *known_meta;
+  GPtrArray   *new_meta;
+  gchar       *body;
+  gsize        len;
 
-  GPtrArray           *messages;   /* Owned deep-copied Message entries for
-                                      worker. */
-  GHashTable          *known_meta; /* Owned RequestMetaSnap table, read-only on
-                                      worker. */
-  GPtrArray           *new_meta;   /* Owned RequestMetaSnap entries produced by
-                                      worker. */
-
-  /* Main-thread continuation owned here so teardown never leaks it. */
-  RequestContinuation *cont;
-
-  /* Output written by worker thread. */
-  gchar               *body;
-  gsize                len;
+  /* Only the main thread uses these objects after encoding. */
+  Compression *compression;
+  Message     *extra;
+  guint        turns;
+  gint64       estimate;
+  guint        pending_until; /* Zero unless committing a new summary. */
 } RequestBuildSpec;
 
 static void
 request_build_spec_free (gpointer data)
 {
   RequestBuildSpec *spec = data;
-  if (spec == NULL)
-    return;
   g_free (spec->image_dir);
   g_free (spec->model);
   g_free (spec->effort);
   g_free (spec->system_prompt);
   g_free (spec->summary);
-  g_clear_pointer (&spec->messages, g_ptr_array_unref);
-  g_clear_pointer (&spec->known_meta, g_hash_table_unref);
-  g_clear_pointer (&spec->new_meta, g_ptr_array_unref);
-  g_clear_pointer (&spec->cont, request_continuation_free);
+  g_ptr_array_unref (spec->messages);
+  g_hash_table_unref (spec->known_meta);
+  g_ptr_array_unref (spec->new_meta);
+  g_clear_pointer (&spec->compression, compression_free);
+  message_unref (spec->extra);
   g_free (spec->body);
   g_free (spec);
 }
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (RequestBuildSpec, request_build_spec_free)
 
-static gboolean
-messages_have_images (guint          from,
-                      guint          turns,
-                      const Message *extra)
-{
-  for (guint i = from; i < turns; i++)
-    {
-      const Message *msg = g_ptr_array_index (app->chat->messages, i);
-      if (msg->images != NULL && msg->images->len > 0)
-        return TRUE;
-    }
-  return extra != NULL && extra->images != NULL && extra->images->len > 0;
-}
-
 static void
-snapshot_known_meta_for_images (GHashTable  *known,
-                                const gchar *image_dir,
-                                GPtrArray   *images)
+snapshot_message (RequestBuildSpec *spec,
+                  const Message    *message)
 {
+  Message *copy = message_copy (message);
+  g_ptr_array_add (spec->messages, copy);
+  GPtrArray *images = copy->images;
   if (images == NULL)
     return;
+  spec->has_images = TRUE;
   for (guint i = 0; i < images->len; i++)
     {
       const gchar *id = g_ptr_array_index (images, i);
-      g_autofree gchar *path = image_path_in_dir (image_dir, id);
-      if (path == NULL || g_hash_table_contains (known, path))
+      g_autofree gchar *path = image_path_in_dir (spec->image_dir, id);
+      if (path == NULL || g_hash_table_contains (spec->known_meta, path))
         continue;
       const gchar *mime = NULL;
       gint longest_side = 0;
@@ -1371,15 +1292,13 @@ snapshot_known_meta_for_images (GHashTable  *known,
       snap->longest_side = longest_side;
       snap->file_size = file_size;
       snap->mtime = mtime;
-      g_hash_table_insert (known, snap->path, snap);
+      g_hash_table_insert (spec->known_meta, snap->path, snap);
     }
 }
 
 static void
 merge_new_image_meta (GPtrArray *new_meta)
 {
-  if (new_meta == NULL)
-    return;
   for (guint i = 0; i < new_meta->len; i++)
     {
       RequestMetaSnap *snap = g_ptr_array_index (new_meta, i);
@@ -1432,9 +1351,7 @@ request_image_part (const RequestBuildSpec *spec,
   const gchar *mime = NULL;
   gint side = 0;
   RequestMetaSnap *cached =
-      has_stat && spec->known_meta != NULL
-          ? g_hash_table_lookup (spec->known_meta, path)
-          : NULL;
+      has_stat ? g_hash_table_lookup (spec->known_meta, path) : NULL;
   if (cached != NULL && cached->file_size == file_size &&
       cached->mtime == mtime)
     {
@@ -1443,10 +1360,11 @@ request_image_part (const RequestBuildSpec *spec,
     }
   else
     {
-      g_autoptr (GdkPixbuf) preview = decode_image (bytes, &mime, &side, error);
+      g_autoptr (GdkPixbuf) preview =
+          decode_image (bytes, IMAGE_ATTACHMENT, &mime, &side, error);
       if (preview == NULL)
         return NULL;
-      if (has_stat && spec->new_meta != NULL)
+      if (has_stat)
         {
           RequestMetaSnap *snap = g_new0 (RequestMetaSnap, 1);
           snap->path = g_strdup (path);
@@ -1569,14 +1487,13 @@ serialize_request (JsonObject *root,
 }
 
 static RequestBuildSpec *
-request_build_spec_new (gboolean       is_summary,
-                        ContextPrefix  prefix,
+request_build_spec_new (ContextPrefix  prefix,
                         guint          turns,
                         const Message *extra,
                         gboolean       request_title)
 {
-  g_autoptr (RequestBuildSpec) spec = g_new0 (RequestBuildSpec, 1);
-  spec->is_summary = is_summary;
+  RequestBuildSpec *spec = g_new0 (RequestBuildSpec, 1);
+  spec->turns = turns;
   g_autofree gchar *session = store_session_path ();
   spec->image_dir = store_image_dir (session);
   spec->model = g_strdup (app->model);
@@ -1594,19 +1511,10 @@ request_build_spec_new (gboolean       is_summary,
   spec->new_meta = g_ptr_array_new_with_free_func (request_meta_snap_free);
 
   for (guint i = prefix.until; i < turns; i++)
-    {
-      const Message *msg = g_ptr_array_index (app->chat->messages, i);
-      g_ptr_array_add (spec->messages, message_copy (msg));
-      snapshot_known_meta_for_images (spec->known_meta, spec->image_dir,
-                                      msg->images);
-    }
+    snapshot_message (spec, g_ptr_array_index (app->chat->messages, i));
   if (extra != NULL)
-    {
-      g_ptr_array_add (spec->messages, message_copy (extra));
-      snapshot_known_meta_for_images (spec->known_meta, spec->image_dir,
-                                      extra->images);
-    }
-  return g_steal_pointer (&spec);
+    snapshot_message (spec, extra);
+  return spec;
 }
 
 /* Build a chat completion JSON payload from a thread-exclusive snapshot. */
@@ -1734,7 +1642,7 @@ chat_request_body (ContextPrefix  prefix,
                    GError       **error)
 {
   g_autoptr (RequestBuildSpec) spec =
-      request_build_spec_new (FALSE, prefix, turns, extra, request_title);
+      request_build_spec_new (prefix, turns, extra, request_title);
   g_autofree gchar *body = build_chat_body (spec, NULL, len, error);
   if (body != NULL)
     merge_new_image_meta (spec->new_meta);
@@ -1923,7 +1831,7 @@ summary_request_body (ContextPrefix prefix,
                       GError      **error)
 {
   g_autoptr (RequestBuildSpec) spec =
-      request_build_spec_new (TRUE, prefix, until, NULL, FALSE);
+      request_build_spec_new (prefix, until, NULL, FALSE);
   g_autofree gchar *body = build_summary_body (spec, NULL, len, error);
   if (body != NULL)
     merge_new_image_meta (spec->new_meta);
@@ -1999,7 +1907,7 @@ ContextUsage
 context_usage (gboolean use_cache)
 {
   Chat *chat = app->chat;
-  if (chat == NULL || !chat->messages_loaded || chat->messages == NULL)
+  if (chat == NULL || chat->messages == NULL)
     return (ContextUsage){ 0 };
   guint count = chat->edit_from == G_MAXUINT
                     ? chat->messages->len
@@ -2099,8 +2007,8 @@ guint
 manual_compression_boundary (void)
 {
   Chat *chat = app->chat;
-  if (app->busy || chat == NULL || !chat->messages_loaded ||
-      chat->messages == NULL || chat->edit_from != G_MAXUINT)
+  if (app->busy || chat == NULL || chat->messages == NULL ||
+      chat->edit_from != G_MAXUINT)
     {
       return 0;
     }
@@ -2338,61 +2246,6 @@ new_completion_request (gchar *body,
   return g_steal_pointer (&request);
 }
 
-static guint
-count_user_turns (guint count)
-{
-  guint turns = 0;
-  for (guint i = 0; i < count; i++)
-    {
-      const Message *msg = g_ptr_array_index (app->chat->messages, i);
-      if (msg->role == MESSAGE_ROLE_USER)
-        turns++;
-    }
-  return turns;
-}
-
-void
-prepare_reply_ui (Message *reply_msg,
-                  guint    turns,
-                  gboolean rebuild)
-{
-  GtkWidget *last = last_message_bubble (app->messages);
-  gboolean can_append =
-      !rebuild && turns > 0 &&
-      (turns == 1 ? last == NULL
-                  : (last != NULL && bubble_index (last) + 1 == turns - 1));
-  if (!can_append)
-    {
-      clear_messages ();
-      render_history (turns);
-    }
-  else
-    {
-      remove_regenerate_actions (last);
-      app->rendered_count = turns;
-      guint user_turn = count_user_turns (turns - 1);
-      render_message_bubble (turns - 1, turns, &user_turn);
-      refresh_summary_marker ();
-      sync_message_nav (user_turn);
-    }
-  gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "chat");
-
-  app->reply_bubble = bubble_new ("assistant");
-  app->reply_body = bubble_state (app->reply_bubble)->body;
-  g_clear_pointer (&app->reply_msg, message_unref);
-  app->reply_msg = message_ref (reply_msg);
-  app->reply_base = turns;
-  app->reply_committed = FALSE;
-  app->reply_truncated = FALSE;
-  app->reply_label = gtk_label_new ("…");
-  gtk_label_set_wrap (GTK_LABEL (app->reply_label), TRUE);
-  gtk_label_set_wrap_mode (GTK_LABEL (app->reply_label), PANGO_WRAP_WORD_CHAR);
-  gtk_label_set_xalign (GTK_LABEL (app->reply_label), 0);
-  gtk_label_set_selectable (GTK_LABEL (app->reply_label), TRUE);
-  gtk_widget_add_css_class (app->reply_label, "msg-text");
-  gtk_box_append (GTK_BOX (app->reply_body), app->reply_label);
-}
-
 /* Consume the request body and add a placeholder bubble for the reply. */
 static void
 start_request (gchar   *body,
@@ -2409,8 +2262,7 @@ start_request (gchar   *body,
     }
 
   invalidate_retry ();
-  g_autoptr (Message) assistant_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (assistant_msg, turns, rebuild);
+  prepare_reply_ui (turns, rebuild);
 
   app->cancel = g_cancellable_new ();
   g_free (app->reply_usage_model);
@@ -2427,39 +2279,32 @@ start_request (gchar   *body,
   send_request (new_completion_request (body, len));
 }
 
-/* Consume the body; extra is borrowed and retained in the chat. */
+/* Consume the encoded body. Regeneration leaves history intact until the
+   first reply content arrives. */
 static void
-submit_message (Message      *extra,
-                gchar        *body,
-                gsize         len,
-                gboolean      request_title,
-                gint64        estimate,
-                ContextPrefix prefix)
+submit_chat_request (RequestBuildSpec *spec)
 {
-  g_autofree gchar *payload = body;
+  if (spec->extra == NULL)
+    {
+      start_request (g_steal_pointer (&spec->body), spec->len, FALSE,
+                     spec->estimate, TRUE, spec->turns);
+      return;
+    }
+
+  ContextPrefix pending = { 0 };
+  if (spec->pending_until != 0)
+    pending = (ContextPrefix){ spec->summary, spec->pending_until };
   gboolean editing = app->chat->edit_from != G_MAXUINT;
-  if (!commit_turn (extra, prefix))
+  if (!commit_turn (spec->extra, pending))
     return;
   update_title ();
   restore_input ();
   rebuild_sidebar ();
-  if (prefix.summary != NULL)
+  if (pending.summary != NULL)
     toast_context_compressed ();
-  start_request (g_steal_pointer (&payload), len, request_title, estimate,
-                 editing, app->chat->messages->len);
+  start_request (g_steal_pointer (&spec->body), spec->len, spec->request_title,
+                 spec->estimate, editing, app->chat->messages->len);
 }
-
-static void
-compression_free (Compression *compression)
-{
-  g_clear_object (&compression->message);
-  g_clear_object (&compression->cancel);
-  g_clear_pointer (&compression->extra, message_unref);
-  g_free (compression->chat_id);
-  g_free (compression);
-}
-
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (Compression, compression_free)
 
 void
 end_compression (void)
@@ -2500,7 +2345,7 @@ request_build_thread (GTask        *task,
 {
   RequestBuildSpec *spec = task_data;
   g_autoptr (GError) error = NULL;
-  spec->body = spec->is_summary
+  spec->body = spec->compression != NULL
                    ? build_summary_body (spec, cancellable, &spec->len, &error)
                    : build_chat_body (spec, cancellable, &spec->len, &error);
   if (spec->body == NULL)
@@ -2513,122 +2358,127 @@ static void compression_done (GObject      *source,
                               GAsyncResult *result,
                               gpointer      data);
 
+/* Consume both the compression state and the encoded request. */
 static void
-request_build_done (GObject      *source G_GNUC_UNUSED,
+send_compression (Compression *compression,
+                  gchar       *body,
+                  gsize        len)
+{
+  compression->message = new_completion_request (body, len);
+  soup_send_bounded_async (app->session, compression->message,
+                           SUMMARY_MAX_BYTES, compression->cancel,
+                           compression_done, compression);
+}
+
+static void
+request_build_done (GObject      *source,
                     GAsyncResult *result,
                     gpointer      data G_GNUC_UNUSED)
 {
   GTask *task = G_TASK (result);
   RequestBuildSpec *spec = g_task_get_task_data (task);
-  g_autoptr (RequestContinuation) cont = g_steal_pointer (&spec->cont);
+  GCancellable *cancel = g_task_get_cancellable (task);
   g_autoptr (GError) error = NULL;
   gboolean ok = g_task_propagate_boolean (task, &error);
-  if (app == NULL || app->closing || cont == NULL)
+  if (source != NULL)
+    g_application_release (G_APPLICATION (source));
+  if (app == NULL || app->closing || app->cancel != cancel)
     return;
 
-  if (cont->kind == ENCODE_SUMMARY)
+  if (spec->compression == NULL)
+    end_encoding ();
+  if (!ok || g_cancellable_is_cancelled (cancel))
     {
-      if (!app->compacting || app->cancel != cont->cancel)
-        return;
-      if (!ok || g_cancellable_is_cancelled (cont->cancel))
+      if (spec->compression != NULL)
+        end_compression ();
+      if (g_cancellable_is_cancelled (cancel))
         {
-          end_compression ();
-          if (g_cancellable_is_cancelled (cont->cancel))
-            {
-              app_toast (_ ("Context compression cancelled"));
-            }
-          else
-            {
-              compression_error (error != NULL ? error->message
-                                               : _ ("Request failed"));
-            }
-          return;
+          if (spec->compression != NULL)
+            app_toast (_ ("Context compression cancelled"));
         }
-      merge_new_image_meta (spec->new_meta);
-      g_autoptr (Compression) compression = g_new0 (Compression, 1);
-      compression->message =
-          new_completion_request (g_steal_pointer (&spec->body), spec->len);
-      compression->cancel = g_object_ref (cont->cancel);
-      compression->extra = message_ref (cont->extra);
-      compression->chat_id = g_strdup (cont->chat_id);
-      compression->turns = cont->turns;
-      compression->until = cont->until;
-      SoupMessage *message = compression->message;
-      soup_send_bounded_async (app->session, message, SUMMARY_MAX_BYTES,
-                               app->cancel, compression_done,
-                               g_steal_pointer (&compression));
-      return;
-    }
-
-  if (!app->encoding || app->cancel != cont->cancel)
-    return;
-  end_encoding ();
-  if (!ok || g_cancellable_is_cancelled (cont->cancel))
-    {
-      if (!g_cancellable_is_cancelled (cont->cancel) && error != NULL)
+      else if (spec->compression != NULL || spec->pending_until != 0)
         {
-          if (cont->kind == ENCODE_CHAT_APPLY_COMPACT)
-            compression_error (error->message);
-          else
-            app_toast (error->message);
+          compression_error (error->message);
+        }
+      else
+        {
+          app_toast (error->message);
         }
       return;
     }
 
   merge_new_image_meta (spec->new_meta);
-  if (cont->kind == ENCODE_CHAT_SEND)
+  if (spec->compression != NULL)
     {
-      submit_message (cont->extra, g_steal_pointer (&spec->body), spec->len,
-                      cont->request_title, cont->estimate,
-                      (ContextPrefix){ 0 });
-    }
-  else if (cont->kind == ENCODE_CHAT_REGENERATE)
-    {
-      start_request (g_steal_pointer (&spec->body), spec->len, FALSE,
-                     cont->estimate, TRUE, cont->turns);
-    }
-  else if (cont->kind == ENCODE_CHAT_APPLY_COMPACT)
-    {
-      ContextPrefix summary = { cont->pending_summary, cont->until };
-      submit_message (cont->extra, g_steal_pointer (&spec->body), spec->len,
-                      FALSE, cont->estimate, summary);
-    }
-}
-
-/* Consume spec and cont; encode image attachments off the GTK main thread. */
-static void
-start_async_request_build (RequestBuildSpec    *spec,
-                           RequestContinuation *cont)
-{
-  cont->cancel = g_cancellable_new ();
-  app->cancel = g_object_ref (cont->cancel);
-  if (cont->kind == ENCODE_SUMMARY)
-    {
-      app->compacting = TRUE;
-      gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), FALSE);
-      gtk_widget_set_sensitive (app->image_bar, FALSE);
-      gtk_widget_set_visible (app->context_status, TRUE);
+      send_compression (g_steal_pointer (&spec->compression),
+                        g_steal_pointer (&spec->body), spec->len);
     }
   else
     {
-      app->encoding = TRUE;
-      gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), FALSE);
-      gtk_widget_set_sensitive (app->image_bar, FALSE);
+      submit_chat_request (spec);
     }
-  set_busy (TRUE);
+}
 
-  GApplication *gapp = g_application_get_default ();
-  if (gapp != NULL)
-    {
-      g_application_hold (gapp);
-      cont->held_app = g_object_ref (gapp);
-    }
-  spec->cont = cont;
-
+/* Consume the snapshot and encode its images off the GTK main thread. */
+static void
+start_async_request_build (RequestBuildSpec *spec)
+{
+  GApplication *application = g_application_get_default ();
+  if (application != NULL)
+    g_application_hold (application);
   g_autoptr (GTask) task =
-      g_task_new (NULL, cont->cancel, request_build_done, NULL);
+      g_task_new (application, app->cancel, request_build_done, NULL);
   g_task_set_task_data (task, spec, request_build_spec_free);
   g_task_run_in_thread (task, request_build_thread);
+}
+
+static void
+begin_encoding (gboolean compacting)
+{
+  app->cancel = g_cancellable_new ();
+  app->compacting = compacting;
+  app->encoding = !compacting;
+  gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), FALSE);
+  gtk_widget_set_sensitive (app->image_bar, FALSE);
+  if (compacting)
+    gtk_widget_set_visible (app->context_status, TRUE);
+  set_busy (TRUE);
+}
+
+static void
+build_chat_request (ContextPrefix prefix,
+                    guint         turns,
+                    Message      *extra,
+                    gint64        estimate,
+                    gboolean      new_summary)
+{
+  gboolean request_title = app->auto_title && !*app->chat->title &&
+                           g_str_equal (app->model, "deepseek-flash") &&
+                           app->chat->messages->len == 0;
+  g_autoptr (RequestBuildSpec) spec =
+      request_build_spec_new (prefix, turns, extra, request_title);
+  spec->extra = message_ref (extra);
+  spec->estimate = estimate;
+  spec->pending_until = new_summary ? prefix.until : 0;
+  if (app->window != NULL && spec->has_images)
+    {
+      begin_encoding (FALSE);
+      start_async_request_build (g_steal_pointer (&spec));
+      return;
+    }
+
+  g_autoptr (GError) error = NULL;
+  spec->body = build_chat_body (spec, NULL, &spec->len, &error);
+  if (spec->body == NULL)
+    {
+      if (new_summary)
+        compression_error (error->message);
+      else
+        app_toast (error->message);
+      return;
+    }
+  merge_new_image_meta (spec->new_meta);
+  submit_chat_request (spec);
 }
 
 /* Own the summary and install it only if the pending request can be built. */
@@ -2652,41 +2502,8 @@ apply_compression (const Compression *compression,
 
   gint64 estimate = estimate_prompt (prefix, compression->turns,
                                      compression->extra);
-  if (app->window != NULL &&
-      messages_have_images (prefix.until, compression->turns,
-                            compression->extra))
-    {
-      if (!g_str_equal (app->model, "deepseek-flash"))
-        {
-          compression_error (_ ("Images require the DeepSeek-Flash model"));
-          return;
-        }
-      g_autoptr (RequestBuildSpec) spec = request_build_spec_new (
-          FALSE, prefix, compression->turns, compression->extra, FALSE);
-      g_autoptr (RequestContinuation) cont = g_new0 (RequestContinuation, 1);
-      cont->kind = ENCODE_CHAT_APPLY_COMPACT;
-      cont->extra = message_ref (compression->extra);
-      cont->turns = compression->turns;
-      cont->until = compression->until;
-      cont->estimate = estimate;
-      cont->pending_summary = g_steal_pointer (&text);
-      start_async_request_build (g_steal_pointer (&spec),
-                                 g_steal_pointer (&cont));
-      return;
-    }
-
-  gsize len;
-  g_autoptr (GError) error = NULL;
-  g_autofree gchar *body = chat_request_body (prefix, compression->turns,
-                                              compression->extra, FALSE,
-                                              &len, &error);
-  if (body == NULL)
-    {
-      compression_error (error->message);
-      return;
-    }
-  submit_message (compression->extra, g_steal_pointer (&body), len, FALSE,
-                  estimate, prefix);
+  build_chat_request (prefix, compression->turns, compression->extra, estimate,
+                      TRUE);
 }
 
 static void
@@ -2752,48 +2569,35 @@ start_compression (ContextPrefix prefix,
                    guint         until,
                    Message      *extra)
 {
-  if (app->window != NULL && messages_have_images (prefix.until, until, NULL))
+  g_autoptr (Compression) compression = g_new0 (Compression, 1);
+  compression->extra = message_ref (extra);
+  compression->chat_id = g_strdup (app->chat->id);
+  compression->turns = turns;
+  compression->until = until;
+
+  g_autoptr (RequestBuildSpec) spec =
+      request_build_spec_new (prefix, until, NULL, FALSE);
+  if (app->window != NULL && spec->has_images)
     {
-      g_autoptr (RequestBuildSpec) spec =
-          request_build_spec_new (TRUE, prefix, until, NULL, FALSE);
-      g_autoptr (RequestContinuation) cont = g_new0 (RequestContinuation, 1);
-      cont->kind = ENCODE_SUMMARY;
-      cont->extra = message_ref (extra);
-      cont->chat_id = g_strdup (app->chat->id);
-      cont->turns = turns;
-      cont->until = until;
-      start_async_request_build (g_steal_pointer (&spec),
-                                 g_steal_pointer (&cont));
+      begin_encoding (TRUE);
+      compression->cancel = g_object_ref (app->cancel);
+      spec->compression = g_steal_pointer (&compression);
+      start_async_request_build (g_steal_pointer (&spec));
       return;
     }
 
   gsize len;
   g_autoptr (GError) error = NULL;
-  g_autofree gchar *body = summary_request_body (prefix, until, &len, &error);
+  gchar *body = build_summary_body (spec, NULL, &len, &error);
   if (body == NULL)
     {
       compression_error (error->message);
       return;
     }
-
-  g_autoptr (Compression) compression = g_new0 (Compression, 1);
-  compression->message = new_completion_request (g_steal_pointer (&body), len);
-  compression->cancel = g_cancellable_new ();
-  compression->extra = message_ref (extra);
-  compression->chat_id = g_strdup (app->chat->id);
-  compression->turns = turns;
-  compression->until = until;
-  app->cancel = g_object_ref (compression->cancel);
-  app->compacting = TRUE;
-  gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), FALSE);
-  gtk_widget_set_sensitive (app->image_bar, FALSE);
-  gtk_widget_set_visible (app->context_status, TRUE);
-  set_busy (TRUE);
-
-  SoupMessage *message = compression->message;
-  soup_send_bounded_async (app->session, message, SUMMARY_MAX_BYTES,
-                           app->cancel, compression_done,
-                           g_steal_pointer (&compression));
+  merge_new_image_meta (spec->new_meta);
+  begin_encoding (TRUE);
+  compression->cancel = g_object_ref (app->cancel);
+  send_compression (g_steal_pointer (&compression), body, len);
 }
 
 void
@@ -2837,39 +2641,7 @@ send_message (void)
       start_compression (prefix, turns, until, extra);
       return;
     }
-  gboolean request_title = app->auto_title && !*app->chat->title &&
-                           g_str_equal (app->model, "deepseek-flash") &&
-                           app->chat->messages->len == 0;
-  if (app->window != NULL && messages_have_images (prefix.until, turns, extra))
-    {
-      if (!g_str_equal (app->model, "deepseek-flash"))
-        {
-          app_toast (_ ("Images require the DeepSeek-Flash model"));
-          return;
-        }
-      g_autoptr (RequestBuildSpec) spec =
-          request_build_spec_new (FALSE, prefix, turns, extra, request_title);
-      g_autoptr (RequestContinuation) cont = g_new0 (RequestContinuation, 1);
-      cont->kind = ENCODE_CHAT_SEND;
-      cont->extra = message_ref (extra);
-      cont->estimate = estimate;
-      cont->request_title = request_title;
-      start_async_request_build (g_steal_pointer (&spec),
-                                 g_steal_pointer (&cont));
-      return;
-    }
-  gsize len;
-  g_autoptr (GError) error = NULL;
-  g_autofree gchar *body = chat_request_body (prefix, turns, extra,
-                                              request_title, &len, &error);
-  if (body == NULL)
-    {
-      app_toast (error->message);
-      return;
-    }
-
-  submit_message (extra, g_steal_pointer (&body), len, request_title, estimate,
-                  (ContextPrefix){ 0 });
+  build_chat_request (prefix, turns, extra, estimate, FALSE);
 }
 
 /* Resend the last user message; regenerate and retry after a failure both
@@ -2905,33 +2677,7 @@ regenerate (void)
 
   ContextPrefix prefix = context_prefix (app->chat, keep - 1);
   gint64 estimate = estimate_prompt (prefix, keep, NULL);
-  if (app->window != NULL && messages_have_images (prefix.until, keep, NULL))
-    {
-      if (!g_str_equal (app->model, "deepseek-flash"))
-        {
-          app_toast (_ ("Images require the DeepSeek-Flash model"));
-          return;
-        }
-      g_autoptr (RequestBuildSpec) spec =
-          request_build_spec_new (FALSE, prefix, keep, NULL, FALSE);
-      g_autoptr (RequestContinuation) cont = g_new0 (RequestContinuation, 1);
-      cont->kind = ENCODE_CHAT_REGENERATE;
-      cont->turns = keep;
-      cont->estimate = estimate;
-      start_async_request_build (g_steal_pointer (&spec),
-                                 g_steal_pointer (&cont));
-      return;
-    }
-  gsize len;
-  g_autoptr (GError) error = NULL;
-  g_autofree gchar *body = chat_request_body (prefix, keep, NULL, FALSE,
-                                              &len, &error);
-  if (body == NULL)
-    {
-      app_toast (error->message);
-      return;
-    }
-  start_request (g_steal_pointer (&body), len, FALSE, estimate, TRUE, keep);
+  build_chat_request (prefix, keep, NULL, estimate, FALSE);
 }
 
 void

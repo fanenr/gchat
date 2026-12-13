@@ -12,29 +12,25 @@
 
 struct _MdStream
 {
-  GtkBox          *box;    /* Borrowed target container. */
-  GtkWidget       *anchor; /* Borrowed last child before stream content. */
+  GtkBox      *box;    /* Borrowed target container. */
+  GtkWidget   *anchor; /* Borrowed last child before stream content. */
 
-  gsize            committed;
-  int              committed_last_block;
-  gboolean         continuing_list;
+  gsize        committed;
+  int          committed_last_block;
+  gboolean     continuing_list;
 
-  GtkTextView     *tail_view;      /* Borrowed child of box. */
-  GtkTextMark     *tail_mark;      /* Owned by tail_view's buffer. */
-  GtkTextView     *cursor_view;    /* Borrowed child showing the live caret. */
-  GPtrArray       *tail_widgets;   /* Borrowed extra tail widgets. */
-  GPtrArray       *tail_link_tags; /* Borrowed link tags created for tail. */
+  GtkTextView *tail_view;      /* Borrowed child of box. */
+  GtkTextMark *tail_mark;      /* Owned by tail_view's buffer. */
+  GtkTextView *cursor_view;    /* Borrowed child showing the live caret. */
+  GPtrArray   *tail_widgets;   /* Borrowed extra tail widgets. */
+  GPtrArray   *tail_link_tags; /* Borrowed link tags created for tail. */
 
-  GtkWidget       *live_code_card;
-  GtkSourceBuffer *live_code_buffer;
-  GtkWidget       *live_code_copy;
-  gsize            live_code_start;
-  gsize            live_code_scanned;
-  gsize            live_code_inserted;
-  gboolean         live_code_trailing_nl;
-  gchar            live_fence_char;
-  guint            live_fence_len;
-  guint            live_fence_indent;
+  GtkWidget   *live_code_card; /* Borrowed while the fence is open. */
+  gsize        live_code_start;
+  gsize        live_code_scanned;
+  gchar        live_fence_char;
+  guint        live_fence_len;
+  guint        live_fence_indent;
 };
 
 static gboolean
@@ -118,29 +114,6 @@ is_fence_close (const gchar *line,
   while (i < len && line[i] == fence_char)
     i++;
   if (i - start < fence_len)
-    return FALSE;
-  while (i < len)
-    {
-      if (line[i] != ' ' && line[i] != '\t' && line[i] != '\r')
-        return FALSE;
-      i++;
-    }
-  return TRUE;
-}
-
-/* Return TRUE if a partial trailing line could become a closing fence. */
-static gboolean
-is_potential_fence_close (const gchar *line,
-                          gsize        len,
-                          gchar        fence_char)
-{
-  gsize i = 0;
-  while (i < len && line[i] == ' ' && i < 3)
-    i++;
-  gsize start = i;
-  while (i < len && line[i] == fence_char)
-    i++;
-  if (i == start)
     return FALSE;
   while (i < len)
     {
@@ -1012,79 +985,48 @@ stream_set_cursor_view (MdStream    *stream,
 }
 
 static void
-stream_detach_tail_widgets (MdStream  *stream,
-                            GPtrArray *reuse_code_cards,
-                            GPtrArray *reuse_tables)
+stream_detach_tail_widgets (MdStream *stream,
+                            MdCtx    *ctx)
 {
   for (guint i = 0; i < stream->tail_widgets->len; i++)
     {
       GtkWidget *widget = g_ptr_array_index (stream->tail_widgets, i);
       if (widget == (GtkWidget *) stream->cursor_view)
         stream->cursor_view = NULL;
-      gboolean saved = FALSE;
-      if (reuse_code_cards != NULL &&
-          g_object_get_data (G_OBJECT (widget), "code-state") != NULL)
+      if (ctx != NULL &&
+          (g_object_get_data (G_OBJECT (widget), "code-state") != NULL ||
+           g_object_get_data (G_OBJECT (widget), "table-state") != NULL))
         {
-          g_ptr_array_add (reuse_code_cards, g_object_ref (widget));
-          saved = TRUE;
-        }
-      else if (reuse_tables != NULL &&
-               g_object_get_data (G_OBJECT (widget), "table-state") != NULL)
-        {
-          g_ptr_array_add (reuse_tables, g_object_ref (widget));
-          saved = TRUE;
+          if (ctx->reuse_cards == NULL)
+            {
+              ctx->reuse_cards =
+                  g_ptr_array_new_with_free_func (g_object_unref);
+            }
+          g_ptr_array_add (ctx->reuse_cards, g_object_ref (widget));
         }
       GtkWidget *parent = gtk_widget_get_parent (widget);
-      if (parent != NULL && GTK_IS_BOX (parent))
+      if (GTK_IS_BOX (parent))
         gtk_box_remove (GTK_BOX (parent), widget);
-      if (saved &&
-          g_object_get_data (G_OBJECT (widget), "table-state") != NULL)
-        {
-          /* Drop any trailing separator attached below the grid. */
-          GtkWidget *card = gtk_widget_get_first_child (widget);
-          TableCardState *state =
-              g_object_get_data (G_OBJECT (widget), "table-state");
-          if (card != NULL && GTK_IS_BOX (card) && state != NULL)
-            {
-              GtkWidget *child = gtk_widget_get_first_child (card);
-              while (child != NULL)
-                {
-                  GtkWidget *next = gtk_widget_get_next_sibling (child);
-                  if (child != GTK_WIDGET (state->grid))
-                    gtk_box_remove (GTK_BOX (card), child);
-                  child = next;
-                }
-            }
-        }
     }
   g_ptr_array_set_size (stream->tail_widgets, 0);
 }
 
 static void
-stream_clear_tail_widgets (MdStream *stream)
-{
-  stream_detach_tail_widgets (stream, NULL, NULL);
-}
-
-static void
 stream_clear_tail_link_tags (MdStream *stream)
 {
-  if (stream->tail_link_tags == NULL || stream->tail_link_tags->len == 0)
+  if (stream->tail_link_tags->len == 0)
     return;
-  if (stream->tail_view != NULL)
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (stream->tail_view);
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
+  MdTextViewPrivate *priv =
+      md_text_view_get_private ((MdTextView *) stream->tail_view);
+  for (guint i = 0; i < stream->tail_link_tags->len; i++)
     {
-      GtkTextBuffer *buffer = gtk_text_view_get_buffer (stream->tail_view);
-      GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
-      MdTextViewPrivate *priv =
-          md_text_view_get_private ((MdTextView *) stream->tail_view);
-      for (guint i = 0; i < stream->tail_link_tags->len; i++)
-        {
-          GtkTextTag *tag = g_ptr_array_index (stream->tail_link_tags, i);
-          const gchar *href = g_object_get_data (G_OBJECT (tag), "href");
-          if (href != NULL && priv->link_tags != NULL)
-            g_hash_table_remove (priv->link_tags, href);
-          gtk_text_tag_table_remove (table, tag);
-        }
+      GtkTextTag *tag = g_ptr_array_index (stream->tail_link_tags, i);
+      const gchar *href = g_object_get_data (G_OBJECT (tag), "href");
+      if (href != NULL && priv->link_tags != NULL)
+        g_hash_table_remove (priv->link_tags, href);
+      gtk_text_tag_table_remove (table, tag);
     }
   g_ptr_array_set_size (stream->tail_link_tags, 0);
 }
@@ -1092,10 +1034,9 @@ stream_clear_tail_link_tags (MdStream *stream)
 static void
 stream_reset_tail_view (MdStream *stream)
 {
-  if (stream->tail_view == NULL || stream->tail_mark == NULL)
+  if (stream->tail_view == NULL)
     {
-      if (stream->tail_link_tags != NULL)
-        g_ptr_array_set_size (stream->tail_link_tags, 0);
+      g_ptr_array_set_size (stream->tail_link_tags, 0);
       return;
     }
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (stream->tail_view);
@@ -1111,41 +1052,30 @@ stream_reset_tail_view (MdStream *stream)
 }
 
 static void
-stream_drop_empty_tail_view (MdStream *stream)
-{
-  if (stream->tail_view == NULL)
-    return;
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (stream->tail_view);
-  if (gtk_text_buffer_get_char_count (buffer) > 0)
-    return;
-  if (stream->cursor_view == stream->tail_view)
-    stream->cursor_view = NULL;
-  if (stream->tail_mark != NULL)
-    {
-      gtk_text_buffer_delete_mark (buffer, stream->tail_mark);
-      stream->tail_mark = NULL;
-    }
-  GtkWidget *widget = GTK_WIDGET (stream->tail_view);
-  stream->tail_view = NULL;
-  GtkWidget *parent = gtk_widget_get_parent (widget);
-  if (parent != NULL && GTK_IS_BOX (parent))
-    gtk_box_remove (GTK_BOX (parent), widget);
-}
-
-static void
 stream_detach_tail_view (MdStream *stream)
 {
   if (stream->tail_view == NULL)
     return;
   if (stream->cursor_view == stream->tail_view)
     stream_set_cursor_view (stream, NULL);
-  if (stream->tail_mark != NULL)
-    {
-      GtkTextBuffer *buffer = gtk_text_view_get_buffer (stream->tail_view);
-      gtk_text_buffer_delete_mark (buffer, stream->tail_mark);
-      stream->tail_mark = NULL;
-    }
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (stream->tail_view);
+  gtk_text_buffer_delete_mark (buffer, stream->tail_mark);
+  stream->tail_mark = NULL;
   stream->tail_view = NULL;
+}
+
+static void
+stream_drop_empty_tail_view (MdStream *stream)
+{
+  GtkTextView *view = stream->tail_view;
+  if (view == NULL)
+    return;
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+  if (gtk_text_buffer_get_char_count (buffer) == 0)
+    {
+      stream_detach_tail_view (stream);
+      gtk_box_remove (stream->box, GTK_WIDGET (view));
+    }
 }
 
 static GString *
@@ -1188,65 +1118,13 @@ stream_live_code_set_text (MdStream    *stream,
 {
   if (stream->live_fence_indent > 0 || memchr (code, '\r', len) != NULL)
     {
-      if (stream->live_code_inserted > 0 &&
-          stream->live_code_inserted != G_MAXSIZE)
-        {
-          gtk_text_buffer_set_text (GTK_TEXT_BUFFER (stream->live_code_buffer),
-                                    "", 0);
-          stream->live_code_trailing_nl = FALSE;
-          if (stream->live_code_copy != NULL)
-            {
-              g_object_set_data (G_OBJECT (stream->live_code_copy),
-                                 "trailing-nl", GINT_TO_POINTER (FALSE));
-            }
-        }
       g_autoptr (GString) normalized =
           normalize_live_code (code, len, stream->live_fence_indent, final);
       md_code_card_set_text (stream->live_code_card, normalized->str,
-                             normalized->len);
-      stream->live_code_inserted = G_MAXSIZE;
+                             normalized->len, FALSE);
       return;
     }
-
-  GtkTextBuffer *buffer = GTK_TEXT_BUFFER (stream->live_code_buffer);
-  if (len == stream->live_code_inserted)
-    return;
-
-  if (len < stream->live_code_inserted)
-    {
-      gsize display = len;
-      stream->live_code_trailing_nl = display > 0 && code[display - 1] == '\n';
-      if (stream->live_code_trailing_nl)
-        display--;
-      gtk_text_buffer_set_text (buffer, code, (gint) display);
-      stream->live_code_inserted = len;
-    }
-  else
-    {
-      const gchar *delta = code + stream->live_code_inserted;
-      gsize delta_len = len - stream->live_code_inserted;
-      GtkTextIter end;
-      gtk_text_buffer_get_end_iter (buffer, &end);
-      if (stream->live_code_trailing_nl)
-        {
-          gtk_text_buffer_insert (buffer, &end, "\n", 1);
-          stream->live_code_trailing_nl = FALSE;
-        }
-      if (delta_len > 0 && delta[delta_len - 1] == '\n')
-        {
-          delta_len--;
-          stream->live_code_trailing_nl = TRUE;
-        }
-      if (delta_len > 0)
-        gtk_text_buffer_insert (buffer, &end, delta, (gint) delta_len);
-      stream->live_code_inserted = len;
-    }
-
-  if (stream->live_code_copy != NULL)
-    {
-      g_object_set_data (G_OBJECT (stream->live_code_copy), "trailing-nl",
-                         GINT_TO_POINTER (stream->live_code_trailing_nl));
-    }
+  md_code_card_set_text (stream->live_code_card, code, len, TRUE);
 }
 
 static void
@@ -1258,22 +1136,17 @@ stream_start_live_code (MdStream    *stream,
                         guint        fence_len,
                         guint        fence_indent)
 {
-  stream_clear_tail_widgets (stream);
+  stream_detach_tail_widgets (stream, NULL);
   stream_reset_tail_view (stream);
   stream_drop_empty_tail_view (stream);
   stream_detach_tail_view (stream);
 
   g_autofree gchar *lang_copy =
       lang_len > 0 ? g_strndup (lang, lang_len) : NULL;
-  GtkWidget *card =
-      md_code_card_create (lang_copy, "", &stream->live_code_buffer,
-                           &stream->live_code_copy);
-  gtk_box_append (stream->box, card);
-  stream->live_code_card = card;
+  stream->live_code_card = md_code_card (lang_copy, "");
+  gtk_box_append (stream->box, stream->live_code_card);
   stream->live_code_start = code_start;
   stream->live_code_scanned = code_start;
-  stream->live_code_inserted = 0;
-  stream->live_code_trailing_nl = FALSE;
   stream->live_fence_char = fence_char;
   stream->live_fence_len = fence_len;
   stream->live_fence_indent = fence_indent;
@@ -1298,15 +1171,6 @@ stream_finish_live_code (MdStream    *stream,
       stream_live_code_set_text (stream, code, len, TRUE);
     }
   stream->live_code_card = NULL;
-  stream->live_code_buffer = NULL;
-  stream->live_code_copy = NULL;
-  stream->live_code_start = 0;
-  stream->live_code_scanned = 0;
-  stream->live_code_inserted = 0;
-  stream->live_code_trailing_nl = FALSE;
-  stream->live_fence_char = 0;
-  stream->live_fence_len = 0;
-  stream->live_fence_indent = 0;
   stream->committed = commit_end;
   stream->committed_last_block = MD_BLOCK_CODE;
   stream->continuing_list = FALSE;
@@ -1323,7 +1187,7 @@ static SavedSelection
 save_committed_selection (MdStream *stream)
 {
   SavedSelection saved = { 0 };
-  if (stream->tail_view == NULL || stream->tail_mark == NULL)
+  if (stream->tail_view == NULL)
     return saved;
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (stream->tail_view);
   GtkTextIter sel_start, sel_end, limit;
@@ -1357,6 +1221,20 @@ restore_committed_selection (GtkTextView          *view,
   gtk_text_buffer_select_range (buffer, &ins, &bnd);
 }
 
+static MdCtx
+stream_prepare_tail (MdStream *stream)
+{
+  MdCtx ctx = md_ctx_new (stream->box);
+  stream_detach_tail_widgets (stream, &ctx);
+  stream_reset_tail_view (stream);
+  ctx.view = stream->tail_view;
+  if (ctx.view != NULL)
+    ctx.buffer = gtk_text_view_get_buffer (ctx.view);
+  ctx.last_block = stream->committed_last_block;
+  ctx.continuing_list = stream->continuing_list;
+  return ctx;
+}
+
 static void
 stream_commit_range (MdStream    *stream,
                      const gchar *text,
@@ -1369,37 +1247,9 @@ stream_commit_range (MdStream    *stream,
   GtkTextView *prev_view = stream->tail_view;
   SavedSelection saved = save_committed_selection (stream);
 
-  g_autoptr (GPtrArray) reuse_code =
-      g_ptr_array_new_with_free_func (g_object_unref);
-  g_autoptr (GPtrArray) reuse_tables =
-      g_ptr_array_new_with_free_func (g_object_unref);
-  stream_detach_tail_widgets (stream, reuse_code, reuse_tables);
-  stream_reset_tail_view (stream);
-
-  gboolean had_empty_tail = FALSE;
-  if (stream->tail_view != NULL)
-    {
-      GtkTextBuffer *buf = gtk_text_view_get_buffer (stream->tail_view);
-      had_empty_tail = gtk_text_buffer_get_char_count (buf) == 0;
-    }
-
-  g_auto (MdCtx) ctx = {
-    .box = stream->box,
-    .view = stream->tail_view,
-    .buffer = stream->tail_view != NULL
-                  ? gtk_text_view_get_buffer (stream->tail_view)
-                  : NULL,
-    .spans = g_ptr_array_new (),
-    .scopes = g_array_new (FALSE, FALSE, sizeof (Scope)),
-    .ol_numbers = g_array_new (FALSE, FALSE, sizeof (gint64)),
-    .last_block = stream->committed_last_block,
-    .cell = g_string_new (NULL),
-    .code = g_string_new (NULL),
-    .reuse_code_cards = reuse_code,
-    .reuse_tables = reuse_tables,
-    .continuing_list = stream->continuing_list,
-  };
-
+  g_auto (MdCtx) ctx = stream_prepare_tail (stream);
+  gboolean had_empty_tail = ctx.buffer != NULL &&
+                            gtk_text_buffer_get_char_count (ctx.buffer) == 0;
   md_parse_into_ctx (&ctx, text + stream->committed, end - stream->committed);
 
   /* Drop an unused empty prose view if the committed block was a card. */
@@ -1418,14 +1268,9 @@ stream_commit_range (MdStream    *stream,
           stream->tail_mark =
               gtk_text_buffer_create_mark (buffer, NULL, &iter, TRUE);
         }
-      else if (stream->tail_mark != NULL)
-        {
-          gtk_text_buffer_move_mark (buffer, stream->tail_mark, &iter);
-        }
       else
         {
-          stream->tail_mark =
-              gtk_text_buffer_create_mark (buffer, NULL, &iter, TRUE);
+          gtk_text_buffer_move_mark (buffer, stream->tail_mark, &iter);
         }
     }
   else
@@ -1451,12 +1296,7 @@ stream_render_tail (MdStream    *stream,
 {
   SavedSelection saved = save_committed_selection (stream);
 
-  g_autoptr (GPtrArray) reuse_code =
-      g_ptr_array_new_with_free_func (g_object_unref);
-  g_autoptr (GPtrArray) reuse_tables =
-      g_ptr_array_new_with_free_func (g_object_unref);
-  stream_detach_tail_widgets (stream, reuse_code, reuse_tables);
-  stream_reset_tail_view (stream);
+  g_auto (MdCtx) ctx = stream_prepare_tail (stream);
 
   if (len == 0)
     {
@@ -1472,25 +1312,9 @@ stream_render_tail (MdStream    *stream,
   gsize render_len = closed != NULL ? strlen (closed) : len;
 
   gboolean reusing_view = stream->tail_view != NULL;
-  g_auto (MdCtx) ctx = {
-    .box = stream->box,
-    .view = stream->tail_view,
-    .buffer = stream->tail_view != NULL
-                  ? gtk_text_view_get_buffer (stream->tail_view)
-                  : NULL,
-    .spans = g_ptr_array_new (),
-    .scopes = g_array_new (FALSE, FALSE, sizeof (Scope)),
-    .ol_numbers = g_array_new (FALSE, FALSE, sizeof (gint64)),
-    .last_block = stream->committed_last_block,
-    .cell = g_string_new (NULL),
-    .code = g_string_new (NULL),
-    .record_widgets = stream->tail_widgets,
-    .record_link_tags = stream->tail_link_tags,
-    .reuse_code_cards = reuse_code,
-    .reuse_tables = reuse_tables,
-    .continuing_list = stream->continuing_list,
-    .defer_images = TRUE,
-  };
+  ctx.record_widgets = stream->tail_widgets;
+  ctx.record_link_tags = stream->tail_link_tags;
+  ctx.defer_images = TRUE;
 
   md_parse_into_ctx (&ctx, render_text, render_len);
 
@@ -1526,21 +1350,6 @@ stream_render_tail (MdStream    *stream,
     gtk_widget_queue_draw (GTK_WIDGET (ctx.view));
 }
 
-static gsize
-find_last_line_start (const gchar *text,
-                      gsize        start,
-                      gsize        end)
-{
-  gsize i = end;
-  while (i > start)
-    {
-      i--;
-      if (text[i] == '\n')
-        return i + 1;
-    }
-  return start;
-}
-
 MdStream *
 md_stream_new (GtkBox *box)
 {
@@ -1566,15 +1375,6 @@ stream_clear_rendered (MdStream *stream)
   g_ptr_array_set_size (stream->tail_widgets, 0);
   g_ptr_array_set_size (stream->tail_link_tags, 0);
   stream->live_code_card = NULL;
-  stream->live_code_buffer = NULL;
-  stream->live_code_copy = NULL;
-  stream->live_code_start = 0;
-  stream->live_code_scanned = 0;
-  stream->live_code_inserted = 0;
-  stream->live_code_trailing_nl = FALSE;
-  stream->live_fence_char = 0;
-  stream->live_fence_len = 0;
-  stream->live_fence_indent = 0;
   stream->committed = 0;
   stream->committed_last_block = 0;
   stream->continuing_list = FALSE;
@@ -1589,6 +1389,50 @@ stream_clear_rendered (MdStream *stream)
       gtk_box_remove (stream->box, child);
       child = next;
     }
+}
+
+/* Scan each complete line once. At EOF a closing fence needs no final LF. */
+static void
+stream_advance_code (MdStream    *stream,
+                     const gchar *text,
+                     gsize        len,
+                     gboolean     final)
+{
+  gsize start = stream->live_code_start;
+  gsize pos = stream->live_code_scanned;
+  if (pos > len)
+    pos = start;
+  while (pos < len)
+    {
+      const gchar *nl = memchr (text + pos, '\n', len - pos);
+      if (nl == NULL && !final)
+        break;
+      gsize end = nl != NULL ? (gsize) (nl - text) : len;
+      gsize next = nl != NULL ? end + 1 : end;
+      if (is_fence_close (text + pos, end - pos, stream->live_fence_char,
+                          stream->live_fence_len))
+        {
+          stream_finish_live_code (stream, text + start, pos - start, next);
+          return;
+        }
+      pos = next;
+    }
+
+  if (final)
+    {
+      stream_finish_live_code (stream, text + start, len - start, len);
+      return;
+    }
+
+  /* Hide the unfinished line only while it could still close the fence. */
+  stream->live_code_scanned = pos;
+  if (pos < len &&
+      is_fence_close (text + pos, len - pos, stream->live_fence_char, 1))
+    {
+      len = pos;
+    }
+  stream_live_code_set_text (stream, text + start, len - start, FALSE);
+  stream_set_cursor_view (stream, NULL);
 }
 
 static void
@@ -1607,59 +1451,11 @@ stream_advance (MdStream    *stream,
       stream_clear_rendered (stream);
     }
 
-  /* If a live fenced code block is active, check whether its closing fence has
-     arrived before advancing the rest of the document. */
   if (stream->live_code_card != NULL)
     {
-      gsize pos = MAX (stream->live_code_start, stream->live_code_scanned);
-      gboolean closed = FALSE;
-      gsize close_start = 0;
-      gsize close_end = 0;
-
-      while (pos < len)
-        {
-          const gchar *nl = memchr (markdown + pos, '\n', len - pos);
-          if (nl == NULL)
-            break;
-          gsize line_len = (gsize) (nl - (markdown + pos));
-          if (is_fence_close (markdown + pos, line_len,
-                              stream->live_fence_char, stream->live_fence_len))
-            {
-              closed = TRUE;
-              close_start = pos;
-              close_end = pos + line_len + 1;
-              break;
-            }
-          pos += line_len + 1;
-        }
-
-      if (!closed)
-        {
-          stream->live_code_scanned = pos;
-          if (!render_tail)
-            return;
-
-          /* Hide a partial line that could become the closing fence. */
-          gsize display_end = len;
-          gsize last_line =
-              find_last_line_start (markdown, stream->live_code_start, len);
-          if (last_line < len &&
-              is_potential_fence_close (markdown + last_line, len - last_line,
-                                        stream->live_fence_char))
-            {
-              display_end = last_line;
-            }
-
-          stream_live_code_set_text (stream, markdown + stream->live_code_start,
-                                     display_end - stream->live_code_start,
-                                     FALSE);
-          stream_set_cursor_view (stream, NULL);
-          return;
-        }
-
-      stream_finish_live_code (stream, markdown + stream->live_code_start,
-                               close_start - stream->live_code_start,
-                               close_end);
+      stream_advance_code (stream, markdown, len, !render_tail);
+      if (stream->live_code_card != NULL)
+        return;
     }
 
   gboolean next_list_cont = FALSE;
@@ -1734,30 +1530,10 @@ md_stream_finish (MdStream    *stream,
 
   stream_advance (stream, input, len, FALSE, FALSE);
 
-  if (stream->live_code_card != NULL)
-    {
-      /* Drop a trailing closing fence without a terminating newline if one is
-         present at the end of the stream. */
-      gsize code_end = len;
-      gsize last_line =
-          find_last_line_start (input, stream->live_code_start, len);
-      if (last_line < len &&
-          is_fence_close (input + last_line, len - last_line,
-                          stream->live_fence_char, stream->live_fence_len))
-        {
-          code_end = last_line;
-        }
-
-      stream_finish_live_code (stream, input + stream->live_code_start,
-                               code_end - stream->live_code_start, len);
-    }
-  else if (len > stream->committed)
-    {
-      stream_commit_range (stream, input, len, FALSE);
-    }
+  if (len > stream->committed)
+    stream_commit_range (stream, input, len, FALSE);
 
   stream_drop_empty_tail_view (stream);
-  stream_set_cursor_view (stream, NULL);
   md_stream_free (stream);
 }
 

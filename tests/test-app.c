@@ -50,10 +50,10 @@ setup (void)
   app->reasoning = g_string_new (NULL);
   app->model = g_strdup ("deepseek-flash");
   app->effort = g_strdup ("high");
-  app->auto_title = load_enabled_preference ("auto_title");
-  app->confirm_delete_chat = load_enabled_preference ("confirm_delete_chat");
-  app->web_enabled = load_disabled_preference ("web_enabled");
-  app->latest_reminder = load_disabled_preference ("latest_reminder");
+  app->auto_title = load_bool_preference ("auto_title", TRUE);
+  app->confirm_delete_chat = load_bool_preference ("confirm_delete_chat", TRUE);
+  app->web_enabled = load_bool_preference ("web_enabled", FALSE);
+  app->latest_reminder = load_bool_preference ("latest_reminder", FALSE);
   app->context_keep_turns = CONTEXT_DEFAULT_KEEP_TURNS;
   app->chats = g_ptr_array_new_with_free_func ((GDestroyNotify) chat_free);
   app->chat = chat_new ("42", "测试");
@@ -68,38 +68,7 @@ teardown (void)
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  app->closing = TRUE;
-  cancel_ui_updates ();
-  if (app->window != NULL)
-    {
-      gtk_window_destroy (GTK_WINDOW (app->window));
-      cancel_ui_updates ();
-      g_object_unref (app->window);
-    }
-  g_clear_object (&app->cancel);
-  g_clear_object (&app->image_cancel);
-  g_clear_object (&app->session);
-  g_clear_pointer (&app->reply_stream, md_stream_free);
-  g_clear_pointer (&app->reply_msg, message_unref);
-  g_clear_pointer (&app->retry_last, message_unref);
-  g_ptr_array_unref (app->chats);
-  g_ptr_array_unref (app->deleted_chat_ids);
-  g_clear_pointer (&app->pending_usage, g_ptr_array_unref);
-  sqlite3_close (app->db);
-  g_string_free (app->answer, TRUE);
-  g_string_free (app->reasoning, TRUE);
-  g_free (app->model);
-  g_free (app->effort);
-  g_free (app->api_key);
-  g_free (app->default_system_prompt);
-  g_free (app->kill_text);
-  g_free (app->reply_title);
-  g_free (app->reply_usage_model);
-  g_free (app->retry_chat_id);
-  g_queue_clear_full (&app->pending_toasts, g_object_unref);
-  clear_image_caches ();
-  g_free (app);
-  app = NULL;
+  app_clear ();
   g_autofree gchar *path = store_session_path ();
   g_unlink (path);
 }
@@ -122,15 +91,7 @@ setup_ui (void)
 static void
 begin_reply (gboolean reasoning)
 {
-  g_clear_pointer (&app->reply_msg, message_unref);
-  app->reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  app->reply_base = app->chat->messages->len;
-  app->reply_committed = FALSE;
-  app->reply_truncated = FALSE;
-  app->reply_bubble = bubble_new ("assistant");
-  app->reply_body = bubble_state (app->reply_bubble)->body;
-  app->reply_label = gtk_label_new ("…");
-  gtk_box_append (GTK_BOX (app->reply_body), app->reply_label);
+  prepare_reply_ui (app->chat->messages->len, TRUE);
   app->cancel = g_cancellable_new ();
   app->request_started = g_get_monotonic_time () - G_USEC_PER_SEC;
   set_busy (TRUE);
@@ -168,7 +129,7 @@ run_sse_stream (const gchar *events)
 static Chat *
 reload_first_chat (void)
 {
-  g_autofree gchar *current = NULL;
+  Chat *current = NULL;
   g_autofree gchar *model = NULL;
   g_autofree gchar *effort = NULL;
   g_autoptr (GError) error = NULL;
@@ -448,8 +409,7 @@ stream_append_preserves_history (void)
   g_autoptr (Message) extra = message_new (MESSAGE_ROLE_USER,
                                            "follow-up question");
   g_assert_true (commit_turn (extra, (ContextPrefix){ 0 }));
-  g_autoptr (Message) reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (reply_msg, app->chat->messages->len, FALSE);
+  prepare_reply_ui (app->chat->messages->len, FALSE);
   set_busy (TRUE);
 
   /* Existing bubbles must remain the exact same widgets without rebuilding. */
@@ -461,14 +421,7 @@ stream_append_preserves_history (void)
   g_assert_true (gtk_widget_get_next_sibling (third) == app->reply_bubble);
 
   /* The prior assistant bubble must no longer have a regenerate button. */
-  GtkWidget *actions = bubble_state (second)->actions;
-  for (GtkWidget *btn = gtk_widget_get_first_child (actions); btn != NULL;
-       btn = gtk_widget_get_next_sibling (btn))
-    {
-      gint change = GPOINTER_TO_INT (
-          g_object_get_data (G_OBJECT (btn), "message-change"));
-      g_assert_cmpint (change, !=, REGENERATE_MESSAGE);
-    }
+  g_assert_null (bubble_state (second)->regenerate);
 
   drop_reply ();
   teardown ();
@@ -981,6 +934,39 @@ compression_rules (void)
   g_assert_cmpuint (app->chat->summary_until, ==, 2);
   g_assert_cmpstr (app->chat->draft, ==, "not sent");
   g_assert_cmpuint (app->chat->messages->len, ==, 7);
+  teardown ();
+}
+
+static void
+image_encoding_failure (void)
+{
+  if (!setup_ui ())
+    return;
+  app->api_key = g_strdup ("test");
+  app->context_keep_turns = 0;
+  Message *question = g_ptr_array_index (app->chat->messages, 0);
+  question->images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (question->images, g_uuid_string_random ());
+
+  on_compress_clicked (NULL, NULL);
+  g_assert_true (app->compacting);
+  g_cancellable_cancel (app->cancel);
+  while (app->busy)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (app->compacting);
+  g_assert_null (app->chat->summary);
+
+  /* A missing image must not replace the previous reply. */
+  regenerate ();
+  g_assert_true (app->encoding);
+  while (app->busy)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (app->encoding);
+  g_assert_null (app->cancel);
+  g_assert_true (gtk_text_view_get_editable (GTK_TEXT_VIEW (app->input)));
+  g_assert_cmpuint (app->chat->messages->len, ==, 2);
+  Message *reply = g_ptr_array_index (app->chat->messages, 1);
+  g_assert_cmpstr (reply->content, ==, "answer one");
   teardown ();
 }
 
@@ -2323,7 +2309,9 @@ chat_blank_selection (void)
   GtkWidget *prose_view = gtk_widget_get_first_child (reply_body);
   GtkWidget *code_card = gtk_widget_get_next_sibling (prose_view);
   GtkWidget *table_card = gtk_widget_get_next_sibling (code_card);
-  GtkWidget *copy_btn = bubble_state (reply_bubble)->copy;
+  GtkWidget *copy_btn =
+      gtk_widget_get_first_child (bubble_state (reply_bubble)->actions);
+  g_assert_true (GTK_IS_BUTTON (copy_btn));
   g_assert_true (GTK_IS_TEXT_VIEW (user_view));
   g_assert_true (GTK_IS_TEXT_VIEW (prose_view));
 
@@ -2562,14 +2550,7 @@ deferred_window_toasts (void)
   g_assert_false (widget_contains_label (app->toasts, "Background notice"));
   AdwToast *retry = g_queue_peek_nth (&app->pending_toasts, 1);
   g_assert_cmpstr (adw_toast_get_button_label (retry), ==, "Retry");
-  g_assert_cmpstr (adw_toast_get_action_name (retry), ==, "win.retry");
-  const gchar *retry_id = NULL;
-  guint64 retry_token = 0;
-  g_variant_get (adw_toast_get_action_target_value (retry), "(&st)", &retry_id,
-                 &retry_token);
-  g_assert_cmpstr (retry_id, ==, app->chat->id);
-  g_assert_cmpuint (retry_token, ==, app->retry_active);
-  g_assert_cmpuint (retry_token, >, 0);
+  g_assert_true (retry == app->retry_toast);
   adw_dialog_close (alert);
   g_assert_cmpuint (g_queue_get_length (&app->pending_toasts), ==, 2);
   adw_dialog_close (settings);
@@ -2634,17 +2615,17 @@ settings_preferences_and_feedback (void)
   g_assert_false (adw_switch_row_get_active (reminder));
   adw_switch_row_set_active (reminder, TRUE);
   g_assert_true (app->latest_reminder);
-  g_assert_true (load_disabled_preference ("latest_reminder"));
+  g_assert_true (load_bool_preference ("latest_reminder", FALSE));
   adw_switch_row_set_active (reminder, FALSE);
   g_assert_false (app->latest_reminder);
-  g_assert_false (load_disabled_preference ("latest_reminder"));
+  g_assert_false (load_bool_preference ("latest_reminder", FALSE));
   AdwSwitchRow *images = ADW_SWITCH_ROW (
       gtk_builder_get_object (builder, "auto_load_images"));
   g_assert_false (adw_switch_row_get_active (images));
   adw_switch_row_set_active (images, TRUE);
-  g_assert_true (load_disabled_preference ("auto_load_images"));
+  g_assert_true (load_bool_preference ("auto_load_images", FALSE));
   adw_switch_row_set_active (images, FALSE);
-  g_assert_false (load_disabled_preference ("auto_load_images"));
+  g_assert_false (load_bool_preference ("auto_load_images", FALSE));
 
   AdwComboRow *lang = ADW_COMBO_ROW (
       gtk_builder_get_object (builder, "language"));
@@ -2950,8 +2931,7 @@ usage_lock_retry (void)
   g_assert_cmpint (last->usage.prompt_tokens, ==, 17);
 
   /* Regenerating replaces the reply, not the prior billable request. */
-  g_autoptr (Message) pending = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (pending, 2, TRUE);
+  prepare_reply_ui (2, TRUE);
   app->cancel = g_cancellable_new ();
   set_busy (TRUE);
   run_sse_stream (
@@ -2991,13 +2971,16 @@ usage_stream_and_ui (void)
 
   GtkWidget *last = last_message_bubble (app->messages);
   GtkWidget *usage_btn = bubble_state (last)->usage_button;
+  /* A reply following another reply has no prompt to regenerate. */
+  g_assert_null (bubble_state (last)->regenerate);
   g_assert_nonnull (usage_btn);
   GtkWidget *btn_label =
       gtk_menu_button_get_child (GTK_MENU_BUTTON (usage_btn));
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (btn_label)), ==,
                    "↑12.5K ↓250");
   g_assert_null (gtk_menu_button_get_popover (GTK_MENU_BUTTON (usage_btn)));
-  ensure_message_usage_popover (GTK_MENU_BUTTON (usage_btn));
+  create_message_usage_popover (GTK_MENU_BUTTON (usage_btn),
+                                bubble_state (last));
   GtkPopover *msg_pop =
       gtk_menu_button_get_popover (GTK_MENU_BUTTON (usage_btn));
   g_assert_nonnull (msg_pop);
@@ -3008,6 +2991,7 @@ usage_stream_and_ui (void)
   render_chat ();
   last = last_message_bubble (app->messages);
   g_assert_nonnull (bubble_state (last)->usage_button);
+  g_assert_null (bubble_state (last)->regenerate);
 
   /* Record an earlier compression event in the same chat and an older event
      for another model. */
@@ -3099,7 +3083,7 @@ deferred_thought_and_copy (void)
   g_autofree gchar *text = text_buffer_string (buf);
   g_assert_cmpstr (text, ==, "deep chain of thought");
 
-  g_assert_true (bubble_state (bubble)->copy_msg == reply);
+  g_assert_true (bubble_state (bubble)->message == reply);
   teardown ();
 }
 
@@ -3128,7 +3112,15 @@ windowed_and_lru (void)
     }
   g_assert_cmpuint (visible_bubbles, ==, CHAT_RENDER_WINDOW);
 
-  prepend_earlier_messages (0, TRUE);
+  /* Loading at the top prepends at most one history window per idle. */
+  queue_earlier_messages ();
+  while (app->earlier_load_source != 0)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpuint (app->rendered_from, ==, total - 2 * CHAT_RENDER_WINDOW);
+  g_assert_cmpuint (app->preserve_scroll_source, !=, 0);
+  queue_earlier_messages ();
+  while (app->earlier_load_source != 0)
+    g_main_context_iteration (NULL, TRUE);
   g_assert_cmpuint (app->rendered_from, ==, 0);
   guint expected = 0;
   for (GtkWidget *b = gtk_widget_get_first_child (app->messages); b != NULL;
@@ -3164,11 +3156,11 @@ windowed_and_lru (void)
   for (guint i = 0; i < app->chats->len; i++)
     {
       Chat *c = g_ptr_array_index (app->chats, i);
-      if (c != app->chat && c->messages_loaded)
+      if (c != app->chat && c->messages != NULL)
         loaded_inactive++;
     }
   g_assert_cmpuint (loaded_inactive, <=, CHAT_RESIDENT_LIMIT);
-  g_assert_false (first->messages_loaded);
+  g_assert_null (first->messages);
 
   gtk_editable_set_text (GTK_EDITABLE (app->search), "needle-keyword-1");
   rebuild_sidebar ();
@@ -3179,7 +3171,7 @@ windowed_and_lru (void)
     g_main_context_iteration (NULL, TRUE);
   g_assert_nonnull (sidebar_row_for_chat (first));
   g_assert_null (sidebar_row_for_chat (g_ptr_array_index (app->chats, 2)));
-  g_assert_false (first->messages_loaded);
+  g_assert_null (first->messages);
 
   /* Without an on-disk path, use the original connection for cold rows. */
   g_autoptr (sqlite3) disk = g_steal_pointer (&app->db);
@@ -3273,7 +3265,10 @@ nav_jump_and_load_failure (void)
       gtk_list_box_get_row_at_index (GTK_LIST_BOX (app->message_nav_list), 0);
   g_assert_nonnull (row0);
   g_assert_null (nav_row_state (GTK_WIDGET (row0))->bubble);
+  queue_earlier_messages ();
+  g_assert_cmpuint (app->earlier_load_source, !=, 0);
   on_message_nav_activate (GTK_LIST_BOX (app->message_nav_list), row0, NULL);
+  g_assert_cmpuint (app->earlier_load_source, ==, 0);
   g_assert_false (app->chat_stick.follow);
   g_assert_nonnull (nav_row_state (GTK_WIDGET (row0))->bubble);
 
@@ -3291,7 +3286,7 @@ nav_jump_and_load_failure (void)
   g_ptr_array_add (app->chats, other);
   g_assert_true (save_session ());
   chat_unload_messages (other);
-  g_assert_false (other->messages_loaded);
+  g_assert_null (other->messages);
   rebuild_sidebar ();
 
   GtkListBoxRow *other_row = sidebar_row_for_chat (other);
@@ -3384,8 +3379,7 @@ regenerate_preserves_reply (void)
 
   /* Failing before the first token during regeneration must keep the prior
      reply in memory, in the UI, and in SQLite. */
-  g_autoptr (Message) pending = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (pending, 1, TRUE);
+  prepare_reply_ui (1, TRUE);
   app->cancel = g_cancellable_new ();
   set_busy (TRUE);
   fail_stream ("模拟断网");
@@ -3393,19 +3387,15 @@ regenerate_preserves_reply (void)
   g_assert_cmpuint (app->chat->messages->len, ==, 2);
   const Message *kept = g_ptr_array_index (app->chat->messages, 1);
   g_assert_cmpstr (kept->content, ==, "answer one");
-  g_assert_true (app->retry_last == kept);
-  g_assert_cmpstr (app->retry_chat_id, ==, app->chat->id);
+  g_assert_nonnull (app->retry_toast);
   GtkWidget *last = last_message_bubble (app->messages);
   g_assert_nonnull (last);
   g_assert_cmpuint (bubble_index (last), ==, 1);
-  g_assert_true (bubble_state (last)->copy_msg == kept);
+  g_assert_true (bubble_state (last)->message == kept);
 
-  /* Activating win.retry after a failed regeneration must invoke regenerate()
-     even though the original assistant reply was restored. */
+  /* Retry must work even after the prior assistant reply was restored. */
   g_clear_pointer (&app->api_key, g_free);
-  g_autoptr (GVariant) target = g_variant_ref_sink (
-      g_variant_new ("(st)", app->chat->id, app->retry_active));
-  on_retry_action (NULL, target, NULL);
+  g_signal_emit_by_name (app->retry_toast, "button-clicked");
   AdwDialog *key_dialog = adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window));
   g_assert_nonnull (key_dialog);
@@ -3420,8 +3410,7 @@ regenerate_preserves_reply (void)
   g_clear_pointer (&reloaded, chat_free);
 
   /* Cancelling before the first token must also restore the original reply. */
-  g_autoptr (Message) pending_cancel = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (pending_cancel, 1, TRUE);
+  prepare_reply_ui (1, TRUE);
   app->cancel = g_cancellable_new ();
   set_busy (TRUE);
   end_stream ();
@@ -3431,8 +3420,7 @@ regenerate_preserves_reply (void)
       "answer one");
 
   /* Once the regenerated stream produces output, it replaces the old reply. */
-  g_autoptr (Message) pending_ok = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (pending_ok, 1, TRUE);
+  prepare_reply_ui (1, TRUE);
   app->cancel = g_cancellable_new ();
   set_busy (TRUE);
   process_sse_event (
@@ -3442,6 +3430,13 @@ regenerate_preserves_reply (void)
   g_assert_cmpstr (
       ((Message *) g_ptr_array_index (app->chat->messages, 1))->content, ==,
       "answer two");
+  GtkWidget *reply = last_message_bubble (app->messages);
+  g_assert_nonnull (bubble_state (reply)->regenerate);
+  g_assert_cmpuint (visible_bubble_actions (reply), ==, 4);
+  render_chat ();
+  reply = last_message_bubble (app->messages);
+  g_assert_nonnull (bubble_state (reply)->regenerate);
+  g_assert_cmpuint (visible_bubble_actions (reply), ==, 4);
   reloaded = reload_first_chat ();
   g_assert_cmpuint (reloaded->messages->len, ==, 2);
   g_assert_cmpstr (
@@ -3460,8 +3455,7 @@ send_no_empty_placeholder (void)
   g_assert_true (commit_turn (extra, (ContextPrefix){ 0 }));
   g_assert_true (save_session ());
 
-  g_autoptr (Message) pending = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (pending, app->chat->messages->len, FALSE);
+  prepare_reply_ui (app->chat->messages->len, FALSE);
   app->cancel = g_cancellable_new ();
   set_busy (TRUE);
   /* Even if save_session runs before any token arrives, SQLite must only
@@ -3552,7 +3546,8 @@ image_filter_matches_loaders (void)
       g_autoptr (GBytes) bytes =
           g_bytes_new_static (webp_header, sizeof webp_header - 1);
       g_autoptr (GError) error = NULL;
-      g_autoptr (GdkPixbuf) pixbuf = decode_image (bytes, NULL, NULL, &error);
+      g_autoptr (GdkPixbuf) pixbuf =
+          decode_image (bytes, IMAGE_ATTACHMENT, NULL, NULL, &error);
       g_assert_null (pixbuf);
       g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
     }
@@ -3568,8 +3563,7 @@ flush_stream_keeps_ui_consistent (void)
      remove both the placeholder message and its bubble. */
   render_chat ();
   guint base_count = app->chat->messages->len;
-  g_autoptr (Message) empty_reply = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (empty_reply, base_count, FALSE);
+  prepare_reply_ui (base_count, FALSE);
   set_busy (TRUE);
   flush_stream ();
   g_assert_false (app->busy);
@@ -3583,22 +3577,20 @@ flush_stream_keeps_ui_consistent (void)
     }
   g_assert_cmpuint (bubbles, ==, base_count);
 
-  /* Partial reply flushed on close must finish the bubble with valid index,
-     rendered_count, and copy action. */
-  g_autoptr (Message) partial = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  prepare_reply_ui (partial, base_count, FALSE);
+  /* A partial reply flushed on close gets an index and a copy action. */
+  prepare_reply_ui (base_count, FALSE);
+  Message *partial = app->reply_msg;
   set_busy (TRUE);
   g_string_assign (app->answer, "partial answer");
   flush_stream ();
   g_assert_false (app->busy);
   g_assert_cmpuint (app->chat->messages->len, ==, base_count + 1);
-  g_assert_cmpuint (app->rendered_count, ==, base_count + 1);
   GtkWidget *last = last_message_bubble (app->messages);
   g_assert_nonnull (last);
   BubbleState *state = bubble_state (last);
   g_assert_nonnull (state);
   g_assert_cmpuint (state->index, ==, base_count);
-  g_assert_true (state->copy_msg == partial);
+  g_assert_true (state->message == partial);
   g_assert_null (app->reply_label);
   teardown ();
 }
@@ -3609,15 +3601,14 @@ preserve_scroll_nav_and_meta_lru (void)
   if (!setup_ui ())
     return;
 
-  /* Manual scroll and scroll_bottom must cancel preserve_scroll_on_prepend. */
-  app->preserve_scroll_on_prepend = TRUE;
-  app->chat_stick.setting = FALSE;
+  /* Manual scrolling and jumping to the bottom release the anchor. */
+  preserve_scroll_position ();
   on_value_changed (app->chat_stick.adj);
-  g_assert_false (app->preserve_scroll_on_prepend);
+  g_assert_cmpuint (app->preserve_scroll_source, ==, 0);
 
-  app->preserve_scroll_on_prepend = TRUE;
+  preserve_scroll_position ();
   scroll_bottom ();
-  g_assert_false (app->preserve_scroll_on_prepend);
+  g_assert_cmpuint (app->preserve_scroll_source, ==, 0);
 
   /* sync_message_nav must respect an active search filter on append. */
   render_chat ();
@@ -3641,14 +3632,13 @@ preserve_scroll_nav_and_meta_lru (void)
   sel->active = TRUE;
   sel->anchor.y = 40.0f;
   GtkAdjustment *adj = app->chat_stick.adj;
-  app->earlier_anchor_upper = 200.0;
-  app->earlier_anchor_value = 10.0;
-  app->preserve_scroll_on_prepend = TRUE;
+  gtk_adjustment_set_upper (adj, 200.0);
+  gtk_adjustment_set_value (adj, 10.0);
+  preserve_scroll_position ();
   gtk_adjustment_set_upper (adj, 350.0);
   on_content_changed (adj);
   g_assert_cmpfloat_with_epsilon (sel->anchor.y, 190.0f, 0.5f);
   sel->active = FALSE;
-  stop_preserve_scroll ();
   teardown ();
 }
 
@@ -3675,6 +3665,17 @@ image_caches_lru (void)
   g_assert_false (
       image_meta_cache_lookup ("/tmp/cold-0.png", &mime, &side, &size, &mtime));
 
+  /* Replacing a key at capacity must not evict another entry. */
+  image_meta_cache_put ("/tmp/hot.png", "image/jpeg", 320, 200, 2);
+  g_assert_true (
+      image_meta_cache_lookup ("/tmp/hot.png", &mime, &side, &size, &mtime));
+  g_assert_cmpstr (mime, ==, "image/jpeg");
+  g_assert_cmpint (side, ==, 320);
+  g_assert_cmpint (size, ==, 200);
+  g_assert_cmpint (mtime, ==, 2);
+  g_assert_true (
+      image_meta_cache_lookup ("/tmp/cold-1.png", &mime, &side, &size, &mtime));
+
   /* image_texture_cache promotes hits, evicts LRU, and checks size/mtime. */
   static const guchar pixel[4] = { 255, 0, 0, 255 };
   g_autoptr (GBytes) bytes = g_bytes_new_static (pixel, sizeof pixel);
@@ -3699,25 +3700,9 @@ image_caches_lru (void)
   g_autoptr (GdkTexture) stale =
       image_texture_cache_get ("/tmp/tex-hot.png:t", 10, 101);
   g_assert_null (stale);
+  g_assert_null (image_texture_cache_get ("/tmp/tex-hot.png:t", 10, 100));
   g_assert_null (image_texture_cache_get (NULL, 0, 0));
   clear_image_caches ();
-}
-
-static gboolean
-bubble_has_regenerate_action (GtkWidget *bubble)
-{
-  BubbleState *state = bubble_state (bubble);
-  if (state == NULL || state->actions == NULL)
-    return FALSE;
-  for (GtkWidget *btn = gtk_widget_get_first_child (state->actions);
-       btn != NULL; btn = gtk_widget_get_next_sibling (btn))
-    {
-      gint change = GPOINTER_TO_INT (
-          g_object_get_data (G_OBJECT (btn), "message-change"));
-      if (change == REGENERATE_MESSAGE)
-        return TRUE;
-    }
-  return FALSE;
 }
 
 static void
@@ -3740,10 +3725,9 @@ regenerate_after_deleted_user_prompt (void)
 
   g_assert_cmpuint (app->chat->messages->len, ==, 3);
   g_assert_cmpuint (last_user_count (app->chat), ==, 0);
-  g_assert_false (can_regenerate_last_user (app->chat));
   GtkWidget *tail = last_message_bubble (app->messages);
   g_assert_nonnull (tail);
-  g_assert_false (bubble_has_regenerate_action (tail));
+  g_assert_null (bubble_state (tail)->regenerate);
 
   g_clear_pointer (&app->api_key, g_free);
   regenerate ();
@@ -3765,9 +3749,9 @@ regenerate_after_deleted_user_prompt (void)
   on_delete_message (NULL, tail);
   g_assert_cmpuint (app->chat->messages->len, ==, 2);
   g_assert_cmpuint (last_user_count (app->chat), ==, 1);
-  g_assert_true (can_regenerate_last_user (app->chat));
   tail = last_message_bubble (app->messages);
-  g_assert_true (bubble_has_regenerate_action (tail));
+  g_assert_nonnull (bubble_state (tail)->regenerate);
+  g_assert_true (gtk_widget_get_visible (bubble_state (tail)->regenerate));
   teardown ();
 }
 
@@ -3779,10 +3763,18 @@ stale_retry_toast_ignored (void)
   add_message ("user", "first prompt");
   render_chat ();
 
-  /* Fail the first turn and capture its toast target. */
   app_toast_retry ("First failure");
-  g_autoptr (GVariant) first_target = g_variant_ref_sink (
-      g_variant_new ("(st)", app->chat->id, app->retry_active));
+  g_autoptr (AdwToast) first = g_object_ref (app->retry_toast);
+
+  /* A fork with identical history must not accept the original retry. */
+  Chat *original = app->chat;
+  g_autoptr (Chat) fork = chat_new_empty ();
+  copy_messages (fork->messages, original->messages, original->messages->len);
+  app->chat = fork;
+  g_signal_emit_by_name (first, "button-clicked");
+  g_assert_null (adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (app->window)));
+  app->chat = original;
 
   /* Sending another user prompt invalidates the old toast even though the
      session still ends with a user message. */
@@ -3790,23 +3782,24 @@ stale_retry_toast_ignored (void)
   g_assert_true (commit_turn (second, (ContextPrefix){ 0 }));
   render_chat ();
   g_clear_pointer (&app->api_key, g_free);
-  on_retry_action (NULL, first_target, NULL);
+  g_signal_emit_by_name (first, "button-clicked");
   g_assert_null (adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window)));
 
-  /* A newer failure produces a fresh token; the old token stays rejected. */
+  /* Only the newest retry for the same message is valid. */
   app_toast_retry ("Second failure");
-  g_autoptr (GVariant) second_target = g_variant_ref_sink (
-      g_variant_new ("(st)", app->chat->id, app->retry_active));
-  on_retry_action (NULL, first_target, NULL);
+  g_autoptr (AdwToast) older = g_object_ref (app->retry_toast);
+  app_toast_retry ("Latest failure");
+  g_autoptr (AdwToast) latest = g_object_ref (app->retry_toast);
+  g_signal_emit_by_name (older, "button-clicked");
   g_assert_null (adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window)));
 
   /* Deleting the failed prompt leaves an earlier user prompt at the tail; the
-     second toast must not retry that earlier prompt either. */
+     latest toast must not retry that earlier prompt either. */
   GtkWidget *tail = last_message_bubble (app->messages);
   on_delete_message (NULL, tail);
-  on_retry_action (NULL, second_target, NULL);
+  g_signal_emit_by_name (latest, "button-clicked");
   g_assert_null (adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window)));
   teardown ();
@@ -3948,7 +3941,7 @@ malformed_stream (void)
   begin_reply (FALSE);
   run_sse_stream ("data: not json\n\ndata: [DONE]\n\n");
   g_assert_cmpuint (app->chat->messages->len, ==, 3);
-  g_assert_cmpuint (app->retry_active, >, 0);
+  g_assert_nonnull (app->retry_toast);
   teardown ();
 }
 
@@ -4049,7 +4042,7 @@ sse_stream_error_event (gconstpointer data)
   else
     {
       g_assert_cmpuint (app->chat->messages->len, ==, 2);
-      g_assert_cmpuint (app->retry_active, >, 0);
+      g_assert_nonnull (app->retry_toast);
       g_assert_true (widget_contains_label (app->toasts, "rate limited"));
       g_assert_false (
           widget_contains_label (app->toasts, "No response received"));
@@ -4157,6 +4150,7 @@ main (int    argc,
   g_test_add_func ("/app/context/marker", context_marker);
   g_test_add_func ("/app/latest-reminder", latest_reminder_payload);
   g_test_add_func ("/app/image-payload", image_payload);
+  g_test_add_func ("/app/image-encoding-failure", image_encoding_failure);
   g_test_add_func ("/app/image-payload-limits", image_payload_limits);
   g_test_add_func ("/app/image-import", image_import);
   g_test_add_func ("/app/message-whitespace", message_whitespace);

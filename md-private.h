@@ -15,22 +15,6 @@
 
 typedef struct
 {
-  GtkWidget parent_instance;
-} MdHScroll;
-
-typedef GtkWidgetClass MdHScrollClass;
-
-typedef struct
-{
-  GtkWidget     *child;
-  GtkAdjustment *hadjustment;
-
-  int            min_content_width;
-  gboolean       allocating;
-} MdHScrollPrivate;
-
-typedef struct
-{
   GWeakRef      widget;
   gchar        *url;
   GCancellable *cancel;
@@ -134,10 +118,7 @@ typedef struct
                                        widgets during streaming. */
   GPtrArray      *record_link_tags; /* Borrowed; tracks newly created tail
                                        link tags during streaming. */
-  GPtrArray      *reuse_code_cards; /* Borrowed owned-ref pool of tail code
-                                       cards for in-place reuse. */
-  GPtrArray      *reuse_tables;     /* Borrowed owned-ref pool of tail table
-                                       cards for incremental row updates. */
+  GPtrArray      *reuse_cards;      /* Owned refs to detached tail cards. */
   gboolean        continuing_list;
   gboolean        defer_images;
 } MdCtx;
@@ -151,12 +132,9 @@ guint              md_code_buffer_count        (void);
 guint              md_text_view_count          (void);
 
 /* Horizontal scroll container & layout helpers (md-widgets.c). */
-GType              md_hscroll_get_type         (void);
-MdHScrollPrivate  *md_hscroll_get_private      (MdHScroll        *self);
 /* Return a floating GtkWidget taking ownership of child. */
 GtkWidget         *md_hscroll_new              (GtkWidget        *child,
                                                 int               min_width);
-void               md_defer_resize             (GtkWidget        *widget);
 
 /* Code cards (md-widgets.c). */
 /* Return a borrowed GtkSourceLanguage, or NULL. */
@@ -165,12 +143,8 @@ GtkSourceLanguage *md_lookup_language          (const gchar      *lang);
 gchar             *md_code_card_copy_text      (GtkWidget        *button);
 void               md_code_card_set_text       (GtkWidget        *card,
                                                 const gchar      *code,
-                                                gsize             len);
-/* Return a floating code card; buffer_out and copy_out are borrowed. */
-GtkWidget         *md_code_card_create         (const gchar      *lang,
-                                                const gchar      *code,
-                                                GtkSourceBuffer **buffer_out,
-                                                GtkWidget       **copy_out);
+                                                gsize             len,
+                                                gboolean          append_only);
 /* Return a floating code card widget. */
 GtkWidget         *md_code_card                (const gchar      *lang,
                                                 const gchar      *code);
@@ -180,12 +154,6 @@ GtkWidget         *md_take_reusable_code_card  (GPtrArray        *pool,
 
 /* Remote images (md-widgets.c). */
 gboolean           md_image_url_allowed        (const gchar      *url);
-void               md_image_size_prepared      (GdkPixbufLoader  *loader,
-                                                gint              width,
-                                                gint              height,
-                                                gpointer          data);
-/* Return an owned thumbnail GdkPixbuf. */
-GdkPixbuf         *md_image_thumbnail          (GdkPixbuf        *pixbuf);
 gboolean           md_image_timed_out          (gpointer          data);
 void               md_start_image_request      (GtkWidget        *box,
                                                 const gchar      *url);
@@ -210,7 +178,6 @@ GtkWidget         *md_take_reusable_table_card (GPtrArray        *pool,
                                                 guint             cols);
 
 /* MdTextView & rendering context (md-view.c). */
-GType              md_text_view_get_type       (void);
 MdTextViewPrivate *md_text_view_get_private    (MdTextView       *view);
 void               md_text_view_set_cursor     (GtkTextView      *view,
                                                 gboolean          active);
@@ -220,6 +187,8 @@ void               md_line_quote_info          (const GtkTextIter *line_start,
                                                 int               *base_out);
 void               md_push_scope               (MdCtx            *ctx,
                                                 const gchar      *name);
+/* Return an owned rendering context borrowing box. */
+MdCtx              md_ctx_new                  (GtkBox           *box);
 void               md_ctx_clear                (MdCtx            *ctx);
 void               md_parse_into_ctx           (MdCtx            *ctx,
                                                 const gchar      *text,

@@ -30,15 +30,23 @@ stick_stop_smooth (Stick *stick)
   stick->smooth_time = 0;
 }
 
+/* Adjustment signals run synchronously, including during page-size changes. */
+void
+stick_set_value (Stick  *stick,
+                 gdouble value)
+{
+  gboolean setting = stick->setting;
+  stick->setting = TRUE;
+  gtk_adjustment_set_value (stick->adj, value);
+  stick->setting = setting;
+}
+
 static void
 stick_scroll (Stick *stick)
 {
   gdouble bottom = stick_bottom (stick);
-  if (bottom <= 0)
-    return;
-  stick->setting = TRUE;
-  gtk_adjustment_set_value (stick->adj, bottom);
-  stick->setting = FALSE;
+  if (bottom > 0)
+    stick_set_value (stick, bottom);
 }
 
 gboolean
@@ -65,12 +73,7 @@ stick_smooth_step (Stick *stick,
 
   gdouble next = current + diff * (1.0 - exp (-STICK_SMOOTH_RATE * dt));
   gboolean done = target - next < 0.5;
-  if (done)
-    next = target;
-
-  stick->setting = TRUE;
-  gtk_adjustment_set_value (stick->adj, next);
-  stick->setting = FALSE;
+  stick_set_value (stick, done ? target : next);
   return !done;
 }
 
@@ -90,12 +93,6 @@ stick_smooth_tick (GtkWidget     *widget G_GNUC_UNUSED,
 static void
 stick_queue_smooth (Stick *stick)
 {
-  if (app == NULL || app->scroller == NULL ||
-      !gtk_widget_get_mapped (app->scroller))
-    {
-      stick_scroll (stick);
-      return;
-    }
   if (stick->smooth_tick != 0)
     return;
   GdkFrameClock *clock = gtk_widget_get_frame_clock (app->scroller);
@@ -145,7 +142,7 @@ stick_queue_scroll (Stick *stick)
 void
 scroll_bottom (void)
 {
-  stop_preserve_scroll ();
+  cancel_history_scroll ();
   app->chat_stick.follow = TRUE;
   stick_stop_smooth (&app->chat_stick);
   stick_queue_scroll (&app->chat_stick);
@@ -197,11 +194,7 @@ update_chat_bar (GtkAdjustment *adj,
         chat_bar_show ();
       return;
     }
-  if (app->chat_bar_timer)
-    {
-      g_source_remove (app->chat_bar_timer);
-      app->chat_bar_timer = 0;
-    }
+  g_clear_handle_id (&app->chat_bar_timer, g_source_remove);
   gtk_widget_add_css_class (app->chat_bar, "faded");
 }
 
@@ -215,37 +208,41 @@ on_chat_bar_enter (GtkEventControllerMotion *motion G_GNUC_UNUSED,
   chat_bar_show ();
 }
 
-void
-stop_preserve_scroll (void)
+static gboolean
+release_scroll_anchor (gpointer data G_GNUC_UNUSED)
 {
-  if (app == NULL)
-    return;
-  app->preserve_scroll_on_prepend = FALSE;
-  g_clear_handle_id (&app->preserve_scroll_source, g_source_remove);
+  app->preserve_scroll_source = 0;
+  return G_SOURCE_REMOVE;
 }
 
-gboolean
-stop_preserve_scroll_cb (gpointer data G_GNUC_UNUSED)
+/* Keep the same content in view while prepended bubbles settle. */
+void
+preserve_scroll_position (void)
 {
-  if (app != NULL)
-    {
-      app->preserve_scroll_source = 0;
-      app->preserve_scroll_on_prepend = FALSE;
-    }
-  return G_SOURCE_REMOVE;
+  GtkAdjustment *adj = app->chat_stick.adj;
+  app->earlier_anchor_upper = gtk_adjustment_get_upper (adj);
+  app->earlier_anchor_value = gtk_adjustment_get_value (adj);
+  g_clear_handle_id (&app->preserve_scroll_source, g_source_remove);
+  app->preserve_scroll_source =
+      g_timeout_add (200, release_scroll_anchor, NULL);
+}
+
+static ChatSelection *
+chat_selection_state (void)
+{
+  if (app == NULL || app->scroller == NULL)
+    return NULL;
+  GtkWidget *viewport = gtk_scrolled_window_get_child (
+      GTK_SCROLLED_WINDOW (app->scroller));
+  if (viewport == NULL)
+    return NULL;
+  return g_object_get_data (G_OBJECT (viewport), "chat-blank-selection");
 }
 
 static void
 shift_chat_selection_anchor (gdouble delta)
 {
-  if (app == NULL || app->scroller == NULL)
-    return;
-  GtkWidget *viewport = gtk_scrolled_window_get_child (
-      GTK_SCROLLED_WINDOW (app->scroller));
-  if (viewport == NULL)
-    return;
-  ChatSelection *state = g_object_get_data (G_OBJECT (viewport),
-                                            "chat-blank-selection");
+  ChatSelection *state = chat_selection_state ();
   if (state != NULL && state->active)
     {
       state->anchor.y += (float) delta;
@@ -258,15 +255,13 @@ on_content_changed (GtkAdjustment *adj)
 {
   if (app == NULL || app->closing)
     return;
-  if (app->preserve_scroll_on_prepend)
+  if (app->preserve_scroll_source != 0)
     {
       gdouble upper = gtk_adjustment_get_upper (adj);
       gdouble delta = upper - app->earlier_anchor_upper;
       if (delta > 0.5)
         {
-          app->chat_stick.setting = TRUE;
-          gtk_adjustment_set_value (adj, app->earlier_anchor_value + delta);
-          app->chat_stick.setting = FALSE;
+          stick_set_value (&app->chat_stick, app->earlier_anchor_value + delta);
           app->earlier_anchor_upper = upper;
           app->earlier_anchor_value = gtk_adjustment_get_value (adj);
           shift_chat_selection_anchor (delta);
@@ -299,16 +294,13 @@ on_value_changed (GtkAdjustment *adj)
 {
   if (app == NULL || app->closing)
     return;
-  if (!app->chat_stick.setting && app->preserve_scroll_on_prepend)
-    stop_preserve_scroll ();
   update_chat_bar (adj, !app->chat_stick.setting);
+  if (app->chat_stick.setting)
+    return;
+  g_clear_handle_id (&app->preserve_scroll_source, g_source_remove);
   stick_on_value_changed (&app->chat_stick);
-  if (!app->chat_stick.setting && !app->chat_stick.follow &&
-      !app->preserve_scroll_on_prepend && app->rendered_from > 0 &&
-      gtk_adjustment_get_value (adj) < 320.0)
-    {
-      queue_earlier_messages ();
-    }
+  if (!app->chat_stick.follow && gtk_adjustment_get_value (adj) < 320.0)
+    queue_earlier_messages ();
 }
 
 /* GTK multiplies macOS trackpad deltas by 2.5 and leaks compressed stop events
@@ -645,13 +637,6 @@ on_macos_click_guard_event (GtkEventControllerLegacy *controller G_GNUC_UNUSED,
 }
 
 static void
-on_macos_click_guard_unmap (GtkWidget       *widget G_GNUC_UNUSED,
-                            MacosClickGuard *guard)
-{
-  macos_click_guard_reset (guard);
-}
-
-static void
 on_macos_click_guard_active (GObject         *window,
                              GParamSpec      *pspec G_GNUC_UNUSED,
                              MacosClickGuard *guard)
@@ -675,8 +660,8 @@ attach_macos_click_guard (GtkWidget *widget)
                     G_CALLBACK (on_macos_click_guard_event), guard);
   gtk_widget_add_controller (widget, controller);
 
-  g_signal_connect (widget, "unmap", G_CALLBACK (on_macos_click_guard_unmap),
-                    guard);
+  g_signal_connect_swapped (widget, "unmap",
+                            G_CALLBACK (macos_click_guard_reset), guard);
   if (GTK_IS_WINDOW (widget))
     {
       g_signal_connect (widget, "notify::is-active",
@@ -1421,30 +1406,6 @@ on_chat_drag_update (GtkGestureDrag *gesture,
 }
 
 static void
-on_chat_drag_end (GtkGestureDrag *gesture G_GNUC_UNUSED,
-                  double          offset_x G_GNUC_UNUSED,
-                  double          offset_y G_GNUC_UNUSED,
-                  ChatSelection  *state)
-{
-  chat_selection_reset (state);
-}
-
-static void
-on_chat_drag_cancel (GtkGesture       *gesture G_GNUC_UNUSED,
-                     GdkEventSequence *sequence G_GNUC_UNUSED,
-                     ChatSelection    *state)
-{
-  chat_selection_reset (state);
-}
-
-static void
-on_chat_selection_unmap (GtkWidget     *widget G_GNUC_UNUSED,
-                         ChatSelection *state)
-{
-  chat_selection_reset (state);
-}
-
-static void
 chat_selection_free (gpointer data)
 {
   ChatSelection *state = data;
@@ -1462,16 +1423,18 @@ attach_chat_blank_selection (GtkWidget *viewport,
   state->messages = messages;
   g_weak_ref_init (&state->target, NULL);
 
-  g_signal_connect (viewport, "unmap", G_CALLBACK (on_chat_selection_unmap),
-                    state);
+  g_signal_connect_swapped (viewport, "unmap",
+                            G_CALLBACK (chat_selection_reset), state);
 
   GtkGesture *drag = gtk_gesture_drag_new ();
   gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (drag), GDK_BUTTON_PRIMARY);
   g_signal_connect (drag, "drag-begin", G_CALLBACK (on_chat_drag_begin), state);
   g_signal_connect (drag, "drag-update", G_CALLBACK (on_chat_drag_update),
                     state);
-  g_signal_connect (drag, "drag-end", G_CALLBACK (on_chat_drag_end), state);
-  g_signal_connect (drag, "cancel", G_CALLBACK (on_chat_drag_cancel), state);
+  g_signal_connect_swapped (drag, "drag-end", G_CALLBACK (chat_selection_reset),
+                            state);
+  g_signal_connect_swapped (drag, "cancel", G_CALLBACK (chat_selection_reset),
+                            state);
   gtk_widget_add_controller (viewport, GTK_EVENT_CONTROLLER (drag));
 
   g_object_set_data_full (G_OBJECT (viewport), "chat-blank-selection", state,
@@ -1481,14 +1444,7 @@ attach_chat_blank_selection (GtkWidget *viewport,
 void
 invalidate_chat_gap_targets (void)
 {
-  if (app == NULL || app->scroller == NULL)
-    return;
-  GtkWidget *viewport =
-      gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (app->scroller));
-  if (viewport == NULL)
-    return;
-  ChatSelection *state =
-      g_object_get_data (G_OBJECT (viewport), "chat-blank-selection");
+  ChatSelection *state = chat_selection_state ();
   if (state != NULL)
     g_clear_pointer (&state->gap_targets, g_array_unref);
 }
@@ -1570,26 +1526,21 @@ update_send_state (void)
    After a geometry change, correct it over several frames and pull the
    page-size of both scrolled areas back to the real visible height. */
 static void
-clamp_adjustment (GtkAdjustment *adj)
+sync_one_scroller (Stick *stick,
+                   int    viewport)
 {
-  gdouble max =
-      gtk_adjustment_get_upper (adj) - gtk_adjustment_get_page_size (adj);
-  if (max > 0 && gtk_adjustment_get_value (adj) > max)
-    gtk_adjustment_set_value (adj, max);
-}
-
-static void
-sync_one_scroller (GtkScrolledWindow *scroller,
-                   int                viewport)
-{
-  GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment (scroller);
+  GtkAdjustment *adj = stick->adj;
   if (viewport <= 0 ||
       ABS (gtk_adjustment_get_page_size (adj) - viewport) < 0.5)
     {
       return;
     }
+  stick->setting = TRUE;
   gtk_adjustment_set_page_size (adj, viewport);
-  clamp_adjustment (adj);
+  gdouble bottom = stick_bottom (stick);
+  if (bottom > 0 && gtk_adjustment_get_value (adj) > bottom)
+    gtk_adjustment_set_value (adj, bottom);
+  stick->setting = FALSE;
 }
 
 /* Correct page-size and invalidate the whole message area subtree once: a
@@ -1600,21 +1551,8 @@ sync_one_scroller (GtkScrolledWindow *scroller,
 static void
 sync_geometry_now (void)
 {
-  if (app == NULL || app->closing || app->input_frame == NULL ||
-      app->scroller == NULL)
-    {
-      return;
-    }
-
-  app->input_stick.setting = TRUE;
-  sync_one_scroller (GTK_SCROLLED_WINDOW (app->input_frame),
-                     gtk_widget_get_height (app->input));
-  app->input_stick.setting = FALSE;
-
-  app->chat_stick.setting = TRUE;
-  sync_one_scroller (GTK_SCROLLED_WINDOW (app->scroller),
-                     gtk_widget_get_height (app->scroller));
-  app->chat_stick.setting = FALSE;
+  sync_one_scroller (&app->input_stick, gtk_widget_get_height (app->input));
+  sync_one_scroller (&app->chat_stick, gtk_widget_get_height (app->scroller));
 
   for (GtkWidget *msg = gtk_widget_get_first_child (app->messages); msg != NULL;
        msg = gtk_widget_get_next_sibling (msg))
@@ -1630,12 +1568,6 @@ geometry_sync_tick (GtkWidget     *widget G_GNUC_UNUSED,
                     GdkFrameClock *clock G_GNUC_UNUSED,
                     gpointer       data G_GNUC_UNUSED)
 {
-  if (app == NULL || app->closing)
-    {
-      if (app != NULL)
-        app->sync_tick = app->sync_frames_left = 0;
-      return G_SOURCE_REMOVE;
-    }
   sync_geometry_now ();
 
   if (--app->sync_frames_left)
@@ -1647,11 +1579,8 @@ geometry_sync_tick (GtkWidget     *widget G_GNUC_UNUSED,
 static gboolean
 geometry_sync_retry_cb (gpointer data G_GNUC_UNUSED)
 {
-  if (app == NULL)
-    return G_SOURCE_REMOVE;
   app->sync_retry_timer = 0;
-  if (!app->closing)
-    sync_geometry_now ();
+  sync_geometry_now ();
   return G_SOURCE_REMOVE;
 }
 
@@ -1662,11 +1591,10 @@ schedule_geometry_sync (void)
     return;
   /* Keep a delayed fallback pass in case GTK finishes laying out after the
      three immediate frame ticks. */
-  if (app->sync_retry_timer)
-    g_source_remove (app->sync_retry_timer);
+  g_clear_handle_id (&app->sync_retry_timer, g_source_remove);
   app->sync_retry_timer = g_timeout_add (250, geometry_sync_retry_cb, NULL);
 
-  if (app->sync_frames_left)
+  if (app->sync_tick != 0)
     return;
   app->sync_frames_left = 3;
   app->sync_tick =
@@ -1676,31 +1604,21 @@ schedule_geometry_sync (void)
 static gboolean
 fit_input_height_retry (gpointer data G_GNUC_UNUSED)
 {
-  if (app == NULL)
-    return G_SOURCE_REMOVE;
   app->fit_retry_timer = 0;
-  if (!app->closing && fit_input_height ())
+  if (fit_input_height ())
     schedule_geometry_sync ();
   return G_SOURCE_REMOVE;
 }
 
-/* After a multi-line paste, the text view layout updates only on the next
-   frame. Measuring at once returns the old height, so measure from an idle
-   callback. */
+/* Multi-line pastes can leave GtkTextView reporting its previous height.
+   Measure once at idle and once more after layout settles. */
 static gboolean
 fit_input_height_idle (gpointer data G_GNUC_UNUSED)
 {
-  if (app == NULL)
-    return G_SOURCE_REMOVE;
   app->fit_source = 0;
-  if (app->closing)
-    return G_SOURCE_REMOVE;
   if (fit_input_height ())
     schedule_geometry_sync ();
-  /* A paste inserts a whole block, so this frame may still measure the old
-     height; measure again after the layout settles. */
-  if (app->fit_retry_timer)
-    g_source_remove (app->fit_retry_timer);
+  g_clear_handle_id (&app->fit_retry_timer, g_source_remove);
   app->fit_retry_timer = g_timeout_add (120, fit_input_height_retry, NULL);
   return G_SOURCE_REMOVE;
 }

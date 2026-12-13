@@ -26,11 +26,9 @@ image_path_in_dir (const gchar *dir,
 gchar *
 image_path (const gchar *id)
 {
-  if (id == NULL || !g_uuid_string_is_valid (id))
-    return NULL;
   g_autofree gchar *session = store_session_path ();
   g_autofree gchar *dir = store_image_dir (session);
-  return g_build_filename (dir, id, NULL);
+  return image_path_in_dir (dir, id);
 }
 
 /* Return the owned bytes, bounded independently of the source file size. */
@@ -42,61 +40,7 @@ read_image_bytes (GFile         *file,
   g_autoptr (GFileInputStream) stream = g_file_read (file, cancellable, error);
   if (stream == NULL)
     return NULL;
-  g_autoptr (GByteArray) data = g_byte_array_new ();
-  guint8 buffer[16384];
-  gssize count;
-  while ((count = g_input_stream_read (G_INPUT_STREAM (stream), buffer,
-                                       sizeof buffer, cancellable, error)) > 0)
-    {
-      if (data->len + (gsize) count > IMAGE_MAX_SIZE)
-        {
-          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-                               _ ("Image exceeds the 8 MiB limit"));
-          return NULL;
-        }
-      g_byte_array_append (data, buffer, (guint) count);
-    }
-  if (count < 0)
-    return NULL;
-  return g_byte_array_free_to_bytes (g_steal_pointer (&data));
-}
-
-static gboolean
-image_dimensions_valid (gint width,
-                        gint height)
-{
-  return width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
-         (gint64) width * height <= 16000000;
-}
-
-typedef struct
-{
-  gint     longest_side;
-  gboolean invalid;
-} ImageDimensions;
-
-static void
-image_size_prepared (GdkPixbufLoader *loader,
-                     gint             width,
-                     gint             height,
-                     gpointer         data)
-{
-  ImageDimensions *dimensions = data;
-  dimensions->longest_side = MAX (width, height);
-  dimensions->invalid = !image_dimensions_valid (width, height);
-  if (dimensions->invalid)
-    {
-      /* GdkPixbufLoader cannot abort inside size-prepared; shrink to 1x1 to
-         avoid allocating the full oversized bitmap before rejecting it. */
-      gdk_pixbuf_loader_set_size (loader, 1, 1);
-    }
-  else if (width > 320 || height > 240)
-    {
-      /* Decode a small preview, not the original-sized bitmap. */
-      gdouble scale = MIN (320.0 / width, 240.0 / height);
-      gdk_pixbuf_loader_set_size (loader, MAX (1, (gint) (width * scale)),
-                                  MAX (1, (gint) (height * scale)));
-    }
+  return image_read_stream (G_INPUT_STREAM (stream), cancellable, error);
 }
 
 typedef struct
@@ -112,24 +56,6 @@ static const ImageFormat SUPPORTED_IMAGE_FORMATS[] = {
   { "webp", "image/webp" },
 };
 
-gboolean
-image_format_available (const gchar *name)
-{
-  if (name == NULL || !*name)
-    return FALSE;
-  g_autoptr (GSList) formats = gdk_pixbuf_get_formats ();
-  for (GSList *l = formats; l != NULL; l = l->next)
-    {
-      GdkPixbufFormat *format = l->data;
-      if (gdk_pixbuf_format_is_disabled (format))
-        continue;
-      g_autofree gchar *format_name = gdk_pixbuf_format_get_name (format);
-      if (g_strcmp0 (format_name, name) == 0)
-        return TRUE;
-    }
-  return FALSE;
-}
-
 GtkFileFilter *
 image_file_filter_new (void)
 {
@@ -143,125 +69,80 @@ image_file_filter_new (void)
   return filter;
 }
 
-/* Return an owned preview and optionally the borrowed MIME type and the
-   longest side before scaling. */
-GdkPixbuf *
-decode_image (GBytes       *bytes,
-              const gchar **mime,
-              gint         *longest_side,
-              GError      **error)
+/* The main thread maintains separate budgets for textures and metadata. */
+typedef struct
 {
-  gsize length;
-  const guint8 *data = g_bytes_get_data (bytes, &length);
-  const gchar *expected = NULL, *type = NULL;
-  if (length >= 8 && memcmp (data, "\x89PNG\r\n\x1a\n", 8) == 0)
-    {
-      expected = "png";
-      type = "image/png";
-    }
-  else if (length >= 3 && memcmp (data, "\xff\xd8\xff", 3) == 0)
-    {
-      expected = "jpeg";
-      type = "image/jpeg";
-    }
-  else if (length >= 6 && (memcmp (data, "GIF87a", 6) == 0 ||
-                           memcmp (data, "GIF89a", 6) == 0))
-    {
-      expected = "gif";
-      type = "image/gif";
-    }
-  else if (length >= 12 && memcmp (data, "RIFF", 4) == 0 &&
-           memcmp (data + 8, "WEBP", 4) == 0)
-    {
-      expected = "webp";
-      type = "image/webp";
-    }
-  if (expected == NULL || !image_format_available (expected))
-    {
-      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                           _ ("Unsupported image format"));
-      return NULL;
-    }
-  g_autoptr (GdkPixbufLoader) loader = gdk_pixbuf_loader_new ();
-  ImageDimensions dimensions = { 0 };
-  g_signal_connect (loader, "size-prepared", G_CALLBACK (image_size_prepared),
-                    &dimensions);
-  gboolean written = gdk_pixbuf_loader_write (loader, data, length, error);
-  g_autoptr (GError) close_error = NULL;
-  gboolean closed = gdk_pixbuf_loader_close (loader, &close_error);
-  if (!written)
-    return NULL;
-  if (!closed)
-    {
-      g_propagate_error (error, g_steal_pointer (&close_error));
-      return NULL;
-    }
-  if (dimensions.invalid)
-    {
-      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                           _ ("Image dimensions are too large"));
-      return NULL;
-    }
-  GdkPixbufFormat *format = gdk_pixbuf_loader_get_format (loader);
-  g_autofree gchar *name = format != NULL
-                               ? gdk_pixbuf_format_get_name (format)
-                               : NULL;
-  GdkPixbuf *pixbuf = gdk_pixbuf_loader_get_pixbuf (loader);
-  if (pixbuf == NULL || g_strcmp0 (name, expected) != 0)
-    {
-      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                           _ ("Unsupported image format"));
-      return NULL;
-    }
-  if (mime != NULL)
-    *mime = type;
-  if (longest_side != NULL)
-    *longest_side = dimensions.longest_side;
-  return g_object_ref (pixbuf);
-}
-
-#define IMAGE_TEXTURE_CACHE_MAX 64
-#define IMAGE_META_CACHE_MAX 256
+  GHashTable *entries;
+  GQueue      lru;
+  guint       limit;
+} ImageCache;
 
 typedef struct
 {
   gchar       *key;
-  GdkTexture  *texture;
+  GList       *link; /* Borrowed queue node. */
   goffset      file_size;
   gint64       mtime;
-  GList       *link; /* Borrowed node inside image_texture_lru. */
-} ImageTextureEntry;
-
-typedef struct
-{
-  gchar       *path;
+  GdkTexture  *texture;
   const gchar *mime;
   gint         longest_side;
-  goffset      file_size;
-  gint64       mtime;
-  GList       *link; /* Borrowed node inside image_meta_lru. */
-} ImageMetaEntry;
+} ImageEntry;
 
-static GHashTable *image_texture_cache;
-static GQueue      image_texture_lru = G_QUEUE_INIT;
-static GHashTable *image_meta_cache;
-static GQueue      image_meta_lru = G_QUEUE_INIT;
+static ImageCache textures = { .limit = 64 };
+static ImageCache metadata = { .limit = 256 };
 
 static void
-image_texture_entry_free (gpointer data)
+image_entry_free (gpointer data)
 {
-  ImageTextureEntry *entry = data;
+  ImageEntry *entry = data;
   g_free (entry->key);
   g_clear_object (&entry->texture);
   g_free (entry);
 }
 
-static void
-image_meta_entry_free (gpointer data)
+static ImageEntry *
+cache_lookup (ImageCache  *cache,
+              const gchar *key)
 {
-  ImageMetaEntry *entry = data;
-  g_free (entry->path);
-  g_free (entry);
+  if (cache->entries == NULL || key == NULL)
+    return NULL;
+  ImageEntry *entry = g_hash_table_lookup (cache->entries, key);
+  if (entry != NULL)
+    {
+      g_queue_unlink (&cache->lru, entry->link);
+      g_queue_push_head_link (&cache->lru, entry->link);
+    }
+  return entry;
+}
+
+static ImageEntry *
+cache_put (ImageCache  *cache,
+           const gchar *key,
+           goffset      file_size,
+           gint64       mtime)
+{
+  if (cache->entries == NULL)
+    {
+      cache->entries = g_hash_table_new_full (g_str_hash, g_str_equal, NULL,
+                                              image_entry_free);
+    }
+  ImageEntry *entry = cache_lookup (cache, key);
+  if (entry == NULL)
+    {
+      if (cache->lru.length == cache->limit)
+        {
+          ImageEntry *oldest = g_queue_pop_tail (&cache->lru);
+          g_hash_table_remove (cache->entries, oldest->key);
+        }
+      entry = g_new0 (ImageEntry, 1);
+      entry->key = g_strdup (key);
+      g_queue_push_head (&cache->lru, entry);
+      entry->link = cache->lru.head;
+      g_hash_table_insert (cache->entries, entry->key, entry);
+    }
+  entry->file_size = file_size;
+  entry->mtime = mtime;
+  return entry;
 }
 
 gboolean
@@ -282,19 +163,15 @@ image_texture_cache_get (const gchar *key,
                          goffset      file_size,
                          gint64       mtime)
 {
-  if (key == NULL || image_texture_cache == NULL)
-    return NULL;
-  ImageTextureEntry *entry = g_hash_table_lookup (image_texture_cache, key);
+  ImageEntry *entry = cache_lookup (&textures, key);
   if (entry == NULL)
     return NULL;
   if (entry->file_size != file_size || entry->mtime != mtime)
     {
-      g_queue_delete_link (&image_texture_lru, entry->link);
-      g_hash_table_remove (image_texture_cache, key);
+      g_queue_delete_link (&textures.lru, entry->link);
+      g_hash_table_remove (textures.entries, key);
       return NULL;
     }
-  g_queue_unlink (&image_texture_lru, entry->link);
-  g_queue_push_head_link (&image_texture_lru, entry->link);
   return g_object_ref (entry->texture);
 }
 
@@ -306,30 +183,8 @@ image_texture_cache_put (const gchar *key,
 {
   if (key == NULL || texture == NULL)
     return;
-  if (image_texture_cache == NULL)
-    {
-      image_texture_cache = g_hash_table_new_full (
-          g_str_hash, g_str_equal, NULL, image_texture_entry_free);
-    }
-  ImageTextureEntry *existing = g_hash_table_lookup (image_texture_cache, key);
-  if (existing != NULL)
-    {
-      g_queue_delete_link (&image_texture_lru, existing->link);
-      g_hash_table_remove (image_texture_cache, key);
-    }
-  while (image_texture_lru.length >= IMAGE_TEXTURE_CACHE_MAX)
-    {
-      ImageTextureEntry *oldest = g_queue_pop_tail (&image_texture_lru);
-      g_hash_table_remove (image_texture_cache, oldest->key);
-    }
-  ImageTextureEntry *entry = g_new0 (ImageTextureEntry, 1);
-  entry->key = g_strdup (key);
-  entry->texture = g_object_ref (texture);
-  entry->file_size = file_size;
-  entry->mtime = mtime;
-  g_queue_push_head (&image_texture_lru, entry);
-  entry->link = image_texture_lru.head;
-  g_hash_table_insert (image_texture_cache, entry->key, entry);
+  ImageEntry *entry = cache_put (&textures, key, file_size, mtime);
+  g_set_object (&entry->texture, texture);
 }
 
 void
@@ -341,31 +196,9 @@ image_meta_cache_put (const gchar *path,
 {
   if (path == NULL || mime == NULL)
     return;
-  if (image_meta_cache == NULL)
-    {
-      image_meta_cache = g_hash_table_new_full (
-          g_str_hash, g_str_equal, NULL, image_meta_entry_free);
-    }
-  ImageMetaEntry *existing = g_hash_table_lookup (image_meta_cache, path);
-  if (existing != NULL)
-    {
-      g_queue_delete_link (&image_meta_lru, existing->link);
-      g_hash_table_remove (image_meta_cache, path);
-    }
-  while (image_meta_lru.length >= IMAGE_META_CACHE_MAX)
-    {
-      ImageMetaEntry *oldest = g_queue_pop_tail (&image_meta_lru);
-      g_hash_table_remove (image_meta_cache, oldest->path);
-    }
-  ImageMetaEntry *entry = g_new0 (ImageMetaEntry, 1);
-  entry->path = g_strdup (path);
+  ImageEntry *entry = cache_put (&metadata, path, file_size, mtime);
   entry->mime = mime;
   entry->longest_side = longest_side;
-  entry->file_size = file_size;
-  entry->mtime = mtime;
-  g_queue_push_head (&image_meta_lru, entry);
-  entry->link = image_meta_lru.head;
-  g_hash_table_insert (image_meta_cache, entry->path, entry);
 }
 
 gboolean
@@ -375,13 +208,9 @@ image_meta_cache_lookup (const gchar  *path,
                          goffset      *file_size_out,
                          gint64       *mtime_out)
 {
-  if (path == NULL || image_meta_cache == NULL)
-    return FALSE;
-  ImageMetaEntry *entry = g_hash_table_lookup (image_meta_cache, path);
+  ImageEntry *entry = cache_lookup (&metadata, path);
   if (entry == NULL)
     return FALSE;
-  g_queue_unlink (&image_meta_lru, entry->link);
-  g_queue_push_head_link (&image_meta_lru, entry->link);
   *mime_out = entry->mime;
   *longest_side_out = entry->longest_side;
   *file_size_out = entry->file_size;
@@ -392,10 +221,10 @@ image_meta_cache_lookup (const gchar  *path,
 void
 clear_image_caches (void)
 {
-  g_queue_clear (&image_texture_lru);
-  g_clear_pointer (&image_texture_cache, g_hash_table_unref);
-  g_queue_clear (&image_meta_lru);
-  g_clear_pointer (&image_meta_cache, g_hash_table_unref);
+  g_queue_clear (&textures.lru);
+  g_clear_pointer (&textures.entries, g_hash_table_unref);
+  g_queue_clear (&metadata.lru);
+  g_clear_pointer (&metadata.entries, g_hash_table_unref);
 }
 
 /* Textures are immutable. Only the main thread updates the shared caches. */
@@ -416,13 +245,7 @@ preview_texture (GdkPixbuf *pixbuf,
                                         GDK_INTERP_BILINEAR);
       pixbuf = scaled;
     }
-  g_autoptr (GBytes) pixels = gdk_pixbuf_read_pixel_bytes (pixbuf);
-  GdkMemoryFormat format = gdk_pixbuf_get_has_alpha (pixbuf)
-                               ? GDK_MEMORY_R8G8B8A8
-                               : GDK_MEMORY_R8G8B8;
-  return gdk_memory_texture_new (
-      gdk_pixbuf_get_width (pixbuf), gdk_pixbuf_get_height (pixbuf), format,
-      pixels, gdk_pixbuf_get_rowstride (pixbuf));
+  return image_texture (pixbuf);
 }
 
 typedef struct
@@ -447,13 +270,6 @@ preview_free (gpointer data)
 }
 
 static void
-preview_cancel (gpointer data)
-{
-  g_cancellable_cancel (data);
-  g_object_unref (data);
-}
-
-static void
 preview_thread (GTask        *task,
                 gpointer      source G_GNUC_UNUSED,
                 gpointer      data,
@@ -463,23 +279,17 @@ preview_thread (GTask        *task,
   if (g_task_return_error_if_cancelled (task))
     return;
   g_autoptr (GFile) file = g_file_new_for_path (preview->path);
-  g_autoptr (GError) error = NULL;
-  g_autoptr (GBytes) bytes = read_image_bytes (file, cancel, &error);
+  g_autoptr (GBytes) bytes = read_image_bytes (file, cancel, NULL);
   g_autoptr (GdkPixbuf) pixbuf = NULL;
   if (bytes != NULL)
     {
-      pixbuf = decode_image (bytes, &preview->mime, &preview->longest_side,
-                             &error);
+      pixbuf = decode_image (bytes, IMAGE_ATTACHMENT, &preview->mime,
+                             &preview->longest_side, NULL);
     }
-  if (pixbuf == NULL)
-    {
-      g_task_return_error (task, g_steal_pointer (&error));
-    }
-  else
-    {
-      GdkTexture *texture = preview_texture (pixbuf, preview->thumbnail);
-      g_task_return_pointer (task, texture, g_object_unref);
-    }
+  GdkTexture *texture = pixbuf != NULL
+                            ? preview_texture (pixbuf, preview->thumbnail)
+                            : NULL;
+  g_task_return_pointer (task, texture, g_object_unref);
 }
 
 static GtkWidget *
@@ -562,7 +372,7 @@ image_widget (const gchar *id,
   preview->mtime = mtime;
   GCancellable *cancel = g_cancellable_new ();
   g_object_set_data_full (G_OBJECT (box), "preview-cancel", cancel,
-                          preview_cancel);
+                          image_cancel);
   g_autoptr (GTask) task = g_task_new (NULL, cancel, preview_done, NULL);
   g_task_set_task_data (task, preview, preview_free);
   g_task_run_in_thread (task, preview_thread);
@@ -587,18 +397,13 @@ image_pick_new (void)
   ImagePick *pick = g_new0 (ImagePick, 1);
   pick->cancel = g_object_ref (app->image_cancel);
   pick->thumbnails = g_ptr_array_new_with_free_func (g_object_unref);
-  return pick;
-}
-
-static void
-image_pick_hold (ImagePick *pick)
-{
   GApplication *gapp = g_application_get_default ();
   if (gapp != NULL)
     {
       g_application_hold (gapp);
       pick->held_app = g_object_ref (gapp);
     }
+  return pick;
 }
 
 static gboolean
@@ -611,6 +416,8 @@ image_pick_current (ImagePick *pick)
 static void
 image_pick_free (ImagePick *pick)
 {
+  if (app != NULL && app->image_cancel == pick->cancel)
+    g_clear_object (&app->image_cancel);
   if (pick->held_app != NULL)
     {
       g_application_release (pick->held_app);
@@ -622,17 +429,7 @@ image_pick_free (ImagePick *pick)
   g_free (pick);
 }
 
-static void
-image_pick_finished (ImagePick *pick)
-{
-  if (app != NULL && app->image_cancel == pick->cancel)
-    g_clear_object (&app->image_cancel);
-  if (pick->held_app != NULL)
-    {
-      g_application_release (pick->held_app);
-      g_clear_object (&pick->held_app);
-    }
-}
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (ImagePick, image_pick_free)
 
 /* Return an owned UUID after storing a private copy. */
 gchar *
@@ -641,13 +438,8 @@ save_image_bytes (GBytes        *bytes,
                   GPtrArray     *thumbnails,
                   GError       **error)
 {
-  if (g_bytes_get_size (bytes) > IMAGE_MAX_SIZE)
-    {
-      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-                           _ ("Image exceeds the 8 MiB limit"));
-      return NULL;
-    }
-  g_autoptr (GdkPixbuf) preview = decode_image (bytes, NULL, NULL, error);
+  g_autoptr (GdkPixbuf) preview =
+      decode_image (bytes, IMAGE_ATTACHMENT, NULL, NULL, error);
   if (preview == NULL)
     return NULL;
   if (g_cancellable_set_error_if_cancelled (cancellable, error))
@@ -737,22 +529,18 @@ import_image_thread (GTask        *task,
 static void
 import_image_done (GObject      *source G_GNUC_UNUSED,
                    GAsyncResult *result,
-                   gpointer      data G_GNUC_UNUSED)
+                   gpointer      data)
 {
   GTask *task = G_TASK (result);
-  ImagePick *pick = g_task_get_task_data (task);
+  g_autoptr (ImagePick) pick = data;
   g_autoptr (GError) error = NULL;
   g_autoptr (GPtrArray) ids = g_task_propagate_pointer (task, &error);
   gboolean current = !app->busy && image_pick_current (pick);
   if (ids != NULL && current)
     {
-      GPtrArray **images = current_images ();
-      if (*images == NULL)
-        *images = g_ptr_array_new_with_free_func (g_free);
       for (guint i = 0; i < ids->len; i++)
         {
           const gchar *id = g_ptr_array_index (ids, i);
-          g_ptr_array_add (*images, g_strdup (id));
           g_autofree gchar *path = image_path (id);
           goffset size;
           gint64 mtime;
@@ -763,6 +551,11 @@ import_image_done (GObject      *source G_GNUC_UNUSED,
               image_texture_cache_put (key, texture, size, mtime);
             }
         }
+      GPtrArray **images = current_images ();
+      if (*images == NULL)
+        *images = g_steal_pointer (&ids);
+      else
+        g_ptr_array_extend_and_steal (*images, g_steal_pointer (&ids));
       app->chat->dirty = TRUE;
       refresh_images ();
       save_session ();
@@ -775,86 +568,6 @@ import_image_done (GObject      *source G_GNUC_UNUSED,
     {
       app_toast (error->message);
     }
-  image_pick_finished (pick);
-}
-
-/* Consume pick; the task holds its own reference to the supplied files. */
-static void
-start_file_import (GPtrArray *files,
-                   ImagePick *pick)
-{
-  GPtrArray *images = *current_images ();
-  guint count = images != NULL ? images->len : 0;
-  if (count >= REQUEST_MAX_IMAGES || files->len > REQUEST_MAX_IMAGES - count)
-    {
-      app_toast (_ ("A request can contain at most 600 images"));
-      image_pick_finished (pick);
-      image_pick_free (pick);
-      return;
-    }
-  pick->files = g_ptr_array_ref (files);
-  g_autoptr (GTask) task =
-      g_task_new (NULL, pick->cancel, import_image_done, NULL);
-  /* Keep the UUIDs visible when cancellation races with the file write. */
-  g_task_set_check_cancellable (task, FALSE);
-  g_task_set_task_data (task, pick, (GDestroyNotify) image_pick_free);
-  g_task_run_in_thread (task, import_image_thread);
-}
-
-static void
-image_selected (GObject      *source,
-                GAsyncResult *result,
-                gpointer      data)
-{
-  ImagePick *pick = data;
-  g_autoptr (GError) error = NULL;
-  g_autoptr (GListModel) selection = gtk_file_dialog_open_multiple_finish (
-      GTK_FILE_DIALOG (source), result, &error);
-  gboolean current = !app->busy && image_pick_current (pick);
-  if (selection != NULL && current)
-    {
-      g_autoptr (GPtrArray) files =
-          g_ptr_array_new_with_free_func (g_object_unref);
-      for (guint i = 0; i < g_list_model_get_n_items (selection); i++)
-        g_ptr_array_add (files, g_list_model_get_item (selection, i));
-      if (files->len > 0)
-        {
-          start_file_import (files, pick);
-          return;
-        }
-    }
-  if (selection == NULL && current &&
-      !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
-      !g_error_matches (error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED) &&
-      !g_error_matches (error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
-    {
-      app_toast (error->message);
-    }
-  image_pick_finished (pick);
-  image_pick_free (pick);
-}
-
-void
-on_attach_image (GtkButton *button G_GNUC_UNUSED,
-                 gpointer   data G_GNUC_UNUSED)
-{
-  if (app->busy)
-    return;
-  if (app->image_cancel != NULL)
-    {
-      app_toast (_ ("Wait for images to finish loading"));
-      return;
-    }
-  ImagePick *pick = image_pick_new ();
-  g_autoptr (GtkFileDialog) dialog = gtk_file_dialog_new ();
-  gtk_file_dialog_set_title (dialog, _ ("Select images"));
-  g_autoptr (GtkFileFilter) filter = image_file_filter_new ();
-  g_autoptr (GListStore) filters = g_list_store_new (GTK_TYPE_FILE_FILTER);
-  g_list_store_append (filters, filter);
-  gtk_file_dialog_set_filters (dialog, G_LIST_MODEL (filters));
-  image_pick_hold (pick);
-  gtk_file_dialog_open_multiple (dialog, GTK_WINDOW (app->window), pick->cancel,
-                                 image_selected, pick);
 }
 
 static void
@@ -865,7 +578,8 @@ import_texture_thread (GTask        *task,
 {
   GdkTexture *texture = GDK_TEXTURE (source);
   g_autoptr (GError) error = NULL;
-  if (!image_dimensions_valid (gdk_texture_get_width (texture),
+  if (!image_dimensions_valid (IMAGE_ATTACHMENT,
+                               gdk_texture_get_width (texture),
                                gdk_texture_get_height (texture)))
     {
       g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
@@ -900,38 +614,95 @@ import_texture_thread (GTask        *task,
     }
 }
 
+/* Consume pick. The completion callback owns it until the worker returns,
+   so application release and draft updates run on the main thread. */
+static void
+start_image_import (ImagePick  *pick,
+                    GdkTexture *texture)
+{
+  GPtrArray *images = *current_images ();
+  guint count = images != NULL ? images->len : 0;
+  guint added = texture != NULL ? 1 : pick->files->len;
+  if (count >= REQUEST_MAX_IMAGES || added > REQUEST_MAX_IMAGES - count)
+    {
+      app_toast (_ ("A request can contain at most 600 images"));
+      image_pick_free (pick);
+      return;
+    }
+  g_autoptr (GTask) task =
+      g_task_new (texture, pick->cancel, import_image_done, pick);
+  /* Keep the UUIDs visible when cancellation races with the file write. */
+  g_task_set_check_cancellable (task, FALSE);
+  g_task_set_task_data (task, pick, NULL);
+  g_task_run_in_thread (task, texture != NULL ? import_texture_thread
+                                             : import_image_thread);
+}
+
+static void
+image_selected (GObject      *source,
+                GAsyncResult *result,
+                gpointer      data)
+{
+  g_autoptr (ImagePick) pick = data;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GListModel) selection = gtk_file_dialog_open_multiple_finish (
+      GTK_FILE_DIALOG (source), result, &error);
+  if (!image_pick_current (pick) || app->busy)
+    return;
+  if (selection != NULL)
+    {
+      pick->files = g_ptr_array_new_with_free_func (g_object_unref);
+      for (guint i = 0; i < g_list_model_get_n_items (selection); i++)
+        g_ptr_array_add (pick->files, g_list_model_get_item (selection, i));
+      if (pick->files->len > 0)
+        start_image_import (g_steal_pointer (&pick), NULL);
+      return;
+    }
+  if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+      !g_error_matches (error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED) &&
+      !g_error_matches (error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+    {
+      app_toast (error->message);
+    }
+}
+
+void
+on_attach_image (GtkButton *button G_GNUC_UNUSED,
+                 gpointer   data G_GNUC_UNUSED)
+{
+  if (app->busy)
+    return;
+  if (app->image_cancel != NULL)
+    {
+      app_toast (_ ("Wait for images to finish loading"));
+      return;
+    }
+  ImagePick *pick = image_pick_new ();
+  g_autoptr (GtkFileDialog) dialog = gtk_file_dialog_new ();
+  gtk_file_dialog_set_title (dialog, _ ("Select images"));
+  g_autoptr (GtkFileFilter) filter = image_file_filter_new ();
+  g_autoptr (GListStore) filters = g_list_store_new (GTK_TYPE_FILE_FILTER);
+  g_list_store_append (filters, filter);
+  gtk_file_dialog_set_filters (dialog, G_LIST_MODEL (filters));
+  gtk_file_dialog_open_multiple (dialog, GTK_WINDOW (app->window), pick->cancel,
+                                 image_selected, pick);
+}
+
 static void
 clipboard_image_ready (GObject      *source,
                        GAsyncResult *result,
                        gpointer      data)
 {
-  ImagePick *pick = data;
+  g_autoptr (ImagePick) pick = data;
   g_autoptr (GError) error = NULL;
   g_autoptr (GdkTexture) texture = gdk_clipboard_read_texture_finish (
       GDK_CLIPBOARD (source), result, &error);
-  gboolean current = !app->busy && image_pick_current (pick);
-  if (texture == NULL || !current)
-    {
-      if (texture == NULL && current)
-        app_toast (error->message);
-      image_pick_finished (pick);
-      image_pick_free (pick);
-      return;
-    }
-  GPtrArray *images = *current_images ();
-  if (images != NULL && images->len >= REQUEST_MAX_IMAGES)
-    {
-      app_toast (_ ("A request can contain at most 600 images"));
-      image_pick_finished (pick);
-      image_pick_free (pick);
-      return;
-    }
-  g_autoptr (GTask) task =
-      g_task_new (texture, pick->cancel, import_image_done, NULL);
-  /* Keep the UUID visible when cancellation races with the file write. */
-  g_task_set_check_cancellable (task, FALSE);
-  g_task_set_task_data (task, pick, (GDestroyNotify) image_pick_free);
-  g_task_run_in_thread (task, import_texture_thread);
+  if (!image_pick_current (pick) || app->busy)
+    return;
+  if (texture == NULL)
+    app_toast (error->message);
+  else
+    start_image_import (g_steal_pointer (&pick), texture);
 }
 
 static void
@@ -939,17 +710,13 @@ clipboard_files_ready (GObject      *source,
                        GAsyncResult *result,
                        gpointer      data)
 {
-  ImagePick *pick = data;
+  g_autoptr (ImagePick) pick = data;
   GdkClipboard *clipboard = GDK_CLIPBOARD (source);
   g_autoptr (GError) error = NULL;
   const GValue *value = gdk_clipboard_read_value_finish (clipboard, result,
                                                          &error);
   if (!image_pick_current (pick))
-    {
-      image_pick_finished (pick);
-      image_pick_free (pick);
-      return;
-    }
+    return;
   GdkFileList *list = value != NULL ? g_value_get_boxed (value) : NULL;
   g_autoptr (GSList) files =
       list != NULL ? gdk_file_list_get_files (list) : NULL;
@@ -970,13 +737,16 @@ clipboard_files_ready (GObject      *source,
         }
       else if (local_files)
         {
-          start_file_import (local, pick);
+          pick->files = g_steal_pointer (&local);
+          start_image_import (g_steal_pointer (&pick), NULL);
           return;
         }
       else
         {
-          gdk_clipboard_read_texture_async (clipboard, pick->cancel,
-                                            clipboard_image_ready, pick);
+          GCancellable *cancel = pick->cancel;
+          gdk_clipboard_read_texture_async (clipboard, cancel,
+                                            clipboard_image_ready,
+                                            g_steal_pointer (&pick));
           return;
         }
     }
@@ -1000,8 +770,6 @@ clipboard_files_ready (GObject      *source,
           app_toast (_ ("Only local image files can be pasted"));
         }
     }
-  image_pick_finished (pick);
-  image_pick_free (pick);
 }
 
 static gboolean
@@ -1026,7 +794,6 @@ paste_image (GdkClipboard *clipboard)
     }
   ImagePick *pick = image_pick_new ();
   pick->has_texture = texture;
-  image_pick_hold (pick);
   /* Prefer the originals when the clipboard also offers a bitmap. */
   if (files)
     {

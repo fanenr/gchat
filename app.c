@@ -215,17 +215,11 @@ uses_macos_display (void)
 #endif
 }
 
-static gboolean
-uses_command_shortcuts (void)
-{
-  return uses_macos_display ();
-}
-
 /* Return an owned hint formatted with the platform shortcut modifier. */
 static gchar *
 format_shortcut_hint (const gchar *format)
 {
-  return g_strdup_printf (format, uses_command_shortcuts () ? "Cmd" : "Ctrl");
+  return g_strdup_printf (format, uses_macos_display () ? "Cmd" : "Ctrl");
 }
 
 static void
@@ -240,18 +234,15 @@ set_shortcut_tooltip (GtkWidget   *widget,
 static void
 show_window_toast (AdwToast *toast)
 {
-  g_autoptr (AdwToast) owned = toast;
-  if (app == NULL || app->closing || app->toasts == NULL)
-    return;
+  adw_toast_set_use_markup (toast, FALSE);
   if (app->window != NULL &&
       adw_application_window_get_visible_dialog (
           ADW_APPLICATION_WINDOW (app->window)) != NULL)
     {
-      g_queue_push_tail (&app->pending_toasts, g_steal_pointer (&owned));
+      g_queue_push_tail (&app->pending_toasts, toast);
       return;
     }
-  adw_toast_overlay_add_toast (ADW_TOAST_OVERLAY (app->toasts),
-                               g_steal_pointer (&owned));
+  adw_toast_overlay_add_toast (ADW_TOAST_OVERLAY (app->toasts), toast);
 }
 
 static void
@@ -259,73 +250,75 @@ on_visible_dialog_changed (GObject    *window,
                            GParamSpec *pspec G_GNUC_UNUSED,
                            gpointer    data G_GNUC_UNUSED)
 {
-  if (app == NULL || app->closing || app->toasts == NULL ||
-      adw_application_window_get_visible_dialog (
-          ADW_APPLICATION_WINDOW (window)) != NULL)
-    {
-      return;
-    }
+  if (app->closing)
+    return;
   while (!g_queue_is_empty (&app->pending_toasts) &&
          adw_application_window_get_visible_dialog (
              ADW_APPLICATION_WINDOW (window)) == NULL)
     {
-      show_window_toast (g_queue_pop_head (&app->pending_toasts));
+      adw_toast_overlay_add_toast (ADW_TOAST_OVERLAY (app->toasts),
+                                   g_queue_pop_head (&app->pending_toasts));
     }
 }
 
 void
 app_toast (const gchar *msg)
 {
-  if (app == NULL || app->closing || app->toasts == NULL)
-    return;
-  g_autoptr (AdwToast) toast = adw_toast_new (msg);
-  adw_toast_set_use_markup (toast, FALSE);
-  show_window_toast (g_steal_pointer (&toast));
+  if (app != NULL && !app->closing && app->toasts != NULL)
+    show_window_toast (adw_toast_new (msg));
 }
 
 void
 toast_context_compressed (void)
 {
-  if (app == NULL || app->toasts == NULL)
+  if (app == NULL || app->closing || app->toasts == NULL)
     return;
-  g_autoptr (AdwToast) toast =
+  AdwToast *toast =
       adw_toast_new (_ ("Context compressed. Original messages were kept"));
-  adw_toast_set_use_markup (toast, FALSE);
   adw_toast_set_timeout (toast, 8);
-  show_window_toast (g_steal_pointer (&toast));
+  show_window_toast (toast);
 }
 
 void
 invalidate_retry (void)
 {
-  if (app == NULL)
+  g_clear_weak_pointer (&app->retry_toast);
+}
+
+static void
+on_retry_clicked (AdwToast *toast,
+                  gpointer  data G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing || toast != app->retry_toast)
     return;
-  app->retry_active = 0;
-  g_clear_pointer (&app->retry_chat_id, g_free);
-  g_clear_pointer (&app->retry_last, message_unref);
+
+  /* Each session owns distinct messages, even when forked. */
+  GPtrArray *messages = app->chat->messages;
+  Message *last = g_object_get_data (G_OBJECT (toast), "retry-last");
+  if (messages->len > 0 &&
+      g_ptr_array_index (messages, messages->len - 1) == last)
+    {
+      regenerate ();
+    }
 }
 
 /* Add a "Retry" button on failure so the user does not retype the prompt. */
 void
 app_toast_retry (const gchar *msg)
 {
-  if (app == NULL || app->toasts == NULL)
+  if (app == NULL || app->closing || app->toasts == NULL)
     return;
-  app->retry_active = ++app->retry_token;
-  g_free (app->retry_chat_id);
-  app->retry_chat_id = g_strdup (app->chat->id);
-  guint len = app->chat->messages != NULL ? app->chat->messages->len : 0;
-  Message *last = len ? g_ptr_array_index (app->chat->messages, len - 1) : NULL;
-  g_clear_pointer (&app->retry_last, message_unref);
-  app->retry_last = message_ref (last);
-  g_autoptr (AdwToast) toast = adw_toast_new (msg);
-  adw_toast_set_use_markup (toast, FALSE);
+  GPtrArray *messages = app->chat->messages;
+  Message *last = g_ptr_array_index (messages, messages->len - 1);
+  AdwToast *toast = adw_toast_new (msg);
+  g_set_weak_pointer (&app->retry_toast, toast);
+  g_object_set_data_full (G_OBJECT (toast), "retry-last", message_ref (last),
+                          (GDestroyNotify) message_unref);
+  g_signal_connect (toast, "button-clicked", G_CALLBACK (on_retry_clicked),
+                    NULL);
   adw_toast_set_button_label (toast, _ ("Retry"));
-  adw_toast_set_action_name (toast, "win.retry");
-  adw_toast_set_action_target_value (
-      toast, g_variant_new ("(st)", app->chat->id, app->retry_active));
   adw_toast_set_timeout (toast, 8);
-  show_window_toast (g_steal_pointer (&toast));
+  show_window_toast (toast);
 }
 
 /* ---------- sidebar ---------- */
@@ -443,7 +436,7 @@ search_preview (Chat   *chat,
     {
       return g_strdup ("");
     }
-  if (!chat->messages_loaded)
+  if (chat->messages == NULL)
     return NULL;
   for (guint i = 0; i < chat->messages->len; i++)
     {
@@ -479,8 +472,8 @@ on_row_unmap (GtkWidget *row,
 static gboolean
 chat_is_blank (const Chat *chat)
 {
-  guint msg_count = chat->messages_loaded ? chat->messages->len
-                                          : chat->message_count;
+  guint msg_count = chat->messages != NULL ? chat->messages->len
+                                           : chat->message_count;
   return !*chat->title && !chat->pinned && msg_count == 0 && !*chat->draft &&
          chat->draft_images == NULL && chat->system_prompt == NULL;
 }
@@ -918,8 +911,7 @@ static void
 cancel_search (void)
 {
   g_clear_handle_id (&app->search_restart_source, g_source_remove);
-  if (app->search_cancel != NULL)
-    g_cancellable_cancel (app->search_cancel);
+  g_cancellable_cancel (app->search_cancel);
   g_clear_object (&app->search_cancel);
 }
 
@@ -1041,7 +1033,7 @@ rebuild_sidebar (void)
       gchar *preview = search_preview (chat, search->regex);
       if (preview != NULL)
         g_hash_table_insert (search->matches, g_strdup (chat->id), preview);
-      else if (!chat->messages_loaded && chat->message_count > 0)
+      else if (chat->messages == NULL && chat->message_count > 0)
         g_ptr_array_add (search->ids, g_strdup (chat->id));
     }
   const gchar *path = app->db != NULL
@@ -1365,7 +1357,7 @@ on_input_key (GtkEventControllerKey *controller,
     }
   /* GTK 4 on macOS does not implement Cocoa Control-key text navigation or
      kill/yank bindings in GtkTextView. */
-  if (!app->preedit && mods == GDK_CONTROL_MASK && uses_command_shortcuts ())
+  if (!app->preedit && mods == GDK_CONTROL_MASK && uses_macos_display ())
     {
       if (lower == GDK_KEY_k || lower == GDK_KEY_y)
         {
@@ -1481,8 +1473,7 @@ connect_input_buffer (GtkTextBuffer *buffer)
 void
 restore_input (void)
 {
-  if (app->image_cancel != NULL)
-    g_cancellable_cancel (app->image_cancel);
+  g_cancellable_cancel (app->image_cancel);
   g_clear_object (&app->image_cancel);
 
   /* GTK pastes asynchronously into the original buffer. Detach it before
@@ -1521,15 +1512,13 @@ on_frame_width (GObject    *frame G_GNUC_UNUSED,
 
 /* ---------- lifecycle ---------- */
 
-void
+static void
 cancel_ui_updates (void)
 {
   cancel_search ();
   cancel_stream_update ();
-  clear_reflow_timers ();
-  stop_preserve_scroll ();
-  clear_deferred_jump ();
-  g_clear_handle_id (&app->earlier_load_source, g_source_remove);
+  cancel_history_scroll ();
+  g_clear_handle_id (&app->reflow_timer, g_source_remove);
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
   g_clear_handle_id (&app->usage_retry_source, g_source_remove);
   stick_stop_smooth (&app->chat_stick);
@@ -1555,10 +1544,8 @@ on_close (GtkWindow *window G_GNUC_UNUSED,
     return TRUE;
   app->preparing_close = TRUE;
   cancel_search ();
-  if (app->cancel != NULL)
-    g_cancellable_cancel (app->cancel);
-  if (app->image_cancel != NULL)
-    g_cancellable_cancel (app->image_cancel);
+  g_cancellable_cancel (app->cancel);
+  g_cancellable_cancel (app->image_cancel);
   if (app->compacting)
     end_compression ();
   else if (app->encoding)
@@ -1948,31 +1935,6 @@ build_shell (void)
                                       app->toasts);
 }
 
-void
-on_retry_action (GSimpleAction *action G_GNUC_UNUSED,
-                 GVariant      *param,
-                 gpointer       data G_GNUC_UNUSED)
-{
-  /* A toast can outlive its session or failed turn, so require the exact
-     session, toast token, and trailing message from the failure. */
-  if (param == NULL || !g_variant_is_of_type (param, G_VARIANT_TYPE ("(st)")))
-    return;
-  const gchar *chat_id = NULL;
-  guint64 token = 0;
-  g_variant_get (param, "(&st)", &chat_id, &token);
-  if (token == 0 || token != app->retry_active || app->chat == NULL ||
-      !g_str_equal (chat_id, app->chat->id) ||
-      g_strcmp0 (app->retry_chat_id, app->chat->id) != 0)
-    {
-      return;
-    }
-  guint len = app->chat->messages->len;
-  const Message *last =
-      len ? g_ptr_array_index (app->chat->messages, len - 1) : NULL;
-  if (last != NULL && app->retry_last == last)
-    regenerate ();
-}
-
 static void
 on_new_chat_action (GSimpleAction *action G_GNUC_UNUSED,
                     GVariant      *param G_GNUC_UNUSED,
@@ -2025,7 +1987,7 @@ on_stop_action (GSimpleAction *action G_GNUC_UNUSED,
                 GVariant      *param G_GNUC_UNUSED,
                 gpointer       data G_GNUC_UNUSED)
 {
-  if (app->busy && app->cancel != NULL)
+  if (app->busy)
     g_cancellable_cancel (app->cancel);
 }
 
@@ -2052,9 +2014,6 @@ register_actions (GtkApplication *gtk_app)
 {
   const GActionEntry actions[] = {
     { .name = "new-chat", .activate = on_new_chat_action },
-    { .name = "retry",
-      .parameter_type = "(st)",
-      .activate = on_retry_action },
     { .name = "focus-input", .activate = on_focus_input_action },
     { .name = "search", .activate = on_search_action },
     { .name = "settings", .activate = on_settings_action },
@@ -2078,7 +2037,7 @@ register_actions (GtkApplication *gtk_app)
     { "app.quit", "q" },
   };
   /* GTK 4 parses <Primary> as Ctrl, even on macOS. */
-  const gchar *modifier = uses_command_shortcuts () ? "<Meta>" : "<Control>";
+  const gchar *modifier = uses_macos_display () ? "<Meta>" : "<Control>";
   for (guint i = 0; i < G_N_ELEMENTS (shortcuts); i++)
     {
       g_autofree gchar *accel = g_strconcat (modifier, shortcuts[i].key, NULL);
@@ -2146,7 +2105,7 @@ gchat_main (int     argc,
       return 1;
     }
 #endif
-  g_autofree gchar *current_id = NULL;
+  Chat *current = NULL;
   g_autofree gchar *model = NULL;
   g_autofree gchar *effort = NULL;
   g_autofree gchar *path = store_session_path ();
@@ -2159,7 +2118,7 @@ gchat_main (int     argc,
   g_autoptr (sqlite3) db = store_open (path, &error);
   g_autoptr (GPtrArray) chats = NULL;
   if (db != NULL)
-    chats = store_load (db, &current_id, &model, &effort, &error);
+    chats = store_load (db, &current, &model, &effort, &error);
   if (chats == NULL)
     {
       g_printerr (_ ("Unable to open conversation database: %s\n"),
@@ -2180,13 +2139,13 @@ gchat_main (int     argc,
   app->chats = g_steal_pointer (&chats);
   app->model = g_steal_pointer (&model);
   app->effort = g_steal_pointer (&effort);
-  app->auto_title = load_enabled_preference ("auto_title");
-  app->confirm_delete_chat = load_enabled_preference ("confirm_delete_chat");
-  app->web_enabled = load_disabled_preference ("web_enabled");
-  app->latest_reminder = load_disabled_preference ("latest_reminder");
-  app->auto_load_images = load_disabled_preference ("auto_load_images");
+  app->auto_title = load_bool_preference ("auto_title", TRUE);
+  app->confirm_delete_chat = load_bool_preference ("confirm_delete_chat", TRUE);
+  app->web_enabled = load_bool_preference ("web_enabled", FALSE);
+  app->latest_reminder = load_bool_preference ("latest_reminder", FALSE);
+  app->auto_load_images = load_bool_preference ("auto_load_images", FALSE);
   md_set_auto_load_images (app->auto_load_images);
-  app->auto_compact = load_disabled_preference ("auto_compact");
+  app->auto_compact = load_bool_preference ("auto_compact", FALSE);
   app->context_threshold = load_context_threshold ();
   app->context_keep_turns = load_context_keep_turns ();
   app->default_system_prompt = config_get ("default_system_prompt");
@@ -2204,18 +2163,9 @@ gchat_main (int     argc,
       app->effort = g_strdup ("high");
     }
 
-  for (guint i = 0; i < app->chats->len; i++)
-    {
-      Chat *chat = g_ptr_array_index (app->chats, i);
-      if (g_str_equal (chat->id, current_id))
-        {
-          app->chat = chat;
-          break;
-        }
-    }
+  app->chat = current;
   if (app->chat == NULL)
     {
-      g_assert_cmpuint (app->chats->len, ==, 0);
       app->chat = chat_new_empty ();
       g_ptr_array_add (app->chats, app->chat);
     }
@@ -2236,24 +2186,30 @@ gchat_main (int     argc,
   g_signal_connect (gtk_app, "shutdown", G_CALLBACK (on_shutdown), NULL);
 
   int status = g_application_run (G_APPLICATION (gtk_app), argc, argv);
+  if (app->window != NULL && (!app->closing || app->save_failed))
+    status = 1;
+  app_clear ();
+  close (lock);
+  return status;
+}
 
+void
+app_clear (void)
+{
+  app->closing = TRUE;
+  cancel_ui_updates ();
   if (app->window != NULL)
     {
-      if (!app->closing || app->save_failed)
-        status = 1;
-      app->closing = TRUE;
-      cancel_ui_updates ();
       gtk_window_destroy (GTK_WINDOW (app->window));
       cancel_ui_updates ();
       g_clear_object (&app->window);
     }
-  g_clear_object (&gtk_app);
-  g_object_unref (app->session);
+  g_clear_object (&app->session);
   g_clear_object (&app->cancel);
   g_clear_object (&app->image_cancel);
   g_clear_pointer (&app->reply_stream, md_stream_free);
   g_clear_pointer (&app->reply_msg, message_unref);
-  g_clear_pointer (&app->retry_last, message_unref);
+  invalidate_retry ();
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);
   g_clear_pointer (&app->pending_usage, g_ptr_array_unref);
@@ -2267,11 +2223,7 @@ gchat_main (int     argc,
   g_free (app->kill_text);
   g_free (app->reply_title);
   g_free (app->reply_usage_model);
-  g_free (app->retry_chat_id);
   g_queue_clear_full (&app->pending_toasts, g_object_unref);
   clear_image_caches ();
-  g_free (app);
-  app = NULL;
-  close (lock);
-  return status;
+  g_clear_pointer (&app, g_free);
 }

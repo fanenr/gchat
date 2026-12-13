@@ -7,6 +7,7 @@
 #include "md-private.h"
 
 #include "i18n.h"
+#include "image-private.h"
 
 #include <adwaita.h>
 #include <libsoup/soup.h>
@@ -192,15 +193,8 @@ typedef struct
 } HorizontalScroll;
 
 static void
-horizontal_scroll_begin (GtkEventControllerScroll *controller G_GNUC_UNUSED,
+horizontal_scroll_reset (GtkEventControllerScroll *controller G_GNUC_UNUSED,
                          HorizontalScroll         *scroll)
-{
-  scroll->horizontal = FALSE;
-}
-
-static void
-horizontal_scroll_end (GtkEventControllerScroll *controller G_GNUC_UNUSED,
-                       HorizontalScroll         *scroll)
 {
   scroll->horizontal = FALSE;
 }
@@ -232,11 +226,11 @@ attach_horizontal_scroll (GtkWidget     *widget,
       GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
   gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
   g_signal_connect (controller, "scroll-begin",
-                    G_CALLBACK (horizontal_scroll_begin), scroll);
+                    G_CALLBACK (horizontal_scroll_reset), scroll);
   g_signal_connect (controller, "scroll", G_CALLBACK (horizontal_scroll),
                     scroll);
   g_signal_connect (controller, "scroll-end",
-                    G_CALLBACK (horizontal_scroll_end), scroll);
+                    G_CALLBACK (horizontal_scroll_reset), scroll);
   g_object_set_data_full (G_OBJECT (widget), "horizontal-scroll", scroll,
                           g_free);
   gtk_widget_add_controller (widget, controller);
@@ -256,6 +250,22 @@ horizontal_scroll_area (GtkWidget *child)
                             gtk_scrolled_window_get_hadjustment (scroller));
   return area;
 }
+
+typedef struct
+{
+  GtkWidget parent_instance;
+} MdHScroll;
+
+typedef GtkWidgetClass MdHScrollClass;
+
+typedef struct
+{
+  GtkWidget     *child;
+  GtkAdjustment *hadjustment;
+
+  int            min_content_width;
+  gboolean       allocating;
+} MdHScrollPrivate;
 
 /* Horizontal-only scroll container that preserves height-for-width measurement.
    GtkScrolledWindow with hpolicy != NEVER drops for_size when measuring
@@ -335,9 +345,7 @@ md_hscroll_size_allocate (GtkWidget *widget,
                       NULL, NULL, NULL);
   int child_h = MAX (height, min_h);
 
-  double max_offset = MAX (0.0, (double) (child_w - width));
-  double value =
-      CLAMP (gtk_adjustment_get_value (priv->hadjustment), 0.0, max_offset);
+  double value = gtk_adjustment_get_value (priv->hadjustment);
   priv->allocating = TRUE;
   gtk_adjustment_configure (priv->hadjustment, value, 0.0, child_w, width * 0.1,
                             width * 0.9, width);
@@ -397,12 +405,6 @@ md_hscroll_init (MdHScroll *self)
   attach_horizontal_scroll (GTK_WIDGET (self), priv->hadjustment);
 }
 
-MdHScrollPrivate *
-md_hscroll_get_private (MdHScroll *self)
-{
-  return md_hscroll_get_instance_private (self);
-}
-
 GtkWidget *
 md_hscroll_new (GtkWidget *child,
                 int        min_width)
@@ -437,9 +439,7 @@ md_defer_resize (GtkWidget *widget)
 }
 
 static GtkWidget *
-code_view (const gchar      *lang,
-           const gchar      *code,
-           GtkSourceBuffer **buffer_out)
+code_view (const gchar *lang)
 {
   ensure_style_hook ();
 
@@ -450,13 +450,6 @@ code_view (const gchar      *lang,
   gtk_source_buffer_set_highlight_syntax (buffer, language != NULL);
   gtk_source_buffer_set_highlight_matching_brackets (buffer, FALSE);
   gtk_source_buffer_set_style_scheme (buffer, current_scheme ());
-  /* md4c emits LF only; drop one trailing newline in the display and keep the
-     full text for copy. */
-  gsize display_length = strlen (code);
-  if (display_length && code[display_length - 1] == '\n')
-    display_length--;
-  gtk_text_buffer_set_text (GTK_TEXT_BUFFER (buffer), code,
-                            (gint) display_length);
   g_object_weak_ref (G_OBJECT (buffer), on_code_buffer_gone, NULL);
   g_ptr_array_add (code_buffers, buffer);
 
@@ -473,8 +466,6 @@ code_view (const gchar      *lang,
   g_signal_connect_object (
       gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
       G_CALLBACK (md_defer_resize), view, G_CONNECT_SWAPPED);
-  if (buffer_out != NULL)
-    *buffer_out = buffer;
   return view;
 }
 
@@ -529,12 +520,11 @@ fnv1a_hash (const gchar *data,
 
 typedef struct
 {
-  gchar           *lang;
-  GtkSourceBuffer *buffer; /* Borrowed from the card's GtkSourceView. */
-  GtkWidget       *copy;   /* Borrowed from the card's header bar. */
-  gsize            inserted;
-  guint64          hash;
-  gboolean         trailing_nl;
+  gchar         *lang;
+  GtkTextBuffer *buffer; /* Borrowed from the card's GtkSourceView. */
+  GtkWidget     *copy;   /* Borrowed from the card's header bar. */
+  gsize          displayed;
+  guint64        hash;
 } CodeCardState;
 
 static void
@@ -545,64 +535,43 @@ code_card_state_free (gpointer data)
   g_free (state);
 }
 
+/* Hide one final LF without dropping it from copied code. When more text
+   arrives, that LF becomes the first byte of the newly displayed suffix. */
 void
 md_code_card_set_text (GtkWidget   *card,
                        const gchar *code,
-                       gsize        len)
+                       gsize        len,
+                       gboolean     append_only)
 {
   CodeCardState *state = g_object_get_data (G_OBJECT (card), "code-state");
-  if (state == NULL || state->buffer == NULL)
-    return;
-  GtkTextBuffer *buffer = GTK_TEXT_BUFFER (state->buffer);
-  if (len == state->inserted && fnv1a_hash (code, len) == state->hash)
-    return;
+  gboolean trailing_nl = len > 0 && code[len - 1] == '\n';
+  gsize display = trailing_nl ? len - 1 : len;
+  g_object_set_data (G_OBJECT (state->copy), "trailing-nl",
+                     GINT_TO_POINTER (trailing_nl));
 
-  if (len > state->inserted &&
-      fnv1a_hash (code, state->inserted) == state->hash)
+  /* Reparsed blocks may change their prefix. A live fence only grows. */
+  gsize previous = state->displayed;
+  if (previous == 0 || display < previous ||
+      (!append_only && fnv1a_hash (code, previous) != state->hash))
     {
-      const gchar *delta = code + state->inserted;
-      gsize delta_len = len - state->inserted;
+      gtk_text_buffer_set_text (state->buffer, code, (gint) display);
+      state->hash = fnv1a_hash (code, display);
+    }
+  else if (display > previous)
+    {
       GtkTextIter end;
-      gtk_text_buffer_get_end_iter (buffer, &end);
-      if (state->trailing_nl)
-        {
-          gtk_text_buffer_insert (buffer, &end, "\n", 1);
-          state->trailing_nl = FALSE;
-        }
-      if (delta_len > 0 && delta[delta_len - 1] == '\n')
-        {
-          delta_len--;
-          state->trailing_nl = TRUE;
-        }
-      if (delta_len > 0)
-        gtk_text_buffer_insert (buffer, &end, delta, (gint) delta_len);
-      state->hash = fnv1a_update (state->hash, code + state->inserted,
-                                  len - state->inserted);
-      state->inserted = len;
+      gtk_text_buffer_get_end_iter (state->buffer, &end);
+      gtk_text_buffer_insert (state->buffer, &end, code + previous,
+                              (gint) (display - previous));
+      state->hash = fnv1a_update (state->hash, code + previous,
+                                  display - previous);
     }
-  else
-    {
-      gsize display = len;
-      state->trailing_nl = display > 0 && code[display - 1] == '\n';
-      if (state->trailing_nl)
-        display--;
-      gtk_text_buffer_set_text (buffer, code, (gint) display);
-      state->inserted = len;
-      state->hash = fnv1a_hash (code, len);
-    }
-
-  if (state->copy != NULL)
-    {
-      g_object_set_data (G_OBJECT (state->copy), "trailing-nl",
-                         GINT_TO_POINTER (state->trailing_nl));
-    }
+  state->displayed = display;
 }
 
 GtkWidget *
-md_code_card_create (const gchar      *lang,
-                     const gchar      *code,
-                     GtkSourceBuffer **buffer_out,
-                     GtkWidget       **copy_out)
+md_code_card (const gchar *lang,
+              const gchar *code)
 {
   GtkWidget *card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
   gtk_widget_add_css_class (card, "code-card");
@@ -628,43 +597,20 @@ md_code_card_create (const gchar      *lang,
   gtk_box_append (GTK_BOX (bar), copy);
 
   gtk_box_append (GTK_BOX (card), bar);
-  GtkSourceBuffer *buffer = NULL;
-  GtkWidget *view = code_view (lang, code, &buffer);
-  gsize code_len = strlen (code);
-  gboolean trailing_nl = code_len > 0 && code[code_len - 1] == '\n';
-  g_object_set_data (G_OBJECT (copy), "buffer", buffer);
-  g_object_set_data (G_OBJECT (copy), "trailing-nl",
-                     GINT_TO_POINTER (trailing_nl));
+  GtkWidget *view = code_view (lang);
   CodeCardState *state = g_new0 (CodeCardState, 1);
   state->lang = g_strdup (lang != NULL ? lang : "");
-  state->buffer = buffer;
+  state->buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
   state->copy = copy;
-  state->inserted = code_len;
-  state->hash = fnv1a_hash (code, code_len);
-  state->trailing_nl = trailing_nl;
+  g_object_set_data (G_OBJECT (copy), "buffer", state->buffer);
   g_object_set_data_full (G_OBJECT (card), "code-state", state,
                           code_card_state_free);
   gtk_box_append (GTK_BOX (card), horizontal_scroll_area (view));
-  if (buffer_out != NULL)
-    *buffer_out = buffer;
-  if (copy_out != NULL)
-    *copy_out = copy;
+  md_code_card_set_text (card, code, strlen (code), TRUE);
   return card;
 }
 
-GtkWidget *
-md_code_card (const gchar *lang,
-              const gchar *code)
-{
-  return md_code_card_create (lang, code, NULL, NULL);
-}
-
 /* ---------- remote images ---------- */
-
-#define IMAGE_MAX_BYTES (8 * 1024 * 1024)
-#define IMAGE_MAX_PIXELS (16 * 1000 * 1000)
-#define IMAGE_DISPLAY_WIDTH 320
-#define IMAGE_DISPLAY_HEIGHT 240
 
 static void
 image_request_free (gpointer data)
@@ -675,14 +621,6 @@ image_request_free (gpointer data)
   g_free (request->url);
   g_clear_object (&request->cancel);
   g_free (request);
-}
-
-static void
-cancel_image (gpointer data)
-{
-  GCancellable *cancel = data;
-  g_cancellable_cancel (cancel);
-  g_object_unref (cancel);
 }
 
 gboolean
@@ -704,60 +642,34 @@ md_image_url_allowed (const gchar *url)
          g_uri_get_userinfo (uri) == NULL;
 }
 
-static gboolean
-image_format_allowed (const guchar *data,
-                      gsize         len)
+/* Remote images use a separate session without API credentials. */
+static GdkPixbuf *
+load_remote_image (const gchar  *url,
+                   GCancellable *cancel)
 {
-  return (len >= 8 && memcmp (data, "\x89PNG\r\n\x1a\n", 8) == 0) ||
-         (len >= 3 && memcmp (data, "\xff\xd8\xff", 3) == 0) ||
-         (len >= 6 && (memcmp (data, "GIF87a", 6) == 0 ||
-                       memcmp (data, "GIF89a", 6) == 0)) ||
-         (len >= 12 && memcmp (data, "RIFF", 4) == 0 &&
-          memcmp (data + 8, "WEBP", 4) == 0);
-}
-
-void
-md_image_size_prepared (GdkPixbufLoader *loader,
-                        gint             width,
-                        gint             height,
-                        gpointer         data)
-{
-  gboolean *too_large = data;
-  if (width <= 0 || height <= 0 ||
-      (guint64) width * (guint64) height > IMAGE_MAX_PIXELS)
+  g_autoptr (SoupSession) session = soup_session_new ();
+  g_autoptr (SoupMessage) message =
+      soup_message_new (SOUP_METHOD_GET, url);
+  if (message == NULL)
+    return NULL;
+  soup_session_set_timeout (session, 15);
+  soup_message_set_flags (message, SOUP_MESSAGE_NO_REDIRECT |
+                                       SOUP_MESSAGE_DO_NOT_USE_AUTH_CACHE);
+  g_autoptr (GInputStream) stream =
+      soup_session_send (session, message, cancel, NULL);
+  if (stream == NULL ||
+      !SOUP_STATUS_IS_SUCCESSFUL (soup_message_get_status (message)) ||
+      soup_message_headers_get_content_length (
+          soup_message_get_response_headers (message)) > IMAGE_MAX_SIZE)
     {
-      /* GdkPixbufLoader cannot abort inside size-prepared; shrink to 1x1 to
-         avoid allocating the full oversized bitmap before rejecting it. */
-      *too_large = TRUE;
-      gdk_pixbuf_loader_set_size (loader, 1, 1);
-      return;
+      return NULL;
     }
-
-  double scale = MIN (1.0, MIN ((double) IMAGE_DISPLAY_WIDTH / width,
-                                (double) IMAGE_DISPLAY_HEIGHT / height));
-  if (scale < 1.0)
-    {
-      gdk_pixbuf_loader_set_size (loader, MAX (1, (int) (width * scale)),
-                                  MAX (1, (int) (height * scale)));
-    }
+  g_autoptr (GBytes) bytes = image_read_stream (stream, cancel, NULL);
+  if (bytes == NULL)
+    return NULL;
+  return decode_image (bytes, IMAGE_REMOTE, NULL, NULL, NULL);
 }
 
-/* Return an owned thumbnail without enlarging the source. */
-GdkPixbuf *
-md_image_thumbnail (GdkPixbuf *pixbuf)
-{
-  int width = gdk_pixbuf_get_width (pixbuf);
-  int height = gdk_pixbuf_get_height (pixbuf);
-  double scale = MIN (1.0, MIN ((double) IMAGE_DISPLAY_WIDTH / width,
-                                (double) IMAGE_DISPLAY_HEIGHT / height));
-  if (scale == 1.0)
-    return g_object_ref (pixbuf);
-  return gdk_pixbuf_scale_simple (pixbuf, MAX (1, (int) (width * scale)),
-                                  MAX (1, (int) (height * scale)),
-                                  GDK_INTERP_BILINEAR);
-}
-
-/* Decode outside the GTK thread and bound both the response and image size. */
 static void
 image_load_thread (GTask        *task,
                    gpointer      source G_GNUC_UNUSED,
@@ -765,56 +677,7 @@ image_load_thread (GTask        *task,
                    GCancellable *cancel)
 {
   ImageRequest *request = task_data;
-  g_autoptr (SoupSession) session = soup_session_new ();
-  g_autoptr (SoupMessage) message =
-      soup_message_new (SOUP_METHOD_GET, request->url);
-  g_autoptr (GInputStream) stream = NULL;
-  g_autoptr (GByteArray) bytes = g_byte_array_new ();
-  g_autoptr (GdkPixbufLoader) loader = NULL;
-  GdkPixbuf *pixbuf = NULL;
-  gboolean too_large = FALSE;
-  guchar chunk[16384];
-  gssize count;
-
-  if (message == NULL)
-    goto done;
-  soup_session_set_timeout (session, 15);
-  soup_message_set_flags (message, SOUP_MESSAGE_NO_REDIRECT |
-                                       SOUP_MESSAGE_DO_NOT_USE_AUTH_CACHE);
-  stream = soup_session_send (session, message, cancel, NULL);
-  if (stream == NULL || !SOUP_STATUS_IS_SUCCESSFUL (
-                            soup_message_get_status (message)))
-    {
-      goto done;
-    }
-  if (soup_message_headers_get_content_length (
-          soup_message_get_response_headers (message)) > IMAGE_MAX_BYTES)
-    {
-      goto done;
-    }
-  while ((count = g_input_stream_read (stream, chunk, sizeof chunk, cancel,
-                                       NULL)) > 0)
-    {
-      if (bytes->len + (gsize) count > IMAGE_MAX_BYTES)
-        goto done;
-      g_byte_array_append (bytes, chunk, (guint) count);
-    }
-  if (count < 0 || !image_format_allowed (bytes->data, bytes->len))
-    goto done;
-  loader = gdk_pixbuf_loader_new ();
-  g_signal_connect (loader, "size-prepared",
-                    G_CALLBACK (md_image_size_prepared),
-                    &too_large);
-  gboolean written =
-      gdk_pixbuf_loader_write (loader, bytes->data, bytes->len, NULL);
-  gboolean closed = gdk_pixbuf_loader_close (loader, NULL);
-  if (!written || !closed || too_large)
-    goto done;
-  GdkPixbuf *original = gdk_pixbuf_loader_get_pixbuf (loader);
-  if (original != NULL)
-    pixbuf = md_image_thumbnail (original);
-
-done:
+  GdkPixbuf *pixbuf = load_remote_image (request->url, cancel);
   g_task_return_pointer (task, pixbuf, g_object_unref);
 }
 
@@ -841,21 +704,15 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
       return;
     }
 
-  g_autoptr (GBytes) pixels = gdk_pixbuf_read_pixel_bytes (pixbuf);
-  GdkMemoryFormat format = gdk_pixbuf_get_has_alpha (pixbuf)
-                               ? GDK_MEMORY_R8G8B8A8
-                               : GDK_MEMORY_R8G8B8;
-  int width = gdk_pixbuf_get_width (pixbuf);
-  int height = gdk_pixbuf_get_height (pixbuf);
-  g_autoptr (GdkTexture) texture = gdk_memory_texture_new (
-      width, height, format, pixels, gdk_pixbuf_get_rowstride (pixbuf));
+  g_autoptr (GdkTexture) texture = image_texture (pixbuf);
   GtkWidget *picture = gtk_picture_new_for_paintable (GDK_PAINTABLE (texture));
   const gchar *alt = g_object_get_data (G_OBJECT (box), "image-alt");
   gtk_picture_set_alternative_text (GTK_PICTURE (picture), alt);
   gtk_picture_set_can_shrink (GTK_PICTURE (picture), TRUE);
   gtk_picture_set_content_fit (GTK_PICTURE (picture),
                                GTK_CONTENT_FIT_SCALE_DOWN);
-  gtk_widget_set_size_request (picture, width, height);
+  gtk_widget_set_size_request (picture, gdk_texture_get_width (texture),
+                               gdk_texture_get_height (texture));
   GtkWidget *first = gtk_widget_get_first_child (box);
   if (first != NULL)
     gtk_box_remove (GTK_BOX (box), first);
@@ -873,8 +730,7 @@ md_start_image_request (GtkWidget   *box,
   request->url = g_strdup (url);
   request->cancel = g_object_ref (cancel);
   request->timeout = g_timeout_add_seconds (20, md_image_timed_out, request);
-  g_object_set_data_full (G_OBJECT (box), "image-cancel", cancel,
-                          cancel_image);
+  g_object_set_data_full (G_OBJECT (box), "image-cancel", cancel, image_cancel);
   g_autoptr (GTask) task = g_task_new (NULL, cancel, image_loaded, NULL);
   g_task_set_task_data (task, request, image_request_free);
   g_task_run_in_thread (task, image_load_thread);
@@ -1013,19 +869,15 @@ GtkWidget *
 md_take_reusable_code_card (GPtrArray   *pool,
                             const gchar *lang)
 {
-  if (pool == NULL || pool->len == 0)
+  if (pool == NULL)
     return NULL;
   const gchar *want = lang != NULL ? lang : "";
   for (guint i = 0; i < pool->len; i++)
     {
       GtkWidget *card = g_ptr_array_index (pool, i);
       CodeCardState *state = g_object_get_data (G_OBJECT (card), "code-state");
-      if (state != NULL && g_strcmp0 (state->lang, want) == 0)
-        {
-          g_object_ref (card);
-          g_ptr_array_remove_index (pool, i);
-          return card;
-        }
+      if (state != NULL && g_str_equal (state->lang, want))
+        return g_ptr_array_steal_index (pool, i);
     }
   return NULL;
 }
@@ -1034,7 +886,7 @@ GtkWidget *
 md_take_reusable_table_card (GPtrArray *pool,
                              guint      cols)
 {
-  if (pool == NULL || pool->len == 0)
+  if (pool == NULL)
     return NULL;
   for (guint i = 0; i < pool->len; i++)
     {
@@ -1043,9 +895,14 @@ md_take_reusable_table_card (GPtrArray *pool,
           g_object_get_data (G_OBJECT (area), "table-state");
       if (state != NULL && state->cols == cols)
         {
-          g_object_ref (area);
-          g_ptr_array_remove_index (pool, i);
-          return area;
+          /* Only the grid survives reuse. A following rule belongs to the
+             previous parse of the tail. */
+          GtkWidget *grid = GTK_WIDGET (state->grid);
+          GtkBox *card = GTK_BOX (gtk_widget_get_parent (grid));
+          GtkWidget *rule;
+          while ((rule = gtk_widget_get_next_sibling (grid)) != NULL)
+            gtk_box_remove (card, rule);
+          return g_ptr_array_steal_index (pool, i);
         }
     }
   return NULL;

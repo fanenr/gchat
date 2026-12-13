@@ -53,11 +53,9 @@ typedef struct
   gboolean   pinned;
   gboolean   dirty;               /* Set when metadata or messages need saving;
                                      clear only after commit. */
-  guint      messages_dirty_from; /* Lowest message index modified since commit,
-                                     or G_MAXUINT when messages are clean. */
-  gboolean   persisted;           /* Set once the row exists in SQLite. */
-  gboolean   messages_loaded;     /* Clear when messages have been unloaded. */
-  guint      message_count;       /* Persisted or cached message count. */
+  guint      messages_dirty_from; /* Zero for new sessions, the first changed
+                                     index on edit, G_MAXUINT when clean. */
+  guint      message_count;       /* Message count in SQLite. */
   guint64    last_used;           /* Monotonic access counter for LRU
                                      eviction. */
   gint64     created;             /* Store Unix milliseconds for sidebar
@@ -145,10 +143,11 @@ sqlite3     *store_open           (const gchar       *path,
 sqlite3     *store_open_reader    (const gchar       *path,
                                    GError           **error);
 
-/* Return an owned array and owned output strings; only the active session's
-   messages are loaded on return. Return NULL if invalid or unreadable. */
+/* Return an owned session array and owned model and effort strings. The
+   current session is borrowed from the array, or NULL for an empty database.
+   Only its messages are loaded. Return NULL if invalid or unreadable. */
 GPtrArray   *store_load           (sqlite3           *db,
-                                   gchar            **current_id,
+                                   Chat             **current,
                                    gchar            **model,
                                    gchar            **effort,
                                    GError           **error);

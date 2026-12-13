@@ -645,17 +645,15 @@ setup_combo_preference (GtkBuilder   *builder,
 }
 
 gboolean
-load_enabled_preference (const gchar *key)
+load_bool_preference (const gchar *key,
+                      gboolean     fallback)
 {
   g_autofree gchar *saved = config_get (key);
-  return g_strcmp0 (saved, "false") != 0;
-}
-
-gboolean
-load_disabled_preference (const gchar *key)
-{
-  g_autofree gchar *saved = config_get (key);
-  return g_strcmp0 (saved, "true") == 0;
+  if (g_strcmp0 (saved, "true") == 0)
+    return TRUE;
+  if (g_strcmp0 (saved, "false") == 0)
+    return FALSE;
+  return fallback;
 }
 
 static void
@@ -763,16 +761,21 @@ typedef struct
   SoupMessage    *message;
   GCancellable   *cancel;
   UsagePageState *page; /* Borrowed; valid only while cancel is active. */
-  guint64         seq;
 } BalanceRequest;
+
+/* Cancel before replacing the request or releasing its borrowed page. */
+static void
+cancel_balance (UsagePageState *page)
+{
+  g_cancellable_cancel (page->balance_cancel);
+  g_clear_object (&page->balance_cancel);
+}
 
 static void
 usage_page_state_free (gpointer data)
 {
   UsagePageState *page = data;
-  if (page->balance_cancel != NULL)
-    g_cancellable_cancel (page->balance_cancel);
-  g_clear_object (&page->balance_cancel);
+  cancel_balance (page);
   g_clear_pointer (&page->model_rows, g_ptr_array_unref);
   g_free (page);
 }
@@ -908,10 +911,7 @@ set_balance_loading (UsagePageState *page,
 static void
 reset_balance_state (UsagePageState *page)
 {
-  page->balance_seq++;
-  if (page->balance_cancel != NULL)
-    g_cancellable_cancel (page->balance_cancel);
-  g_clear_object (&page->balance_cancel);
+  cancel_balance (page);
   page->balance_loaded = FALSE;
   set_balance_loading (page, FALSE);
   adw_action_row_set_subtitle (
@@ -936,11 +936,6 @@ balance_done (GObject      *source,
     }
 
   UsagePageState *page = request->page;
-  if (page->balance_seq != request->seq ||
-      page->balance_cancel != request->cancel)
-    {
-      return;
-    }
   g_clear_object (&page->balance_cancel);
   set_balance_loading (page, FALSE);
 
@@ -994,10 +989,7 @@ fetch_balance_url (UsagePageState *page,
   if (app->session == NULL)
     return;
 
-  if (page->balance_cancel != NULL)
-    g_cancellable_cancel (page->balance_cancel);
-  g_clear_object (&page->balance_cancel);
-  page->balance_seq++;
+  cancel_balance (page);
 
   g_autoptr (BalanceRequest) request = g_new0 (BalanceRequest, 1);
   request->message = soup_message_new (SOUP_METHOD_GET, url);
@@ -1008,7 +1000,6 @@ fetch_balance_url (UsagePageState *page,
   soup_message_headers_append (headers, "Accept", "application/json");
   request->cancel = g_cancellable_new ();
   request->page = page;
-  request->seq = page->balance_seq;
   page->balance_cancel = g_object_ref (request->cancel);
 
   set_balance_loading (page, TRUE);
@@ -1017,12 +1008,6 @@ fetch_balance_url (UsagePageState *page,
   GCancellable *cancel = request->cancel;
   soup_send_bounded_async (app->session, message, BALANCE_MAX_BYTES, cancel,
                            balance_done, g_steal_pointer (&request));
-}
-
-static void
-fetch_balance (UsagePageState *page)
-{
-  fetch_balance_url (page, BALANCE_URL);
 }
 
 static void
@@ -1194,17 +1179,7 @@ on_balance_refresh_clicked (GtkButton *button G_GNUC_UNUSED,
                                    _ ("API key not configured"));
       return;
     }
-  fetch_balance (page);
-}
-
-static void
-on_usage_dialog_closed (AdwDialog *dialog G_GNUC_UNUSED,
-                        gpointer   data)
-{
-  UsagePageState *page = data;
-  if (page->balance_cancel != NULL)
-    g_cancellable_cancel (page->balance_cancel);
-  g_clear_object (&page->balance_cancel);
+  fetch_balance_url (page, BALANCE_URL);
 }
 
 void
@@ -1270,7 +1245,7 @@ on_settings_page_changed (GObject    *dialog,
   if (!page->balance_loaded && page->balance_cancel == NULL &&
       app->api_key != NULL)
     {
-      fetch_balance (page);
+      fetch_balance_url (page, BALANCE_URL);
     }
 }
 
@@ -1331,8 +1306,8 @@ setup_usage_page (GtkBuilder           *builder,
                     G_CALLBACK (on_clear_usage_clicked), page);
   g_signal_connect (dialog, "notify::visible-page-name",
                     G_CALLBACK (on_settings_page_changed), page);
-  g_signal_connect (dialog, "closed", G_CALLBACK (on_usage_dialog_closed),
-                    page);
+  g_signal_connect_swapped (dialog, "closed", G_CALLBACK (cancel_balance),
+                            page);
 
   refresh_usage_page (page);
   return page;

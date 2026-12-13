@@ -84,7 +84,7 @@ app_core_sources = files(
   'selection.c',
   'settings.c',
 )
-md_sources = files('md-widgets.c', 'md-view.c', 'md-stream.c')
+md_sources = files('md-widgets.c', 'md-view.c', 'md-stream.c', 'image-decode.c')
 app_deps = store_deps + md_deps
 
 gchat = executable('gchat',

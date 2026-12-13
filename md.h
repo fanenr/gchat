@@ -11,6 +11,9 @@ typedef struct _MdStream MdStream;
 /* Apply the remote image policy to subsequently rendered Markdown. */
 void      md_set_auto_load_images (gboolean enabled);
 
+/* Coalesce layout requests until GTK finishes allocating the text view. */
+void      md_defer_resize         (GtkWidget *widget);
+
 /* Render Markdown into box: the body goes into one read-only text
    view, while code blocks and tables become separate widgets. */
 void      md_render               (GtkBox      *box,

@@ -5,6 +5,7 @@
 #include "config.h"
 
 #include "i18n.h"
+#include "image-private.h"
 #include "md-private.h"
 
 #include <adwaita.h>
@@ -572,15 +573,37 @@ table_wide_horizontal_scroll (void)
                       NULL, NULL);
   gtk_widget_allocate (box, 500, box_nat, -1, NULL);
 
-  MdHScrollPrivate *priv = md_hscroll_get_private ((MdHScroll *) area);
-  g_assert_cmpfloat (gtk_adjustment_get_page_size (priv->hadjustment), ==, 500);
-  g_assert_cmpfloat (gtk_adjustment_get_upper (priv->hadjustment), >, 500);
-
-  gtk_adjustment_set_value (priv->hadjustment, 80);
+  g_assert_cmpint (gtk_widget_get_width (area), ==, 500);
+  g_assert_cmpint (gtk_widget_get_width (card), >, 500);
+  g_autoptr (GListModel) controllers = gtk_widget_observe_controllers (area);
+  g_autoptr (GtkEventController) scroll = NULL;
+  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
+    {
+      g_autoptr (GtkEventController) controller =
+          g_list_model_get_item (controllers, i);
+      if (GTK_IS_EVENT_CONTROLLER_SCROLL (controller))
+        {
+          scroll = g_steal_pointer (&controller);
+          break;
+        }
+    }
+  g_assert_nonnull (scroll);
+  gboolean handled = FALSE;
+  g_signal_emit_by_name (scroll, "scroll", 80.0, 0.0, &handled);
+  g_assert_true (handled);
   gtk_widget_allocate (box, 500, box_nat, -1, NULL);
   graphene_rect_t card_bounds;
   g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
   g_assert_cmpfloat (card_bounds.origin.x, ==, -80.0f);
+
+  /* The right edge stops at the viewport, and vertical gestures propagate. */
+  g_signal_emit_by_name (scroll, "scroll", 10000.0, 0.0, &handled);
+  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
+  g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
+  g_assert_cmpfloat (card_bounds.origin.x + card_bounds.size.width, ==, 500);
+  g_signal_emit_by_name (scroll, "scroll-end");
+  g_signal_emit_by_name (scroll, "scroll", 0.0, 80.0, &handled);
+  g_assert_false (handled);
 
   window_box_destroy (window, box);
 }
@@ -607,14 +630,7 @@ open_scopes_released (void)
   GtkTextMark *mark = NULL;
 
   {
-    g_auto (MdCtx) ctx = {
-      .box = GTK_BOX (box),
-      .spans = g_ptr_array_new (),
-      .scopes = g_array_new (FALSE, FALSE, sizeof (Scope)),
-      .ol_numbers = g_array_new (FALSE, FALSE, sizeof (gint64)),
-      .cell = g_string_new (NULL),
-      .code = g_string_new (NULL),
-    };
+    g_auto (MdCtx) ctx = md_ctx_new (GTK_BOX (box));
     md_push_scope (&ctx, "item0-12-0");
     mark = g_array_index (ctx.scopes, Scope, 0).mark;
     g_object_add_weak_pointer (G_OBJECT (mark), (gpointer *) &mark);
@@ -656,7 +672,7 @@ table_cells (gconstpointer data)
       g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
   md_render (GTK_BOX (box), test->markdown);
   GtkWidget *area = gtk_widget_get_first_child (box);
-  g_assert_true (G_TYPE_CHECK_INSTANCE_TYPE (area, md_hscroll_get_type ()));
+  g_assert_true (gtk_widget_has_css_class (area, "table-card"));
   GtkWidget *card = gtk_widget_get_first_child (area);
   GtkWidget *grid = gtk_widget_get_first_child (card);
   g_assert_true (GTK_IS_GRID (grid));
@@ -767,8 +783,18 @@ image_thumbnail_size (gconstpointer data)
   g_autoptr (GdkPixbuf) original = gdk_pixbuf_new (
       GDK_COLORSPACE_RGB, TRUE, 8, test->width, test->height);
   gdk_pixbuf_fill (original, 0xff0000ff);
-  g_autoptr (GdkPixbuf) thumbnail = md_image_thumbnail (original);
+  g_autofree gchar *png = NULL;
+  gsize len;
+  g_assert_true (gdk_pixbuf_save_to_buffer (original, &png, &len, "png", NULL,
+                                            NULL));
+  g_autoptr (GBytes) bytes = g_bytes_new_take (g_steal_pointer (&png), len);
+  const gchar *mime = NULL;
+  gint side = 0;
+  g_autoptr (GdkPixbuf) thumbnail =
+      decode_image (bytes, IMAGE_REMOTE, &mime, &side, NULL);
   g_assert_nonnull (thumbnail);
+  g_assert_cmpstr (mime, ==, "image/png");
+  g_assert_cmpint (side, ==, MAX (test->width, test->height));
   g_assert_cmpint (gdk_pixbuf_get_width (thumbnail), ==, test->expected_width);
   g_assert_cmpint (gdk_pixbuf_get_height (thumbnail), ==,
                    test->expected_height);
@@ -789,13 +815,11 @@ image_urls (void)
 static void
 image_pixel_limit (void)
 {
-  g_autoptr (GdkPixbufLoader) loader = gdk_pixbuf_loader_new ();
-  gboolean too_large = FALSE;
-  md_image_size_prepared (loader, 4000, 4000, &too_large);
-  g_assert_false (too_large);
-  md_image_size_prepared (loader, 4001, 4000, &too_large);
-  g_assert_true (too_large);
-  gdk_pixbuf_loader_close (loader, NULL);
+  g_assert_true (image_dimensions_valid (IMAGE_REMOTE, 4000, 4000));
+  g_assert_false (image_dimensions_valid (IMAGE_REMOTE, 4001, 4000));
+  g_assert_false (image_dimensions_valid (IMAGE_ATTACHMENT, 4001, 4000));
+  g_assert_true (image_dimensions_valid (IMAGE_REMOTE, 8193, 1));
+  g_assert_false (image_dimensions_valid (IMAGE_ATTACHMENT, 8193, 1));
 }
 
 static void
@@ -877,6 +901,50 @@ code_card_copy_button (GtkWidget *card)
 {
   GtkWidget *bar = gtk_widget_get_first_child (card);
   return gtk_widget_get_last_child (bar);
+}
+
+static void
+stream_code_newlines (void)
+{
+  /* A hidden LF still belongs to the copy button. It becomes visible when
+     another line arrives, even if a CRLF spans two updates. */
+  static const struct
+  {
+    const gchar *chunk;
+    const gchar *shown;
+    const gchar *copied;
+  } steps[] = {
+    { "~~~c\nπ", "π", "π" },
+    { "\n", "π", "π\n" },
+    { "\n", "π\n", "π\n\n" },
+    { "~", "π\n", "π\n\n" },
+    { "x\r", "π\n\n~x", "π\n\n~x" },
+    { "\n~~~", "π\n\n~x", "π\n\n~x\n" },
+  };
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  g_autoptr (GString) text = g_string_new (NULL);
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  GtkWidget *card = NULL;
+  for (guint i = 0; i < G_N_ELEMENTS (steps); i++)
+    {
+      g_string_append (text, steps[i].chunk);
+      md_stream_update (stream, text->str, text->len, TRUE);
+      if (i == 0)
+        card = gtk_widget_get_first_child (box);
+      g_assert_true (gtk_widget_get_first_child (box) == card);
+      g_autofree gchar *shown =
+          text_view_content (code_card_source_view (card));
+      g_autofree gchar *copied =
+          md_code_card_copy_text (code_card_copy_button (card));
+      g_assert_cmpstr (shown, ==, steps[i].shown);
+      g_assert_cmpstr (copied, ==, steps[i].copied);
+    }
+  md_stream_finish (stream, text->str);
+  g_assert_true (gtk_widget_get_first_child (box) == card);
+  g_autofree gchar *final =
+      md_code_card_copy_text (code_card_copy_button (card));
+  g_assert_cmpstr (final, ==, "π\n\n~x\n");
 }
 
 static void
@@ -1826,6 +1894,7 @@ main (int    argc,
   g_test_add_func ("/markdown/code-buffers-released", code_buffers_released);
   g_test_add_func ("/markdown/open-scopes-released", open_scopes_released);
   g_test_add_func ("/markdown/stream/incremental", stream_incremental);
+  g_test_add_func ("/markdown/stream/code-newlines", stream_code_newlines);
   g_test_add_func ("/markdown/stream/inline-closure", stream_inline_closure);
   g_test_add_func ("/markdown/stream/reference-links", stream_reference_links);
   g_test_add_func ("/markdown/stream/link-tag-reuse", stream_link_tag_reuse);

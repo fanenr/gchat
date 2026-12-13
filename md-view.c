@@ -1380,6 +1380,19 @@ pop_scope (MdCtx *ctx)
   g_array_remove_index (ctx->scopes, ctx->scopes->len - 1);
 }
 
+MdCtx
+md_ctx_new (GtkBox *box)
+{
+  return (MdCtx){
+    .box = box,
+    .spans = g_ptr_array_new (),
+    .scopes = g_array_new (FALSE, FALSE, sizeof (Scope)),
+    .ol_numbers = g_array_new (FALSE, FALSE, sizeof (gint64)),
+    .cell = g_string_new (NULL),
+    .code = g_string_new (NULL),
+  };
+}
+
 void
 md_ctx_clear (MdCtx *ctx)
 {
@@ -1389,6 +1402,7 @@ md_ctx_clear (MdCtx *ctx)
   g_array_unref (ctx->scopes);
   g_array_unref (ctx->ol_numbers);
   g_clear_pointer (&ctx->li_quote_depths, g_array_unref);
+  g_clear_pointer (&ctx->reuse_cards, g_ptr_array_unref);
   g_string_free (ctx->cell, TRUE);
   if (ctx->image_alt != NULL)
     g_string_free (ctx->image_alt, TRUE);
@@ -1700,7 +1714,7 @@ on_enter_block (MD_BLOCKTYPE type,
         ctx->row_slot = 0;
         ctx->table_row = 0;
         g_autoptr (GtkWidget) reused =
-            md_take_reusable_table_card (ctx->reuse_tables, ctx->col_count);
+            md_take_reusable_table_card (ctx->reuse_cards, ctx->col_count);
         if (reused != NULL)
           {
             TableCardState *state =
@@ -1831,10 +1845,11 @@ on_leave_block (MD_BLOCKTYPE type,
       {
         ctx->in_code = FALSE;
         g_autoptr (GtkWidget) reused =
-            md_take_reusable_code_card (ctx->reuse_code_cards, ctx->code_lang);
+            md_take_reusable_code_card (ctx->reuse_cards, ctx->code_lang);
         if (reused != NULL)
           {
-            md_code_card_set_text (reused, ctx->code->str, ctx->code->len);
+            md_code_card_set_text (reused, ctx->code->str, ctx->code->len,
+                                   FALSE);
             append_card (ctx, reused);
           }
         else
@@ -2322,14 +2337,7 @@ void
 md_render (GtkBox      *box,
            const gchar *text)
 {
-  g_auto (MdCtx) ctx = {
-    .box = box,
-    .spans = g_ptr_array_new (),
-    .scopes = g_array_new (FALSE, FALSE, sizeof (Scope)),
-    .ol_numbers = g_array_new (FALSE, FALSE, sizeof (gint64)),
-    .cell = g_string_new (NULL),
-    .code = g_string_new (NULL),
-  };
+  g_auto (MdCtx) ctx = md_ctx_new (box);
 
   const gchar *input = text != NULL ? text : "";
   md_parse_into_ctx (&ctx, input, strlen (input));

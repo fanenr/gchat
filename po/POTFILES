@@ -1,6 +1,7 @@
 app.c
 chat-view.c
 image-cache.c
+image-decode.c
 md-widgets.c
 net.c
 settings.c

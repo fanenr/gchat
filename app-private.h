@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "image-private.h"
 #include "md.h"
 #include "store.h"
 
@@ -26,7 +27,6 @@
 #define INPUT_MIN_HEIGHT 92
 #define INPUT_MAX_HEIGHT 210
 #define ATTACHMENT_THUMB_SIZE 64
-#define IMAGE_MAX_SIZE (8 * 1024 * 1024)
 #define BALANCE_MAX_BYTES (64 * 1024)
 #define SUMMARY_MAX_BYTES (256 * 1024)
 #define REQUEST_MAX_SIZE (48 * 1024 * 1024)
@@ -106,11 +106,8 @@ typedef struct
   GPtrArray    *pending_usage; /* Owned UsageRecord copies until commit. */
   guint         usage_retry_source;
   guint         reply_base;
-  gboolean      reply_committed, reply_truncated;
-  gchar        *retry_chat_id;
-  Message      *retry_last; /* Owned ref to last message at retry toast. */
-  guint64       retry_token;
-  guint64       retry_active;
+  gboolean      reply_committed;
+  AdwToast     *retry_toast; /* Weak pointer to the latest retry offer. */
   SoupSession  *session;
   GCancellable *cancel, *image_cancel, *search_cancel;
   guint         search_restart_source;
@@ -143,14 +140,13 @@ typedef struct
   guint         sync_frames_left;
   guint         sync_tick;
   guint         sync_retry_timer;
-  guint         reflow_timers[3];
+  guint         reflow_timer;
+  guint         reflow_passes_left;
   guint         draft_save_source;
   guint         earlier_load_source;
   guint         preserve_scroll_source;
   guint         deferred_jump_tick;
   guint         rendered_from;
-  guint         rendered_count;
-  gboolean      preserve_scroll_on_prepend;
   gdouble       earlier_anchor_upper;
   gdouble       earlier_anchor_value;
   guint         stream_tick;
@@ -216,20 +212,13 @@ typedef struct
 {
   GtkWidget               *body;         /* Borrowed child of bubble. */
   GtkWidget               *actions;      /* Borrowed child of bubble. */
-  GtkWidget               *copy;         /* Borrowed child of actions. */
+  GtkWidget               *edit, *regenerate, *remove;
   GtkWidget               *usage_button; /* Borrowed child of actions. */
   GtkEventControllerFocus *focus;        /* Borrowed controller on bubble. */
-  Message                 *copy_msg;     /* Owned ref for copy action. */
-  Message                 *usage_msg;    /* Owned ref for lazy usage popover. */
+  Message                 *message;      /* Owned by a completed bubble. */
   guint                    index;
   gboolean                 hovered;
 } BubbleState;
-
-typedef enum
-{
-  CHANGE_MESSAGE = 1,
-  REGENERATE_MESSAGE,
-} MessageChange;
 
 typedef struct
 {
@@ -314,7 +303,6 @@ typedef struct
 
   GPtrArray            *model_rows; /* Borrowed rows owned by models_group. */
   GCancellable         *balance_cancel;
-  guint64               balance_seq;
   gboolean              balance_loaded;
 } UsagePageState;
 
@@ -328,10 +316,10 @@ extern const Choice LANGUAGES[3];
 extern const FontSetting FONT_SETTINGS[2];
 
 /* app.c */
+void          app_clear                (void);
 void          app_toast                (const gchar *msg);
 void          app_toast_retry          (const gchar *msg);
 void          build_shell              (void);
-void          cancel_ui_updates        (void);
 void          clear_box_children       (GtkBox *box);
 void          clear_edit               (Chat *chat);
 /* Return the borrowed address of the active draft's owned image array. */
@@ -355,9 +343,6 @@ void          on_new_chat              (void);
 void          on_quit_action           (GSimpleAction *action,
                                         GVariant      *param,
                                         gpointer       data);
-void          on_retry_action          (GSimpleAction *action,
-                                        GVariant      *param,
-                                        gpointer       data);
 void          on_row_selected          (GtkListBox    *list,
                                         GtkListBoxRow *row,
                                         gpointer       data);
@@ -374,14 +359,8 @@ gboolean      web_tools_supported      (void);
 
 /* image-cache.c */
 void           clear_image_caches      (void);
-/* Return an owned GdkPixbuf; *mime receives a borrowed static string. */
-GdkPixbuf     *decode_image            (GBytes       *bytes,
-                                        const gchar **mime,
-                                        gint         *longest_side,
-                                        GError      **error);
 /* Return an owned GtkFileFilter matching available image loaders. */
 GtkFileFilter *image_file_filter_new   (void);
-gboolean       image_format_available  (const gchar *name);
 /* Store a borrowed static MIME string in *mime_out on cache hit. */
 gboolean       image_meta_cache_lookup (const gchar  *path,
                                         const gchar **mime_out,
@@ -469,17 +448,18 @@ void            on_chat_focus_changed           (GtkWindow  *window,
                                                  GtkWidget  *viewport);
 void            on_content_changed              (GtkAdjustment *adj);
 void            on_value_changed                (GtkAdjustment *adj);
+void            preserve_scroll_position        (void);
 void            refresh_input                   (gboolean reuse_context);
 void            schedule_geometry_sync          (void);
 void            scroll_bottom                   (void);
 gdouble         stick_bottom                    (Stick *stick);
 void            stick_on_value_changed          (Stick *stick);
 void            stick_queue_scroll              (Stick *stick);
+void            stick_set_value                 (Stick  *stick,
+                                                 gdouble value);
 gboolean        stick_smooth_step               (Stick  *stick,
                                                  gint64  now);
 void            stick_stop_smooth               (Stick *stick);
-void            stop_preserve_scroll            (void);
-gboolean        stop_preserve_scroll_cb         (gpointer data);
 gboolean        surface_scroll_move             (SurfaceScroll *scroll,
                                                  guint32        time,
                                                  gdouble        delta_y);
@@ -492,31 +472,20 @@ gboolean        widget_blocks_blank_selection   (GtkWidget *picked,
 /* chat-view.c */
 /* Take ownership of chat by appending it to app->chats. */
 void          activate_new_chat              (Chat *chat);
-void          add_bubble_change_action       (GtkWidget     *bubble,
-                                              const gchar   *icon,
-                                              const gchar   *tooltip,
-                                              GCallback      callback,
-                                              MessageChange  change);
-void          add_fork_action                (GtkWidget *bubble);
-/* Acquire a ref on msg for the bubble's lazy usage popover. */
-void          add_usage_action               (GtkWidget *bubble,
-                                              Message   *msg);
 guint         bubble_index                   (GtkWidget *bubble);
-/* Return a floating message bubble widget. */
-GtkWidget    *bubble_new                     (const gchar *role);
 /* Return borrowed BubbleState owned by bubble. */
 BubbleState  *bubble_state                   (GtkWidget *bubble);
-gboolean      can_regenerate_last_user       (const Chat *chat);
-void          clear_deferred_jump            (void);
+void          cancel_history_scroll          (void);
 void          clear_messages                 (void);
-void          clear_reflow_timers            (void);
 void          copy_context                   (Chat       *target,
                                               const Chat *source);
 void          copy_messages                  (GPtrArray *target,
                                               GPtrArray *source,
                                               guint      count);
+void          create_message_usage_popover   (GtkMenuButton *button,
+                                              gpointer       data);
 gboolean      ensure_chat_loaded             (Chat *chat);
-void          ensure_message_usage_popover   (GtkMenuButton *button);
+void          finish_reply_ui                (void);
 GtkWidget    *icon_button                    (const gchar *icon,
                                               gint         px,
                                               gboolean     compact,
@@ -548,28 +517,15 @@ void          on_message_nav_search_activate (GtkSearchEntry *entry,
                                               gpointer        data);
 void          on_message_nav_search_changed  (GtkEditable *entry,
                                               gpointer     data);
-void          on_regenerate_message          (GtkButton *button,
-                                              gpointer   data);
-void          prepend_earlier_messages       (guint    target_from,
-                                              gboolean preserve_scroll);
+void          prepare_reply_ui               (guint    turns,
+                                              gboolean rebuild);
 void          queue_earlier_messages         (void);
 void          read_only_notice               (void);
 void          refresh_images                 (void);
 void          refresh_summary_marker         (void);
-void          remove_regenerate_actions      (GtkWidget *bubble);
 void          render_chat                    (void);
-void          render_citations               (GtkBox        *body,
-                                              const Message *msg);
 void          render_history                 (guint count);
-void          render_message_bubble          (guint  index,
-                                              guint  count,
-                                              guint *turn);
-void          render_reply_notice            (GtkBox        *body,
-                                              const Message *msg);
 void          reset_token_estimate           (Chat *chat);
-/* Acquire a ref on msg for the bubble's copy action. */
-void          set_copy_message               (GtkWidget *bubble,
-                                              Message   *msg);
 void          set_disclosure_expanded        (GtkWidget *root,
                                               gboolean   expanded);
 void          sync_message_nav               (guint turns);
@@ -583,8 +539,6 @@ GtkWidget    *thought_widget                 (const gchar  *reasoning,
                                               GtkWidget   **view_out,
                                               GtkWidget   **title_out);
 void          update_bubble_actions          (GtkWidget *bubble);
-void          update_bubble_permissions      (GtkWidget *bubble,
-                                              gboolean   can_regenerate);
 void          update_title                   (void);
 
 /* net.c */
@@ -664,9 +618,6 @@ gchar        *parse_summary_response         (GBytes      *bytes,
                                               gboolean    *has_usage);
 gboolean      parse_usage_object             (JsonObject  *response,
                                               UsageRecord *out);
-void          prepare_reply_ui               (Message *reply_msg,
-                                              guint    turns,
-                                              gboolean rebuild);
 /* Copy usage and its request metadata for the next session transaction. */
 void          queue_usage                    (const UsageRecord *usage);
 void          process_sse_event              (const gchar *event);
@@ -722,8 +673,8 @@ double             font_size                  (const FontSetting *setting);
 guint              load_context_keep_turns    (void);
 guint              load_context_threshold     (void);
 void               load_css                   (void);
-gboolean           load_disabled_preference   (const gchar *key);
-gboolean           load_enabled_preference    (const gchar *key);
+gboolean           load_bool_preference       (const gchar *key,
+                                               gboolean     fallback);
 void               on_clear_usage_response    (AdwAlertDialog *alert,
                                                const gchar    *response,
                                                gpointer        data);
