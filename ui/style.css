@@ -112,6 +112,8 @@ menubutton.context-button > button:disabled { filter: opacity(.5); }
 .context-ring { color: @accent_color; }
 .context-ring.warning { color: @warning_color; }
 .context-ring.danger { color: @error_color; }
+.popover-info-list > box, .popover-info-row { min-height: 1.5em; }
+.popover-info-list label, .popover-info-row label { line-height: 1.45em; }
 progressbar.warning > trough > progress { background-color: @warning_color; }
 progressbar.danger > trough > progress { background-color: @error_color; }
 .msg-text, .chat-input { background: transparent; }

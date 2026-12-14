@@ -113,8 +113,10 @@ append_usage_kv_row (GtkBox      *box,
                      gboolean     strong)
 {
   GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
+  gtk_widget_add_css_class (row, "popover-info-row");
   GtkWidget *key = gtk_label_new (label_text);
   gtk_label_set_xalign (GTK_LABEL (key), 0);
+  gtk_widget_set_valign (key, GTK_ALIGN_START);
   gtk_widget_add_css_class (key, "dimmed");
   GtkWidget *value = gtk_label_new (value_text);
   gtk_label_set_xalign (GTK_LABEL (value), 1);
@@ -130,7 +132,7 @@ append_usage_kv_row (GtkBox      *box,
 static GtkWidget *
 build_message_usage_popover (const MessageUsage *usage)
 {
-  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_set_size_request (box, 230, -1);
   g_object_set (box, "margin-top", 6, "margin-bottom", 6, "margin-start", 6,
                 "margin-end", 6, NULL);
@@ -147,33 +149,38 @@ build_message_usage_popover (const MessageUsage *usage)
   gtk_box_append (GTK_BOX (header), model_label);
   gtk_box_append (GTK_BOX (box), header);
 
+  GtkWidget *details = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
   g_autofree gchar *prompt = format_int64_grouped (usage->prompt_tokens);
-  append_usage_kv_row (GTK_BOX (box), _ ("Input"), prompt, FALSE);
+  append_usage_kv_row (GTK_BOX (details), _ ("Input"), prompt, FALSE);
   if (usage->prompt_tokens > 0)
     {
       g_autofree gchar *hit = format_int64_grouped (usage->cache_hit_tokens);
       g_autofree gchar *hit_text = g_strdup_printf (
           "%s (%u%%)", hit,
           usage_percent (usage->cache_hit_tokens, usage->prompt_tokens));
-      append_usage_kv_row (GTK_BOX (box), _ ("Cache hit"), hit_text, FALSE);
+      append_usage_kv_row (GTK_BOX (details), _ ("Cache hit"), hit_text, FALSE);
       g_autofree gchar *miss = format_int64_grouped (usage->cache_miss_tokens);
-      append_usage_kv_row (GTK_BOX (box), _ ("Cache miss"), miss, FALSE);
+      append_usage_kv_row (GTK_BOX (details), _ ("Cache miss"), miss, FALSE);
     }
 
   g_autofree gchar *completion =
       format_int64_grouped (usage->completion_tokens);
-  append_usage_kv_row (GTK_BOX (box), _ ("Output"), completion, FALSE);
+  append_usage_kv_row (GTK_BOX (details), _ ("Output"), completion, FALSE);
   if (usage->reasoning_tokens > 0)
     {
       g_autofree gchar *reasoning =
           format_int64_grouped (usage->reasoning_tokens);
-      append_usage_kv_row (GTK_BOX (box), _ ("Reasoning"), reasoning, FALSE);
+      append_usage_kv_row (GTK_BOX (details), _ ("Reasoning"), reasoning,
+                           FALSE);
     }
+  gtk_box_append (GTK_BOX (box), details);
+
+  gtk_box_append (GTK_BOX (box),
+                  gtk_separator_new (GTK_ORIENTATION_HORIZONTAL));
 
   g_autofree gchar *total = format_int64_grouped (usage->prompt_tokens +
                                                   usage->completion_tokens);
   append_usage_kv_row (GTK_BOX (box), _ ("Total"), total, TRUE);
-  gtk_widget_set_margin_top (gtk_widget_get_last_child (box), 4);
 
   GtkWidget *popover = gtk_popover_new ();
   gtk_popover_set_child (GTK_POPOVER (popover), box);
