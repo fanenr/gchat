@@ -447,6 +447,7 @@ code_view (const gchar *lang)
   g_autoptr (GtkSourceBuffer) buffer =
       language != NULL ? gtk_source_buffer_new_with_language (language)
                        : gtk_source_buffer_new (NULL);
+  gtk_text_buffer_set_enable_undo (GTK_TEXT_BUFFER (buffer), FALSE);
   gtk_source_buffer_set_highlight_syntax (buffer, language != NULL);
   gtk_source_buffer_set_highlight_matching_brackets (buffer, FALSE);
   gtk_source_buffer_set_style_scheme (buffer, current_scheme ());

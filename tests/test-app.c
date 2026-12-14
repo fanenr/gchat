@@ -273,6 +273,9 @@ stream_frame_batch (void)
   g_assert_cmpuint (app->stream_tick, ==, tick);
   GtkTextBuffer *reason = gtk_text_view_get_buffer (
       GTK_TEXT_VIEW (app->reason_view));
+  g_assert_false (gtk_text_buffer_get_enable_undo (reason));
+  GtkTextBuffer *input = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
+  g_assert_true (gtk_text_buffer_get_enable_undo (input));
   g_assert_cmpint (gtk_text_buffer_get_char_count (reason), ==, 0);
   gtk_widget_remove_tick_callback (app->window, app->stream_tick);
   update_stream_frame (app->window, NULL, NULL);

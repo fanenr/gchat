@@ -1265,6 +1265,8 @@ ensure_view (MdCtx *ctx)
     g_ptr_array_add (ctx->record_widgets, view);
   ctx->view = GTK_TEXT_VIEW (view);
   ctx->buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  /* Do not retain previous versions of the streaming tail. */
+  gtk_text_buffer_set_enable_undo (ctx->buffer, FALSE);
   md_register_text_view (ctx->view);
   GtkTextIter start;
   gtk_text_buffer_get_start_iter (ctx->buffer, &start);

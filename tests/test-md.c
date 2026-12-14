@@ -933,8 +933,10 @@ stream_code_newlines (void)
       if (i == 0)
         card = gtk_widget_get_first_child (box);
       g_assert_true (gtk_widget_get_first_child (box) == card);
-      g_autofree gchar *shown =
-          text_view_content (code_card_source_view (card));
+      GtkWidget *view = code_card_source_view (card);
+      GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+      g_assert_false (gtk_text_buffer_get_enable_undo (buffer));
+      g_autofree gchar *shown = text_view_content (view);
       g_autofree gchar *copied =
           md_code_card_copy_text (code_card_copy_button (card));
       g_assert_cmpstr (shown, ==, steps[i].shown);
@@ -962,6 +964,7 @@ stream_incremental (void)
   g_assert_null (gtk_widget_get_next_sibling (prose));
 
   GtkTextBuffer *prose_buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (prose));
+  g_assert_false (gtk_text_buffer_get_enable_undo (prose_buf));
   g_autofree gchar *t1 = text_view_content (prose);
   g_assert_cmpstr (t1, ==, "Heading\nSecond with bold");
   GtkTextTag *bold = gtk_text_tag_table_lookup (

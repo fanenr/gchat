@@ -849,8 +849,9 @@ thought_widget (const gchar *reasoning,
   gtk_label_set_text (GTK_LABEL (title_label), title);
 
   /* GtkTextView avoids gaps in selection at fractional line heights. */
-  gtk_text_buffer_set_text (
-      gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), reasoning, -1);
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+  gtk_text_buffer_set_enable_undo (buffer, FALSE);
+  gtk_text_buffer_set_text (buffer, reasoning, -1);
   g_signal_connect_object (
       gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
       G_CALLBACK (md_defer_resize), view, G_CONNECT_SWAPPED);
