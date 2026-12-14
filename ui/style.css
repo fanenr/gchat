@@ -45,6 +45,35 @@
 .sidebar-row { min-height: 32px; }
 .sidebar-list label { font-size: 14px; }
 .sidebar-list row:selected { background: alpha(@window_fg_color, .095); }
+popover.row-menu > contents {
+  min-width: 136px;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid alpha(@window_fg_color, .08);
+}
+popover.row-menu separator {
+  margin: 4px 6px;
+  background: alpha(@window_fg_color, .08);
+}
+.row-menu-item {
+  min-height: 24px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-weight: normal;
+}
+.row-menu-item image { opacity: .72; }
+.row-menu-item:hover image, .row-menu-item:active image,
+.row-menu-item:focus-visible image {
+  opacity: 1;
+}
+popover.row-menu .row-menu-item label {
+  font-size: 14px;
+  font-weight: normal;
+}
+.row-menu-danger { color: @error_color; }
+.row-menu-danger image { opacity: .85; }
+.row-menu-danger:hover { background: alpha(@error_color, .12); }
+.row-menu-danger:active { background: alpha(@error_color, .18); }
 .message-nav-list.boxed-list { box-shadow: none; }
 .sidebar-group {
   min-height: 0;
@@ -182,6 +211,61 @@ button.input-chip:checked {
   color: @accent_color;
 }
 .input-chip label { font-weight: normal; }
+popover.choice-popover > contents {
+  min-width: 224px;
+  padding: 7px;
+  border-radius: 13px;
+  border: 1px solid alpha(@window_fg_color, .08);
+}
+popover.choice-popover label.choice-section {
+  font-size: 12px;
+  font-weight: 600;
+  color: alpha(@window_fg_color, .48);
+}
+popover.choice-popover separator {
+  margin: 6px 4px;
+  background: alpha(@window_fg_color, .08);
+}
+.choice-item {
+  min-height: 24px;
+  padding: 4px 10px;
+  border-radius: 7px;
+}
+.choice-item.active { background: alpha(@window_fg_color, .06); }
+.choice-item.active:hover { background: alpha(@window_fg_color, .1); }
+popover.choice-popover .choice-item label {
+  font-size: 14px;
+  font-weight: normal;
+}
+popover.choice-popover .choice-item.active label { font-weight: 500; }
+.choice-check { color: @accent_color; }
+.choice-segment-track {
+  background: alpha(@window_fg_color, .05);
+  border-radius: 8px;
+  padding: 3px;
+}
+.choice-segment {
+  min-height: 24px;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: alpha(@window_fg_color, .72);
+}
+.choice-segment:hover {
+  color: @window_fg_color;
+  background: alpha(@window_fg_color, .07);
+}
+.choice-segment.active {
+  background: alpha(@accent_color, .18);
+  color: @accent_color;
+  box-shadow: inset 0 0 0 1px alpha(@accent_color, .22);
+}
+.choice-segment.active:hover { background: alpha(@accent_color, .24); }
+popover.choice-popover .choice-segment label {
+  font-size: 13px;
+  font-weight: normal;
+}
+popover.choice-popover .choice-segment.active label { font-weight: 600; }
 .chat-scrollbar.vertical {
   min-width: 0;
   min-height: 0;

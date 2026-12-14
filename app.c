@@ -455,6 +455,7 @@ close_row_menu (GtkPopover *popover,
   GtkWidget *row = gtk_widget_get_parent (GTK_WIDGET (popover));
   if (row != NULL)
     {
+      gtk_widget_remove_css_class (row, "has-open-popup");
       g_object_set_data (G_OBJECT (row), "context-menu", NULL);
       gtk_widget_unparent (GTK_WIDGET (popover));
     }
@@ -652,45 +653,6 @@ on_row_copy (GtkButton *button G_GNUC_UNUSED,
   activate_new_chat (g_steal_pointer (&copy));
 }
 
-static void
-on_row_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
-             int              n_press G_GNUC_UNUSED,
-             double           x,
-             double           y,
-             gpointer         data)
-{
-  GtkWidget *row = data;
-  Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
-  if (chat == NULL || app->busy)
-    return;
-  GtkPopover *old = g_object_get_data (G_OBJECT (row), "context-menu");
-  if (old != NULL)
-    close_row_menu (old, NULL);
-  GtkWidget *popover = gtk_popover_new ();
-  gtk_widget_set_parent (popover, row);
-  g_object_set_data (G_OBJECT (row), "context-menu", popover);
-  GdkRectangle rect = { (int) x, (int) y, 1, 1 };
-  gtk_popover_set_pointing_to (GTK_POPOVER (popover), &rect);
-  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-  const gchar *labels[] = { chat->pinned ? _ ("Unpin") : _ ("Pin"),
-                            _ ("Copy"), _ ("Rename") };
-  GCallback callbacks[] = { G_CALLBACK (on_row_pin), G_CALLBACK (on_row_copy),
-                            G_CALLBACK (on_row_rename) };
-  for (guint i = 0; i < G_N_ELEMENTS (labels); i++)
-    {
-      GtkWidget *button = gtk_button_new_with_label (labels[i]);
-      gtk_widget_add_css_class (button, "flat");
-      g_signal_connect_swapped (button, "clicked",
-                                G_CALLBACK (gtk_popover_popdown), popover);
-      g_signal_connect (button, "clicked", callbacks[i], chat);
-      gtk_box_append (GTK_BOX (box), button);
-    }
-  gtk_popover_set_child (GTK_POPOVER (popover), box);
-  attach_macos_click_guard (popover);
-  g_signal_connect (popover, "closed", G_CALLBACK (close_row_menu), NULL);
-  gtk_popover_popup (GTK_POPOVER (popover));
-}
-
 void
 delete_chat (const gchar *id)
 {
@@ -774,6 +736,87 @@ on_delete_chat (GtkButton *button G_GNUC_UNUSED,
   g_signal_connect (dialog, "response", G_CALLBACK (on_delete_chat_response),
                     NULL);
   adw_dialog_present (ADW_DIALOG (dialog), app->window);
+}
+
+static GtkWidget *
+row_menu_item (GtkWidget   *popover,
+               const gchar *icon_name,
+               const gchar *text,
+               GCallback    callback,
+               Chat        *chat,
+               gboolean     danger)
+{
+  GtkWidget *button = gtk_button_new ();
+  gtk_widget_add_css_class (button, "flat");
+  gtk_widget_add_css_class (button, "row-menu-item");
+  if (danger)
+    gtk_widget_add_css_class (button, "row-menu-danger");
+  GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *icon = gtk_image_new_from_icon_name (icon_name);
+  gtk_image_set_pixel_size (GTK_IMAGE (icon), 15);
+  GtkWidget *label = gtk_label_new (text);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_widget_set_hexpand (label, TRUE);
+  gtk_box_append (GTK_BOX (content), icon);
+  gtk_box_append (GTK_BOX (content), label);
+  gtk_button_set_child (GTK_BUTTON (button), content);
+  g_signal_connect_swapped (button, "clicked",
+                            G_CALLBACK (gtk_popover_popdown), popover);
+  g_signal_connect (button, "clicked", callback, chat);
+  return button;
+}
+
+static void
+on_row_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
+             int              n_press G_GNUC_UNUSED,
+             double           x,
+             double           y,
+             gpointer         data)
+{
+  GtkWidget *row = data;
+  Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
+  if (chat == NULL || app->busy)
+    return;
+  GtkPopover *old = g_object_get_data (G_OBJECT (row), "context-menu");
+  if (old != NULL)
+    close_row_menu (old, NULL);
+  GtkWidget *popover = gtk_popover_new ();
+  gtk_widget_add_css_class (popover, "row-menu");
+  gtk_popover_set_position (GTK_POPOVER (popover), GTK_POS_BOTTOM);
+  gtk_popover_set_has_arrow (GTK_POPOVER (popover), FALSE);
+  gtk_widget_set_halign (popover, GTK_ALIGN_START);
+  gtk_widget_set_parent (popover, row);
+  gtk_widget_add_css_class (row, "has-open-popup");
+  g_object_set_data (G_OBJECT (row), "context-menu", popover);
+  GdkRectangle rect = { (int) x, (int) y, 1, 1 };
+  gtk_popover_set_pointing_to (GTK_POPOVER (popover), &rect);
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  const struct
+  {
+    const gchar *icon;
+    const gchar *label;
+    GCallback    callback;
+  } items[] = {
+    { "view-pin-symbolic", chat->pinned ? _ ("Unpin") : _ ("Pin"),
+      G_CALLBACK (on_row_pin) },
+    { "edit-copy-symbolic", _ ("Copy"), G_CALLBACK (on_row_copy) },
+    { "document-edit-symbolic", _ ("Rename"), G_CALLBACK (on_row_rename) },
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (items); i++)
+    {
+      gtk_box_append (GTK_BOX (box),
+                      row_menu_item (popover, items[i].icon, items[i].label,
+                                     items[i].callback, chat, FALSE));
+    }
+  gtk_box_append (GTK_BOX (box),
+                  gtk_separator_new (GTK_ORIENTATION_HORIZONTAL));
+  gtk_box_append (GTK_BOX (box),
+                  row_menu_item (popover, "user-trash-symbolic", _ ("Delete"),
+                                 G_CALLBACK (on_delete_chat), chat, TRUE));
+  gtk_popover_set_child (GTK_POPOVER (popover), box);
+  attach_macos_click_guard (popover);
+  g_signal_connect (popover, "closed", G_CALLBACK (close_row_menu), NULL);
+  gtk_popover_popup (GTK_POPOVER (popover));
 }
 
 static GtkWidget *
@@ -1162,10 +1205,9 @@ static GtkWidget *
 section_title (const gchar *text)
 {
   GtkWidget *label = gtk_label_new (text);
-  gtk_widget_add_css_class (label, "caption");
-  gtk_widget_add_css_class (label, "dimmed");
+  gtk_widget_add_css_class (label, "choice-section");
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  g_object_set (label, "margin-start", 10, "margin-top", 6, "margin-bottom", 2,
+  g_object_set (label, "margin-start", 10, "margin-top", 2, "margin-bottom", 4,
                 NULL);
   return label;
 }
@@ -1178,6 +1220,9 @@ choice_row (const gchar *text,
 {
   GtkWidget *row = gtk_button_new ();
   gtk_widget_add_css_class (row, "flat");
+  gtk_widget_add_css_class (row, "choice-item");
+  if (active)
+    gtk_widget_add_css_class (row, "active");
 
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
   GtkWidget *label = gtk_label_new (text);
@@ -1190,12 +1235,28 @@ choice_row (const gchar *text,
       GtkWidget *check =
           gtk_image_new_from_icon_name ("object-select-symbolic");
       gtk_image_set_pixel_size (GTK_IMAGE (check), 14);
+      gtk_widget_add_css_class (check, "choice-check");
       gtk_box_append (GTK_BOX (box), check);
     }
 
   gtk_button_set_child (GTK_BUTTON (row), box);
   g_signal_connect (row, "clicked", callback, (gpointer) value);
   return row;
+}
+
+static GtkWidget *
+effort_segment (const gchar *text,
+                const gchar *value,
+                gboolean     active)
+{
+  GtkWidget *button = gtk_button_new_with_label (text);
+  gtk_widget_add_css_class (button, "flat");
+  gtk_widget_add_css_class (button, "choice-segment");
+  if (active)
+    gtk_widget_add_css_class (button, "active");
+  g_signal_connect (button, "clicked", G_CALLBACK (on_effort_choice),
+                    (gpointer) value);
+  return button;
 }
 
 static void
@@ -1208,8 +1269,6 @@ refresh_choices (void)
   gtk_label_set_text (GTK_LABEL (app->chip_effort), _ (effort->label));
   gtk_widget_set_visible (app->web_toggle, web_tools_supported ());
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
-  g_object_set (box, "margin-top", 6, "margin-bottom", 6, "margin-start", 6,
-                "margin-end", 6, NULL);
 
   gtk_box_append (GTK_BOX (box), section_title (_ ("Model")));
   for (guint i = 0; i < G_N_ELEMENTS (MODELS); i++)
@@ -1220,19 +1279,21 @@ refresh_choices (void)
                                   g_str_equal (app->model, MODELS[i].value)));
     }
 
-  GtkWidget *sep = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
-  g_object_set (sep, "margin-top", 4, "margin-bottom", 4, NULL);
-  gtk_box_append (GTK_BOX (box), sep);
+  gtk_box_append (GTK_BOX (box),
+                  gtk_separator_new (GTK_ORIENTATION_HORIZONTAL));
 
   gtk_box_append (GTK_BOX (box), section_title (_ ("Reasoning level")));
+  GtkWidget *segments = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
+  gtk_box_set_homogeneous (GTK_BOX (segments), TRUE);
+  gtk_widget_add_css_class (segments, "choice-segment-track");
   for (guint i = 0; i < G_N_ELEMENTS (EFFORTS); i++)
     {
-      gtk_box_append (GTK_BOX (box),
-                      choice_row (_ (EFFORTS[i].label),
-                                  G_CALLBACK (on_effort_choice),
-                                  EFFORTS[i].value,
-                                  g_str_equal (app->effort, EFFORTS[i].value)));
+      gtk_box_append (GTK_BOX (segments),
+                      effort_segment (_ (EFFORTS[i].label), EFFORTS[i].value,
+                                      g_str_equal (app->effort,
+                                                   EFFORTS[i].value)));
     }
+  gtk_box_append (GTK_BOX (box), segments);
 
   gtk_popover_set_child (GTK_POPOVER (app->choice_popover), box);
 }
@@ -1786,6 +1847,7 @@ build_content (void)
   app->send = GTK_WIDGET (gtk_builder_get_object (builder, "send"));
   app->choice_popover =
       GTK_WIDGET (gtk_builder_get_object (builder, "choice_popover"));
+  gtk_popover_set_offset (GTK_POPOVER (app->choice_popover), 0, -6);
   app->model_chip = GTK_WIDGET (gtk_builder_get_object (builder, "model_chip"));
   app->chip_model = GTK_WIDGET (gtk_builder_get_object (builder, "chip_model"));
   app->chip_effort =

@@ -512,12 +512,20 @@ Adw.ToolbarView content {
 
               Gtk.MenuButton model_chip {
                 tooltip-text: _("Model and reasoning level");
+                direction: up;
 
                 styles [
                   "input-chip",
                 ]
 
-                popover: Gtk.Popover choice_popover {};
+                popover: Gtk.Popover choice_popover {
+                  has-arrow: false;
+                  halign: end;
+
+                  styles [
+                    "choice-popover",
+                  ]
+                };
 
                 child: Gtk.Box {
                   orientation: horizontal;
