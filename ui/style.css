@@ -108,6 +108,7 @@
 .prompt-editor { line-height: 1.45; }
 dialog.prompt-dialog .message-area { padding-bottom: 0; }
 dialog.prompt-dialog .response-area { padding-top: 8px; }
+menubutton.context-button > button:disabled { filter: opacity(.5); }
 .context-ring { color: @accent_color; }
 .context-ring.warning { color: @warning_color; }
 .context-ring.danger { color: @error_color; }

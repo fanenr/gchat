@@ -251,10 +251,13 @@ Adw.ToolbarView content {
               Gtk.MenuButton context_menu {
                 tooltip-text: _("Conversation context");
                 direction: up;
-                has-frame: false;
                 valign: center;
 
-                styles [ "circular" ]
+                styles [
+                  "flat",
+                  "circular",
+                  "context-button",
+                ]
 
                 accessibility {
                   label: _("Conversation context");

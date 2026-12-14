@@ -1976,12 +1976,17 @@ draw_context_ring (GtkDrawingArea *area,
 {
   GdkRGBA color;
   gtk_widget_get_color (GTK_WIDGET (area), &color);
+  /* Raise track alpha while insensitive so the dimmed ring stays legible. */
+  gboolean insensitive =
+      (gtk_widget_get_state_flags (GTK_WIDGET (area)) &
+       GTK_STATE_FLAG_INSENSITIVE) != 0;
   /* The button can allocate more space than the icon's requested size. */
   gdouble radius = MIN (MIN (width, height), 16) / 2.0 - 1;
   gdouble x = width / 2.0, y = height / 2.0;
   cairo_set_line_width (cr, 2);
   cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
-  cairo_set_source_rgba (cr, color.red, color.green, color.blue, 0.22);
+  cairo_set_source_rgba (cr, color.red, color.green, color.blue,
+                         color.alpha * (insensitive ? 0.35 : 0.22));
   cairo_arc (cr, x, y, radius, 0, 2 * G_PI);
   cairo_stroke (cr);
   if (app->context_fraction > 0)
