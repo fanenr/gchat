@@ -324,15 +324,16 @@ app_toast_retry (const gchar *msg)
 /* ---------- sidebar ---------- */
 
 void
-set_busy (gboolean busy)
+update_request_ui (void)
 {
-  app->busy = busy;
+  gboolean busy = request_busy ();
   gtk_button_set_icon_name (GTK_BUTTON (app->send),
                             busy ? "process-stop-symbolic" : "go-up-symbolic");
   if (busy)
     {
-      const gchar *tooltip = app->compacting ? _ ("Stop compressing (%s+.)")
-                                             : _ ("Stop generating (%s+.)");
+      const gchar *tooltip = app->request.phase == REQUEST_COMPRESSING
+                                 ? _ ("Stop compressing (%s+.)")
+                                 : _ ("Stop generating (%s+.)");
       set_shortcut_tooltip (app->send, tooltip);
     }
   else
@@ -501,7 +502,7 @@ find_blank_chat (void)
 void
 on_new_chat (void)
 {
-  if (app->busy || adw_application_window_get_visible_dialog (
+  if (request_busy () || adw_application_window_get_visible_dialog (
                        ADW_APPLICATION_WINDOW (app->window)) != NULL)
     {
       return;
@@ -591,7 +592,7 @@ on_row_rename (GtkButton *button G_GNUC_UNUSED,
                gpointer   data)
 {
   Chat *chat = data;
-  if (app->busy)
+  if (request_busy ())
     return;
 
   AdwAlertDialog *dialog =
@@ -617,7 +618,7 @@ on_row_pin (GtkButton *button G_GNUC_UNUSED,
             gpointer   data)
 {
   Chat *chat = data;
-  if (app->busy)
+  if (request_busy ())
     return;
   chat->pinned = !chat->pinned;
   chat->dirty = TRUE;
@@ -630,7 +631,7 @@ on_row_copy (GtkButton *button G_GNUC_UNUSED,
              gpointer   data)
 {
   Chat *source = data;
-  if (app->busy)
+  if (request_busy ())
     return;
 
   if (!ensure_chat_loaded (source))
@@ -656,7 +657,7 @@ on_row_copy (GtkButton *button G_GNUC_UNUSED,
 void
 delete_chat (const gchar *id)
 {
-  if (app->busy || id == NULL)
+  if (request_busy () || id == NULL)
     return;
   guint index;
   for (index = 0; index < app->chats->len; index++)
@@ -712,7 +713,7 @@ static void
 on_delete_chat (GtkButton *button G_GNUC_UNUSED,
                 gpointer   data)
 {
-  if (app->busy)
+  if (request_busy ())
     return;
   Chat *chat = data;
   if (!app->confirm_delete_chat)
@@ -775,7 +776,7 @@ on_row_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
 {
   GtkWidget *row = data;
   Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
-  if (chat == NULL || app->busy)
+  if (chat == NULL || request_busy ())
     return;
   GtkPopover *old = g_object_get_data (G_OBJECT (row), "context-menu");
   if (old != NULL)
@@ -953,15 +954,15 @@ sidebar_search_free (gpointer data)
 static void
 cancel_search (void)
 {
-  g_clear_handle_id (&app->search_restart_source, g_source_remove);
-  g_cancellable_cancel (app->search_cancel);
-  g_clear_object (&app->search_cancel);
+  g_clear_handle_id (&app->sidebar_search.restart_source, g_source_remove);
+  g_cancellable_cancel (app->sidebar_search.cancel);
+  g_clear_object (&app->sidebar_search.cancel);
 }
 
 static gboolean
 restart_search (gpointer data G_GNUC_UNUSED)
 {
-  app->search_restart_source = 0;
+  app->sidebar_search.restart_source = 0;
   rebuild_sidebar ();
   return G_SOURCE_REMOVE;
 }
@@ -971,11 +972,11 @@ restart_search (gpointer data G_GNUC_UNUSED)
 void
 pause_search_for_write (void)
 {
-  if (app->search_cancel == NULL)
+  if (app->sidebar_search.cancel == NULL)
     return;
   cancel_search ();
   if (!app->preparing_close && !app->closing)
-    app->search_restart_source = g_idle_add (restart_search, NULL);
+    app->sidebar_search.restart_source = g_idle_add (restart_search, NULL);
 }
 
 static gint
@@ -1031,11 +1032,11 @@ search_done (GObject      *source G_GNUC_UNUSED,
 {
   GTask *task = G_TASK (result);
   if (app == NULL || app->closing ||
-      app->search_cancel != g_task_get_cancellable (task))
+      app->sidebar_search.cancel != g_task_get_cancellable (task))
     {
       return;
     }
-  g_clear_object (&app->search_cancel);
+  g_clear_object (&app->sidebar_search.cancel);
   SidebarSearch *search = g_task_get_task_data (task);
   const gchar *current = gtk_editable_get_text (GTK_EDITABLE (app->search));
   if (!g_str_equal (current, search->query))
@@ -1096,9 +1097,9 @@ rebuild_sidebar (void)
     }
   show_sidebar (search->matches);
   search->path = g_strdup (path);
-  app->search_cancel = g_cancellable_new ();
+  app->sidebar_search.cancel = g_cancellable_new ();
   g_autoptr (GTask) task =
-      g_task_new (NULL, app->search_cancel, search_done, NULL);
+      g_task_new (NULL, app->sidebar_search.cancel, search_done, NULL);
   g_task_set_task_data (task, search, sidebar_search_free);
   g_task_run_in_thread (task, search_history);
 }
@@ -1128,7 +1129,7 @@ on_row_selected (GtkListBox    *list G_GNUC_UNUSED,
                  GtkListBoxRow *row,
                  gpointer       data G_GNUC_UNUSED)
 {
-  if (app->syncing || row == NULL || app->busy)
+  if (app->syncing || row == NULL || request_busy ())
     return;
   Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
   if (chat == NULL || chat == app->chat)
@@ -1404,9 +1405,9 @@ on_input_key (GtkEventControllerKey *controller,
          commits the text, so pass it on to the input method. */
       if (app->preedit)
         return GDK_EVENT_PROPAGATE;
-      if (app->busy)
+      if (request_busy ())
         {
-          app_toast (app->compacting
+          app_toast (app->request.phase == REQUEST_COMPRESSING
                          ? _ ("Compressing context. Click ■ to stop")
                          : _ ("Generating. Click ■ to stop"));
         }
@@ -1482,8 +1483,8 @@ on_input_content_changed (GtkAdjustment *adj G_GNUC_UNUSED)
 {
   if (app == NULL || app->closing)
     return;
-  if (app->input_stick.follow && caret_at_end ())
-    stick_queue_scroll (&app->input_stick);
+  if (app->scroll.input.follow && caret_at_end ())
+    stick_queue_scroll (&app->scroll.input);
 }
 
 static void
@@ -1491,7 +1492,7 @@ on_input_value_changed (GtkAdjustment *adj G_GNUC_UNUSED)
 {
   if (app == NULL || app->closing)
     return;
-  stick_on_value_changed (&app->input_stick);
+  stick_on_value_changed (&app->scroll.input);
 }
 
 static gboolean
@@ -1577,22 +1578,12 @@ static void
 cancel_ui_updates (void)
 {
   cancel_search ();
-  cancel_stream_update ();
-  cancel_history_scroll ();
-  g_clear_handle_id (&app->reflow_timer, g_source_remove);
+  cancel_request_updates ();
+  cancel_history_updates ();
+  cancel_scroll_updates ();
+  cancel_input_layout ();
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
-  g_clear_handle_id (&app->usage_retry_source, g_source_remove);
-  stick_stop_smooth (&app->chat_stick);
-  g_clear_handle_id (&app->chat_stick.scroll_source, g_source_remove);
-  g_clear_handle_id (&app->input_stick.scroll_source, g_source_remove);
-  g_clear_handle_id (&app->chat_bar_timer, g_source_remove);
-  g_clear_handle_id (&app->fit_retry_timer, g_source_remove);
-  g_clear_handle_id (&app->sync_retry_timer, g_source_remove);
-  g_clear_handle_id (&app->fit_source, g_source_remove);
   g_clear_handle_id (&app->focus_source, g_source_remove);
-  if (app->sync_tick && app->input != NULL)
-    gtk_widget_remove_tick_callback (app->input, app->sync_tick);
-  app->sync_tick = app->sync_frames_left = 0;
 }
 
 gboolean
@@ -1605,14 +1596,8 @@ on_close (GtkWindow *window G_GNUC_UNUSED,
     return TRUE;
   app->preparing_close = TRUE;
   cancel_search ();
-  g_cancellable_cancel (app->cancel);
   g_cancellable_cancel (app->image_cancel);
-  if (app->compacting)
-    end_compression ();
-  else if (app->encoding)
-    end_encoding ();
-  else
-    flush_stream ();
+  request_stop_for_close ();
   gboolean saved = save_session ();
   app->preparing_close = FALSE;
   if (!saved)
@@ -1920,7 +1905,7 @@ build_content (void)
   GtkEventController *hover = gtk_event_controller_motion_new ();
   g_signal_connect (hover, "enter", G_CALLBACK (on_chat_bar_enter), NULL);
   gtk_widget_add_controller (app->chat_bar, hover);
-  app->chat_stick.adj = vadj;
+  app->scroll.chat.adj = vadj;
   g_signal_connect (vadj, "changed", G_CALLBACK (on_content_changed), NULL);
   g_signal_connect (vadj, "value-changed", G_CALLBACK (on_value_changed), NULL);
 
@@ -1940,7 +1925,7 @@ build_content (void)
 
   GtkAdjustment *input_adj = gtk_scrolled_window_get_vadjustment (
       GTK_SCROLLED_WINDOW (app->input_frame));
-  app->input_stick.adj = input_adj;
+  app->scroll.input.adj = input_adj;
   g_signal_connect (input_adj, "changed", G_CALLBACK (on_input_content_changed),
                     NULL);
   g_signal_connect (input_adj, "value-changed",
@@ -2022,7 +2007,7 @@ on_search_action (GSimpleAction *action G_GNUC_UNUSED,
                   GVariant      *param G_GNUC_UNUSED,
                   gpointer       data G_GNUC_UNUSED)
 {
-  if (app->busy || adw_application_window_get_visible_dialog (
+  if (request_busy () || adw_application_window_get_visible_dialog (
                        ADW_APPLICATION_WINDOW (app->window)) != NULL)
     {
       return;
@@ -2049,8 +2034,8 @@ on_stop_action (GSimpleAction *action G_GNUC_UNUSED,
                 GVariant      *param G_GNUC_UNUSED,
                 gpointer       data G_GNUC_UNUSED)
 {
-  if (app->busy)
-    g_cancellable_cancel (app->cancel);
+  if (request_busy ())
+    g_cancellable_cancel (app->request.cancel);
 }
 
 static void
@@ -2127,7 +2112,7 @@ activate (GtkApplication *gtk_app,
 
   g_clear_object (&app->window);
   app->closing = FALSE;
-  app->input_height_request = 0;
+  app->layout.height_request = 0;
   app->window = adw_application_window_new (gtk_app);
   g_object_ref (app->window);
   gtk_window_set_default_size (GTK_WINDOW (app->window), 940, 800);
@@ -2196,8 +2181,6 @@ gchat_main (int     argc,
   /* Allow an in-progress read of an inactive session to release its lock. */
   sqlite3_busy_timeout (app->db, 250);
   app->deleted_chat_ids = g_ptr_array_new_with_free_func (g_free);
-  app->answer = g_string_new (NULL);
-  app->reasoning = g_string_new (NULL);
   app->chats = g_steal_pointer (&chats);
   app->model = g_steal_pointer (&model);
   app->effort = g_steal_pointer (&effort);
@@ -2267,24 +2250,18 @@ app_clear (void)
       g_clear_object (&app->window);
     }
   g_clear_object (&app->session);
-  g_clear_object (&app->cancel);
+  request_clear ();
   g_clear_object (&app->image_cancel);
-  g_clear_pointer (&app->reply_stream, md_stream_free);
-  g_clear_pointer (&app->reply_msg, message_unref);
   invalidate_retry ();
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);
-  g_clear_pointer (&app->pending_usage, g_ptr_array_unref);
+  g_clear_pointer (&app->usage.pending, g_ptr_array_unref);
   sqlite3_close (app->db);
-  g_string_free (app->answer, TRUE);
-  g_string_free (app->reasoning, TRUE);
   g_free (app->model);
   g_free (app->effort);
   g_free (app->api_key);
   g_free (app->default_system_prompt);
   g_free (app->kill_text);
-  g_free (app->reply_title);
-  g_free (app->reply_usage_model);
   g_queue_clear_full (&app->pending_toasts, g_object_unref);
   clear_image_caches ();
   g_clear_pointer (&app, g_free);

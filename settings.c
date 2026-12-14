@@ -234,8 +234,11 @@ on_prompt_response (AdwAlertDialog *dialog,
                     const gchar    *response,
                     gpointer        data)
 {
-  if (!g_str_equal (response, "save") || app->compacting)
-    return;
+  if (!g_str_equal (response, "save") ||
+      app->request.phase == REQUEST_COMPRESSING)
+    {
+      return;
+    }
   PromptEditorState *state = prompt_editor_state (dialog);
   gboolean global = GPOINTER_TO_INT (data);
   PromptMode selected = global ? PROMPT_CUSTOM : selected_prompt_mode (dialog);
@@ -374,7 +377,7 @@ on_prompt_clicked (GtkButton *button G_GNUC_UNUSED,
                    gpointer   data)
 {
   gboolean global = GPOINTER_TO_INT (data);
-  if (app->compacting || (!global && app->busy))
+  if (app->request.phase == REQUEST_COMPRESSING || (!global && request_busy ()))
     return;
   if (!global)
     gtk_menu_button_popdown (GTK_MENU_BUTTON (app->context_menu));
@@ -462,7 +465,7 @@ refresh_message_fonts (void)
        bubble != NULL; bubble = gtk_widget_get_next_sibling (bubble))
     {
       /* The marker and live reply use CSS and do not need to be rerendered. */
-      if (bubble == app->summary_marker || bubble == app->reply_bubble)
+      if (bubble == app->summary_marker || bubble == app->reply.bubble)
         continue;
       BubbleState *state = bubble_state (bubble);
       if (state == NULL)
@@ -1154,7 +1157,7 @@ refresh_usage_page (UsagePageState *page)
       if (store_query_usage (app->db, 0, NULL, &all_totals, NULL, NULL))
         all_requests = all_totals.requests;
     }
-  gboolean pending = app->pending_usage != NULL && app->pending_usage->len > 0;
+  gboolean pending = app->usage.pending != NULL && app->usage.pending->len > 0;
   gtk_widget_set_sensitive (page->clear_usage, all_requests > 0 || pending);
 }
 
@@ -1201,9 +1204,9 @@ on_clear_usage_response (AdwAlertDialog *alert G_GNUC_UNUSED,
                       _ ("Failed to clear usage history"));
       return;
     }
-  if (app->pending_usage != NULL)
-    g_ptr_array_set_size (app->pending_usage, 0);
-  g_clear_handle_id (&app->usage_retry_source, g_source_remove);
+  if (app->usage.pending != NULL)
+    g_ptr_array_set_size (app->usage.pending, 0);
+  g_clear_handle_id (&app->usage.retry_source, g_source_remove);
   refresh_usage_page (page);
   refresh_chat_usage ();
   settings_toast (GTK_WIDGET (page->dialog), _ ("Usage history cleared"));
@@ -1551,7 +1554,7 @@ void
 on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
                      gpointer   data G_GNUC_UNUSED)
 {
-  if (app->compacting || app->encoding)
+  if (request_locks_input ())
     return;
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
       "/cc/arthur63/gchat/settings.ui");

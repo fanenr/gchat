@@ -30,6 +30,15 @@ stick_stop_smooth (Stick *stick)
   stick->smooth_time = 0;
 }
 
+void
+cancel_scroll_updates (void)
+{
+  stick_stop_smooth (&app->scroll.chat);
+  g_clear_handle_id (&app->scroll.chat.scroll_source, g_source_remove);
+  g_clear_handle_id (&app->scroll.input.scroll_source, g_source_remove);
+  g_clear_handle_id (&app->scroll.bar_timer, g_source_remove);
+}
+
 /* Adjustment signals run synchronously, including during page-size changes. */
 void
 stick_set_value (Stick  *stick,
@@ -143,9 +152,9 @@ void
 scroll_bottom (void)
 {
   cancel_history_scroll ();
-  app->chat_stick.follow = TRUE;
-  stick_stop_smooth (&app->chat_stick);
-  stick_queue_scroll (&app->chat_stick);
+  app->scroll.chat.follow = TRUE;
+  stick_stop_smooth (&app->scroll.chat);
+  stick_queue_scroll (&app->scroll.chat);
 }
 
 /* Scrollbar: shows on scroll and fades out after 1.2s idle; stays hidden while
@@ -155,7 +164,7 @@ chat_bar_fade_cb (gpointer data G_GNUC_UNUSED)
 {
   if (app == NULL)
     return G_SOURCE_REMOVE;
-  app->chat_bar_timer = 0;
+  app->scroll.bar_timer = 0;
   if (!app->closing && app->chat_bar != NULL)
     gtk_widget_add_css_class (app->chat_bar, "faded");
   return G_SOURCE_REMOVE;
@@ -167,16 +176,16 @@ chat_bar_show (void)
   if (app == NULL || app->closing || app->chat_bar == NULL)
     return;
   gtk_widget_remove_css_class (app->chat_bar, "faded");
-  if (app->chat_bar_timer == 0)
+  if (app->scroll.bar_timer == 0)
     {
-      app->chat_bar_timer =
+      app->scroll.bar_timer =
           g_timeout_add (CHAT_BAR_FADE_MS, chat_bar_fade_cb, NULL);
       return;
     }
 
   /* Extend the existing timeout rather than replace it for each scroll. */
   GSource *source =
-      g_main_context_find_source_by_id (NULL, app->chat_bar_timer);
+      g_main_context_find_source_by_id (NULL, app->scroll.bar_timer);
   gint64 deadline = g_get_monotonic_time () +
                     CHAT_BAR_FADE_MS * G_TIME_SPAN_MILLISECOND;
   g_source_set_ready_time (source, deadline);
@@ -194,7 +203,7 @@ update_chat_bar (GtkAdjustment *adj,
         chat_bar_show ();
       return;
     }
-  g_clear_handle_id (&app->chat_bar_timer, g_source_remove);
+  g_clear_handle_id (&app->scroll.bar_timer, g_source_remove);
   gtk_widget_add_css_class (app->chat_bar, "faded");
 }
 
@@ -211,7 +220,7 @@ on_chat_bar_enter (GtkEventControllerMotion *motion G_GNUC_UNUSED,
 static gboolean
 release_scroll_anchor (gpointer data G_GNUC_UNUSED)
 {
-  app->preserve_scroll_source = 0;
+  app->history.preserve_scroll_source = 0;
   return G_SOURCE_REMOVE;
 }
 
@@ -219,11 +228,11 @@ release_scroll_anchor (gpointer data G_GNUC_UNUSED)
 void
 preserve_scroll_position (void)
 {
-  GtkAdjustment *adj = app->chat_stick.adj;
-  app->earlier_anchor_upper = gtk_adjustment_get_upper (adj);
-  app->earlier_anchor_value = gtk_adjustment_get_value (adj);
-  g_clear_handle_id (&app->preserve_scroll_source, g_source_remove);
-  app->preserve_scroll_source =
+  GtkAdjustment *adj = app->scroll.chat.adj;
+  app->history.earlier_anchor_upper = gtk_adjustment_get_upper (adj);
+  app->history.earlier_anchor_value = gtk_adjustment_get_value (adj);
+  g_clear_handle_id (&app->history.preserve_scroll_source, g_source_remove);
+  app->history.preserve_scroll_source =
       g_timeout_add (200, release_scroll_anchor, NULL);
 }
 
@@ -255,38 +264,39 @@ on_content_changed (GtkAdjustment *adj)
 {
   if (app == NULL || app->closing)
     return;
-  if (app->preserve_scroll_source != 0)
+  if (app->history.preserve_scroll_source != 0)
     {
       gdouble upper = gtk_adjustment_get_upper (adj);
-      gdouble delta = upper - app->earlier_anchor_upper;
+      gdouble delta = upper - app->history.earlier_anchor_upper;
       if (delta > 0.5)
         {
-          stick_set_value (&app->chat_stick, app->earlier_anchor_value + delta);
-          app->earlier_anchor_upper = upper;
-          app->earlier_anchor_value = gtk_adjustment_get_value (adj);
+          stick_set_value (&app->scroll.chat,
+                           app->history.earlier_anchor_value + delta);
+          app->history.earlier_anchor_upper = upper;
+          app->history.earlier_anchor_value = gtk_adjustment_get_value (adj);
           shift_chat_selection_anchor (delta);
         }
       update_chat_bar (adj, FALSE);
       return;
     }
-  gboolean streaming = app->busy && !app->compacting && !app->encoding;
-  if (app->chat_stick.follow)
+  gboolean streaming = app->request.phase == REQUEST_STREAMING;
+  if (app->scroll.chat.follow)
     {
       /* Ease downward growth during streaming; snap immediately on initial
          layout or when collapsing content shrinks the range. */
       if (streaming && app->scroller != NULL &&
           gtk_widget_get_mapped (app->scroller) &&
-          stick_bottom (&app->chat_stick) > gtk_adjustment_get_value (adj))
+          stick_bottom (&app->scroll.chat) > gtk_adjustment_get_value (adj))
         {
-          stick_queue_smooth (&app->chat_stick);
+          stick_queue_smooth (&app->scroll.chat);
         }
       else
         {
-          stick_stop_smooth (&app->chat_stick);
-          stick_scroll (&app->chat_stick);
+          stick_stop_smooth (&app->scroll.chat);
+          stick_scroll (&app->scroll.chat);
         }
     }
-  update_chat_bar (adj, !(streaming && app->chat_stick.follow));
+  update_chat_bar (adj, !(streaming && app->scroll.chat.follow));
 }
 
 void
@@ -294,12 +304,12 @@ on_value_changed (GtkAdjustment *adj)
 {
   if (app == NULL || app->closing)
     return;
-  update_chat_bar (adj, !app->chat_stick.setting);
-  if (app->chat_stick.setting)
+  update_chat_bar (adj, !app->scroll.chat.setting);
+  if (app->scroll.chat.setting)
     return;
-  g_clear_handle_id (&app->preserve_scroll_source, g_source_remove);
-  stick_on_value_changed (&app->chat_stick);
-  if (!app->chat_stick.follow && gtk_adjustment_get_value (adj) < 320.0)
+  g_clear_handle_id (&app->history.preserve_scroll_source, g_source_remove);
+  stick_on_value_changed (&app->scroll.chat);
+  if (!app->scroll.chat.follow && gtk_adjustment_get_value (adj) < 320.0)
     queue_earlier_messages ();
 }
 
@@ -1128,7 +1138,7 @@ chat_selection_update_doc (ChatSelection          *state,
   if (!state->target_locked)
     {
       /* Streaming updates can add, remove, or resize bubbles every frame. */
-      if (app != NULL && app->busy)
+      if (app != NULL && request_busy ())
         g_clear_pointer (&state->gap_targets, g_array_unref);
       if (state->gap_targets == NULL)
         {
@@ -1500,9 +1510,9 @@ fit_input_height (void)
       target = CLAMP (natural + 4, INPUT_MIN_HEIGHT, INPUT_MAX_HEIGHT);
     }
 
-  if (app->input_height_request == target)
+  if (app->layout.height_request == target)
     return FALSE;
-  app->input_height_request = target;
+  app->layout.height_request = target;
   gtk_widget_set_size_request (app->input_frame, -1, target);
   return TRUE;
 }
@@ -1513,7 +1523,8 @@ update_send_state (void)
   gboolean has_text = gtk_text_buffer_get_char_count (gtk_text_view_get_buffer (
                           GTK_TEXT_VIEW (app->input))) > 0;
   gboolean has_images = app->chat != NULL && *current_images () != NULL;
-  gtk_widget_set_sensitive (app->send, app->busy || has_text || has_images);
+  gtk_widget_set_sensitive (app->send,
+                            request_busy () || has_text || has_images);
   /* The buffer is empty during composition, and the placeholder would
      collapse with the preedit text. */
   if (app->placeholder != NULL)
@@ -1551,8 +1562,8 @@ sync_one_scroller (Stick *stick,
 static void
 sync_geometry_now (void)
 {
-  sync_one_scroller (&app->input_stick, gtk_widget_get_height (app->input));
-  sync_one_scroller (&app->chat_stick, gtk_widget_get_height (app->scroller));
+  sync_one_scroller (&app->scroll.input, gtk_widget_get_height (app->input));
+  sync_one_scroller (&app->scroll.chat, gtk_widget_get_height (app->scroller));
 
   for (GtkWidget *msg = gtk_widget_get_first_child (app->messages); msg != NULL;
        msg = gtk_widget_get_next_sibling (msg))
@@ -1570,16 +1581,16 @@ geometry_sync_tick (GtkWidget     *widget G_GNUC_UNUSED,
 {
   sync_geometry_now ();
 
-  if (--app->sync_frames_left)
+  if (--app->layout.sync_frames_left)
     return G_SOURCE_CONTINUE;
-  app->sync_tick = 0;
+  app->layout.sync_tick = 0;
   return G_SOURCE_REMOVE;
 }
 
 static gboolean
 geometry_sync_retry_cb (gpointer data G_GNUC_UNUSED)
 {
-  app->sync_retry_timer = 0;
+  app->layout.sync_retry_timer = 0;
   sync_geometry_now ();
   return G_SOURCE_REMOVE;
 }
@@ -1591,20 +1602,21 @@ schedule_geometry_sync (void)
     return;
   /* Keep a delayed fallback pass in case GTK finishes laying out after the
      three immediate frame ticks. */
-  g_clear_handle_id (&app->sync_retry_timer, g_source_remove);
-  app->sync_retry_timer = g_timeout_add (250, geometry_sync_retry_cb, NULL);
+  g_clear_handle_id (&app->layout.sync_retry_timer, g_source_remove);
+  app->layout.sync_retry_timer =
+      g_timeout_add (250, geometry_sync_retry_cb, NULL);
 
-  if (app->sync_tick != 0)
+  if (app->layout.sync_tick != 0)
     return;
-  app->sync_frames_left = 3;
-  app->sync_tick =
+  app->layout.sync_frames_left = 3;
+  app->layout.sync_tick =
       gtk_widget_add_tick_callback (app->input, geometry_sync_tick, NULL, NULL);
 }
 
 static gboolean
 fit_input_height_retry (gpointer data G_GNUC_UNUSED)
 {
-  app->fit_retry_timer = 0;
+  app->layout.fit_retry_timer = 0;
   if (fit_input_height ())
     schedule_geometry_sync ();
   return G_SOURCE_REMOVE;
@@ -1615,11 +1627,12 @@ fit_input_height_retry (gpointer data G_GNUC_UNUSED)
 static gboolean
 fit_input_height_idle (gpointer data G_GNUC_UNUSED)
 {
-  app->fit_source = 0;
+  app->layout.fit_source = 0;
   if (fit_input_height ())
     schedule_geometry_sync ();
-  g_clear_handle_id (&app->fit_retry_timer, g_source_remove);
-  app->fit_retry_timer = g_timeout_add (120, fit_input_height_retry, NULL);
+  g_clear_handle_id (&app->layout.fit_retry_timer, g_source_remove);
+  app->layout.fit_retry_timer =
+      g_timeout_add (120, fit_input_height_retry, NULL);
   return G_SOURCE_REMOVE;
 }
 
@@ -1630,6 +1643,19 @@ refresh_input (gboolean reuse_context)
     return;
   update_send_state ();
   update_context_display (reuse_context);
-  if (!app->fit_source)
-    app->fit_source = g_idle_add (fit_input_height_idle, NULL);
+  if (!app->layout.fit_source)
+    app->layout.fit_source = g_idle_add (fit_input_height_idle, NULL);
+}
+
+void
+cancel_input_layout (void)
+{
+  InputLayout *layout = &app->layout;
+  g_clear_handle_id (&layout->fit_source, g_source_remove);
+  g_clear_handle_id (&layout->fit_retry_timer, g_source_remove);
+  g_clear_handle_id (&layout->sync_retry_timer, g_source_remove);
+  if (layout->sync_tick != 0 && app->input != NULL)
+    gtk_widget_remove_tick_callback (app->input, layout->sync_tick);
+  layout->sync_tick = 0;
+  layout->sync_frames_left = 0;
 }

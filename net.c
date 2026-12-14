@@ -57,7 +57,7 @@ sse_data (const gchar *line)
 }
 
 static void
-sse_buffer_free (gpointer data)
+string_buffer_free (gpointer data)
 {
   g_string_free (data, TRUE);
 }
@@ -239,16 +239,16 @@ json_array_to_string (JsonArray *array)
 static void
 set_thought_label (gdouble seconds)
 {
-  if (app->reason_title == NULL)
+  if (app->reply.reason_title == NULL)
     return;
   g_autofree gchar *text = thought_title (seconds);
-  gtk_label_set_text (GTK_LABEL (app->reason_title), text);
+  gtk_label_set_text (GTK_LABEL (app->reply.reason_title), text);
 }
 
 static gdouble
 elapsed_seconds (void)
 {
-  return (g_get_monotonic_time () - app->request_started) / 1e6;
+  return (g_get_monotonic_time () - app->reply.started) / 1e6;
 }
 
 /* Return an owned title made from the first nonblank line, or NULL. */
@@ -264,14 +264,21 @@ short_title (const gchar *text)
   return *title ? g_steal_pointer (&title) : NULL;
 }
 
-void
+static void
 cancel_stream_update (void)
 {
-  app->stream_last_frame = 0;
-  if (app->stream_tick == 0)
+  app->reply.last_frame = 0;
+  if (app->reply.tick == 0)
     return;
-  gtk_widget_remove_tick_callback (app->window, app->stream_tick);
-  app->stream_tick = 0;
+  gtk_widget_remove_tick_callback (app->window, app->reply.tick);
+  app->reply.tick = 0;
+}
+
+void
+cancel_request_updates (void)
+{
+  cancel_stream_update ();
+  g_clear_handle_id (&app->usage.retry_source, g_source_remove);
 }
 
 static void
@@ -287,55 +294,80 @@ usage_record_free (gpointer data)
 void
 queue_usage (const UsageRecord *usage)
 {
-  if (app->pending_usage == NULL)
-    app->pending_usage = g_ptr_array_new_with_free_func (usage_record_free);
+  if (app->usage.pending == NULL)
+    app->usage.pending = g_ptr_array_new_with_free_func (usage_record_free);
   UsageRecord *record = g_memdup2 (usage, sizeof *usage);
   record->chat_id = g_strdup (usage->chat_id);
   record->model = g_strdup (usage->model);
   record->kind = g_strdup (usage->kind);
-  g_ptr_array_add (app->pending_usage, record);
+  g_ptr_array_add (app->usage.pending, record);
+}
+
+gboolean
+request_busy (void)
+{
+  return app->request.phase != REQUEST_IDLE;
+}
+
+gboolean
+request_locks_input (void)
+{
+  return app->request.phase == REQUEST_ENCODING ||
+         app->request.phase == REQUEST_COMPRESSING;
+}
+
+void
+request_begin (RequestPhase phase)
+{
+  g_assert (!request_busy ());
+  g_assert (phase != REQUEST_IDLE);
+  g_assert ((phase == REQUEST_STREAMING) == (app->reply.msg != NULL));
+  app->request.cancel = g_cancellable_new ();
+  app->request.phase = phase;
+  if (request_locks_input ())
+    {
+      gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), FALSE);
+      gtk_widget_set_sensitive (app->image_bar, FALSE);
+    }
+  if (phase == REQUEST_COMPRESSING)
+    gtk_widget_set_visible (app->context_status, TRUE);
+  update_request_ui ();
+}
+
+/* The caller stops frame callbacks first. Teardown may run after the window
+   is gone, so release resources without touching widgets or saving usage. */
+void
+request_clear (void)
+{
+  ReplyState *reply = &app->reply;
+  g_clear_object (&app->request.cancel);
+  app->request.phase = REQUEST_IDLE;
+  g_clear_pointer (&reply->stream, md_stream_free);
+  g_clear_pointer (&reply->msg, message_unref);
+  g_free (reply->title);
+  g_free (reply->usage_model);
+  g_clear_pointer (&reply->answer, string_buffer_free);
+  g_clear_pointer (&reply->reasoning, string_buffer_free);
+  *reply = (ReplyState){ 0 };
 }
 
 static void
-clear_stream_state (void)
+finish_reply (void)
 {
-  if (app->reply_has_usage)
+  if (app->reply.has_usage)
     {
-      UsageRecord record = app->reply_usage;
+      UsageRecord record = app->reply.usage;
       record.created = g_get_real_time () / 1000;
       record.chat_id = app->chat->id;
-      record.model = app->reply_usage_model != NULL ? app->reply_usage_model
-                                                    : app->model;
+      record.model = app->reply.usage_model != NULL
+                         ? app->reply.usage_model
+                         : app->model;
       record.kind = "chat";
       queue_usage (&record);
     }
   cancel_stream_update ();
-  g_clear_pointer (&app->reply_stream, md_stream_free);
-  g_clear_object (&app->cancel);
-  g_clear_pointer (&app->reply_title, g_free);
-  g_clear_pointer (&app->reply_usage_model, g_free);
-  app->reply_usage = (UsageRecord){ 0 };
-  app->reply_has_usage = FALSE;
-  app->request_title = FALSE;
-  app->request_token_estimate = 0;
-  app->reply_bubble = NULL;
-  app->reply_body = NULL;
-  app->reply_label = NULL;
-  g_clear_pointer (&app->reply_msg, message_unref);
-  app->reply_base = 0;
-  app->reply_committed = FALSE;
-  app->reason_box = NULL;
-  app->reason_view = NULL;
-  app->reason_title = NULL;
-  app->answer_shown = 0;
-  app->reasoning_shown = 0;
-  app->answer_carry = 0.0;
-  app->reasoning_carry = 0.0;
-  app->web_searches = 0;
-  app->web_reads = 0;
-  g_string_truncate (app->answer, 0);
-  g_string_truncate (app->reasoning, 0);
-  set_busy (FALSE);
+  request_clear ();
+  update_request_ui ();
   rebuild_sidebar ();
 }
 
@@ -343,11 +375,11 @@ clear_stream_state (void)
 void
 drop_reply (void)
 {
-  gboolean restored = !app->reply_committed &&
-                      app->chat->messages->len > app->reply_base;
-  if (app->reply_bubble != NULL)
-    gtk_box_remove (GTK_BOX (app->messages), app->reply_bubble);
-  clear_stream_state ();
+  gboolean restored = !app->reply.committed &&
+                      app->chat->messages->len > app->reply.base;
+  if (app->reply.bubble != NULL)
+    gtk_box_remove (GTK_BOX (app->messages), app->reply.bubble);
+  finish_reply ();
   if (restored)
     {
       clear_messages ();
@@ -368,42 +400,39 @@ drop_reply (void)
 static gboolean
 record_reply (void)
 {
-  if (!app->answer->len && !app->reasoning->len)
+  ReplyState *reply = &app->reply;
+  if (!reply->answer->len && !reply->reasoning->len)
     return FALSE;
-  if (!app->reply_committed)
+  if (!reply->committed)
     {
-      if (app->chat->messages->len > app->reply_base)
-        g_ptr_array_set_size (app->chat->messages, app->reply_base);
-      g_ptr_array_add (app->chat->messages, message_ref (app->reply_msg));
-      app->reply_committed = TRUE;
+      if (app->chat->messages->len > reply->base)
+        g_ptr_array_set_size (app->chat->messages, reply->base);
+      g_ptr_array_add (app->chat->messages, message_ref (reply->msg));
+      reply->committed = TRUE;
       invalidate_context_cache ();
     }
-  g_free (app->reply_msg->content);
-  app->reply_msg->content = g_strdup (app->answer->str);
-  chat_dirty_messages (app->chat, app->reply_base);
-  if (app->reasoning->len)
+  g_free (reply->msg->content);
+  reply->msg->content = g_strdup (reply->answer->str);
+  chat_dirty_messages (app->chat, reply->base);
+  if (reply->reasoning->len)
     {
-      g_free (app->reply_msg->reasoning);
-      app->reply_msg->reasoning = g_strdup (app->reasoning->str);
-      app->reply_msg->duration =
-          app->thought_seconds ? app->thought_seconds : elapsed_seconds ();
+      g_free (reply->msg->reasoning);
+      reply->msg->reasoning = g_strdup (reply->reasoning->str);
+      reply->msg->duration =
+          reply->thought_seconds ? reply->thought_seconds : elapsed_seconds ();
     }
-  if (app->reply_has_usage)
+  if (reply->has_usage)
     {
       const gchar *model =
-          app->reply_usage_model != NULL ? app->reply_usage_model : app->model;
-      g_free (app->reply_msg->usage.model);
-      app->reply_msg->usage.model = g_strdup (model);
-      app->reply_msg->usage.prompt_tokens = app->reply_usage.prompt_tokens;
-      app->reply_msg->usage.cache_hit_tokens =
-          app->reply_usage.cache_hit_tokens;
-      app->reply_msg->usage.cache_miss_tokens =
-          app->reply_usage.cache_miss_tokens;
-      app->reply_msg->usage.completion_tokens =
-          app->reply_usage.completion_tokens;
-      app->reply_msg->usage.reasoning_tokens =
-          app->reply_usage.reasoning_tokens;
-      app->reply_msg->has_usage = TRUE;
+          reply->usage_model != NULL ? reply->usage_model : app->model;
+      g_free (reply->msg->usage.model);
+      reply->msg->usage.model = g_strdup (model);
+      reply->msg->usage.prompt_tokens = reply->usage.prompt_tokens;
+      reply->msg->usage.cache_hit_tokens = reply->usage.cache_hit_tokens;
+      reply->msg->usage.cache_miss_tokens = reply->usage.cache_miss_tokens;
+      reply->msg->usage.completion_tokens = reply->usage.completion_tokens;
+      reply->msg->usage.reasoning_tokens = reply->usage.reasoning_tokens;
+      reply->msg->has_usage = TRUE;
     }
   return TRUE;
 }
@@ -412,31 +441,29 @@ static gboolean
 retry_usage_save (gpointer data G_GNUC_UNUSED)
 {
   /* Leave the source ID set during the retry to avoid a permanent loop. */
-  if (app->pending_usage != NULL && app->pending_usage->len > 0)
+  if (app->usage.pending != NULL && app->usage.pending->len > 0)
     save_session ();
-  app->usage_retry_source = 0;
+  app->usage.retry_source = 0;
   return G_SOURCE_REMOVE;
 }
 
 gboolean
 save_session (void)
 {
-  if (app->draft_save_source)
-    g_source_remove (app->draft_save_source);
-  app->draft_save_source = 0;
-  if (app->busy && app->reply_msg != NULL)
+  g_clear_handle_id (&app->draft_save_source, g_source_remove);
+  if (app->request.phase == REQUEST_STREAMING)
     record_reply ();
   pause_search_for_write ();
   g_autoptr (GError) error = NULL;
   gboolean ok = store_save (app->db, app->chats, app->deleted_chat_ids,
-                            app->pending_usage, app->chat->id, app->model,
+                            app->usage.pending, app->chat->id, app->model,
                             app->effort, &error);
   if (!ok)
     {
-      if (app->pending_usage != NULL && app->pending_usage->len > 0 &&
-          app->usage_retry_source == 0 && !app->closing)
+      if (app->usage.pending != NULL && app->usage.pending->len > 0 &&
+          app->usage.retry_source == 0 && !app->closing)
         {
-          app->usage_retry_source = g_timeout_add (500, retry_usage_save, NULL);
+          app->usage.retry_source = g_timeout_add (500, retry_usage_save, NULL);
         }
       g_warning ("cannot save conversations: %s", error->message);
       app_toast (_ ("Failed to save conversation"));
@@ -501,26 +528,27 @@ advance_utf8_paced (const GString *text,
 static void
 append_reasoning_to (gsize target)
 {
-  if (app->reason_view == NULL || target <= app->reasoning_shown)
+  ReplyState *reply = &app->reply;
+  if (reply->reason_view == NULL || target <= reply->reasoning_shown)
     return;
 
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (
-      GTK_TEXT_VIEW (app->reason_view));
+      GTK_TEXT_VIEW (reply->reason_view));
   GtkTextIter end;
   gtk_text_buffer_get_end_iter (buffer, &end);
   gtk_text_buffer_insert (buffer, &end,
-                          app->reasoning->str + app->reasoning_shown,
-                          (gint) (target - app->reasoning_shown));
-  app->reasoning_shown = target;
+                          reply->reasoning->str + reply->reasoning_shown,
+                          (gint) (target - reply->reasoning_shown));
+  reply->reasoning_shown = target;
 }
 
 static void
 remove_reply_label (void)
 {
-  if (app->reply_label != NULL)
+  if (app->reply.label != NULL)
     {
-      gtk_box_remove (GTK_BOX (app->reply_body), app->reply_label);
-      app->reply_label = NULL;
+      gtk_box_remove (GTK_BOX (app->reply.body), app->reply.label);
+      app->reply.label = NULL;
     }
 }
 
@@ -530,58 +558,60 @@ update_stream_frame (GtkWidget     *widget G_GNUC_UNUSED,
                      GdkFrameClock *clock,
                      gpointer       data G_GNUC_UNUSED)
 {
+  ReplyState *reply = &app->reply;
   gdouble dt = 0.0;
   if (clock != NULL)
     {
       gint64 now = gdk_frame_clock_get_frame_time (clock);
-      dt = app->stream_last_frame > 0
-               ? CLAMP ((now - app->stream_last_frame) /
+      dt = reply->last_frame > 0
+               ? CLAMP ((now - reply->last_frame) /
                             (gdouble) G_USEC_PER_SEC,
                         1.0 / 240.0, 0.05)
                : 1.0 / 60.0;
-      app->stream_last_frame = now;
+      reply->last_frame = now;
     }
 
-  if (app->reason_view != NULL && app->reasoning_shown < app->reasoning->len)
+  if (reply->reason_view != NULL &&
+      reply->reasoning_shown < reply->reasoning->len)
     {
-      gsize next = advance_utf8_paced (app->reasoning, app->reasoning_shown,
-                                       &app->reasoning_carry, dt);
+      gsize next = advance_utf8_paced (reply->reasoning, reply->reasoning_shown,
+                                       &reply->reasoning_carry, dt);
       append_reasoning_to (next);
     }
 
-  if (app->answer->len > 0 && app->answer_shown < app->answer->len)
+  if (reply->answer_shown < reply->answer->len)
     {
-      gsize next = advance_utf8_paced (app->answer, app->answer_shown,
-                                       &app->answer_carry, dt);
-      if (next > app->answer_shown)
+      gsize next = advance_utf8_paced (reply->answer, reply->answer_shown,
+                                       &reply->answer_carry, dt);
+      if (next > reply->answer_shown)
         {
           remove_reply_label ();
-          if (app->reply_stream == NULL)
-            app->reply_stream = md_stream_new (GTK_BOX (app->reply_body));
-          app->answer_shown = next;
-          md_stream_update (app->reply_stream, app->answer->str,
-                            app->answer_shown, TRUE);
+          if (reply->stream == NULL)
+            reply->stream = md_stream_new (GTK_BOX (reply->body));
+          reply->answer_shown = next;
+          md_stream_update (reply->stream, reply->answer->str,
+                            reply->answer_shown, TRUE);
         }
     }
 
   gboolean pending =
-      (app->reason_view != NULL &&
-       app->reasoning_shown < app->reasoning->len) ||
-      app->answer_shown < app->answer->len;
+      (reply->reason_view != NULL &&
+       reply->reasoning_shown < reply->reasoning->len) ||
+      reply->answer_shown < reply->answer->len;
   if (pending && clock != NULL)
     return G_SOURCE_CONTINUE;
 
-  app->stream_tick = 0;
-  app->stream_last_frame = 0;
+  reply->tick = 0;
+  reply->last_frame = 0;
   return G_SOURCE_REMOVE;
 }
 
 static void
 queue_stream_update (void)
 {
-  if (app->stream_tick == 0)
+  if (app->reply.tick == 0)
     {
-      app->stream_tick = gtk_widget_add_tick_callback (
+      app->reply.tick = gtk_widget_add_tick_callback (
           app->window, update_stream_frame, NULL, NULL);
     }
 }
@@ -589,7 +619,8 @@ queue_stream_update (void)
 static void
 finish_stream (gboolean save)
 {
-  if (!app->busy || app->reply_msg == NULL)
+  ReplyState *reply = &app->reply;
+  if (app->request.phase != REQUEST_STREAMING)
     return;
   if (!record_reply ())
     {
@@ -603,19 +634,19 @@ finish_stream (gboolean save)
     }
   cancel_stream_update ();
   remove_reply_label ();
-  if (app->reason_box != NULL)
+  if (reply->reason_box != NULL)
     {
-      append_reasoning_to (app->reasoning->len);
-      set_thought_label (app->reply_msg->duration);
-      if (app->answer->len == 0)
-        set_disclosure_expanded (app->reason_box, FALSE);
+      append_reasoning_to (reply->reasoning->len);
+      set_thought_label (reply->msg->duration);
+      if (reply->answer->len == 0)
+        set_disclosure_expanded (reply->reason_box, FALSE);
     }
-  if (app->reply_stream != NULL)
-    md_stream_finish (g_steal_pointer (&app->reply_stream), app->answer->str);
-  else if (app->answer->len > 0)
-    md_render (GTK_BOX (app->reply_body), app->answer->str);
+  if (reply->stream != NULL)
+    md_stream_finish (g_steal_pointer (&reply->stream), reply->answer->str);
+  else if (reply->answer->len > 0)
+    md_render (GTK_BOX (reply->body), reply->answer->str);
   finish_reply_ui ();
-  clear_stream_state ();
+  finish_reply ();
   if (save)
     save_session ();
 }
@@ -627,19 +658,13 @@ end_stream (void)
 }
 
 void
-flush_stream (void)
-{
-  finish_stream (FALSE);
-}
-
-void
 fail_stream (const gchar *reason)
 {
   /* Keep the text and reasoning received so far; the user decides whether to
      regenerate. */
-  if (app->answer->len || app->reasoning->len)
+  if (app->reply.answer->len || app->reply.reasoning->len)
     {
-      app->reply_msg->interrupted = TRUE;
+      app->reply.msg->interrupted = TRUE;
       end_stream ();
       app_toast (reason);
       return;
@@ -663,19 +688,19 @@ update_web_progress (JsonObject *event)
       g_strcmp0 (action_type, "find_in_page") == 0 ||
       g_strcmp0 (action_type, "read_link") == 0)
     {
-      count = &app->web_reads;
+      count = &app->reply.web_reads;
     }
   else if (g_strcmp0 (action_type, "search") == 0)
     {
-      count = &app->web_searches;
+      count = &app->reply.web_searches;
     }
   else if (g_strcmp0 (type, "deepseek_web_search") == 0)
     {
-      count = &app->web_searches;
+      count = &app->reply.web_searches;
     }
   else if (g_strcmp0 (type, "deepseek_read_url") == 0)
     {
-      count = &app->web_reads;
+      count = &app->reply.web_reads;
     }
   else
     {
@@ -695,13 +720,13 @@ static void
 show_reply_status (void)
 {
   const gchar *status = "…";
-  if (app->web_reads > 0)
+  if (app->reply.web_reads > 0)
     status = _ ("Reading links…");
-  else if (app->web_searches > 0)
+  else if (app->reply.web_searches > 0)
     status = _ ("Searching the web…");
-  else if (app->reasoning->len > 0)
+  else if (app->reply.reasoning->len > 0)
     status = _ ("Thinking…");
-  gtk_label_set_text (GTK_LABEL (app->reply_label), status);
+  gtk_label_set_text (GTK_LABEL (app->reply.label), status);
 }
 
 /* Return an owned error message when an SSE payload carries a top-level error,
@@ -741,6 +766,7 @@ sse_error_message (JsonObject *response)
 void
 process_sse_event (const gchar *event)
 {
+  ReplyState *reply = &app->reply;
   if (event == NULL || event[strspn (event, " \t\r\n")] == '\0')
     return;
   g_autoptr (JsonObject) response = parse_response (event, -1);
@@ -752,16 +778,16 @@ process_sse_event (const gchar *event)
   UsageRecord usage = { 0 };
   if (parse_usage_object (response, &usage))
     {
-      app->reply_usage = usage;
-      app->reply_has_usage = TRUE;
+      reply->usage = usage;
+      reply->has_usage = TRUE;
       if (usage.prompt_tokens > 0 && usage.prompt_tokens <= G_MAXINT &&
-          app->request_token_estimate > 0)
+          reply->token_estimate > 0)
         {
           Chat *chat = app->chat;
           g_free (chat->usage_model);
           chat->usage_model = g_strdup (app->model);
           chat->prompt_tokens = usage.prompt_tokens;
-          chat->estimated_tokens = app->request_token_estimate;
+          chat->estimated_tokens = reply->token_estimate;
           refresh_context ();
         }
     }
@@ -782,51 +808,51 @@ process_sse_event (const gchar *event)
   const gchar *finish = member_string (choice, "finish_reason");
   if (finish != NULL && *finish)
     {
-      app->reply_msg->truncated = g_str_equal (finish, "length");
+      reply->msg->truncated = g_str_equal (finish, "length");
       JsonArray *calls = member_array (delta, "server_tool_calls");
       JsonArray *annotations = member_array (delta, "annotations");
       if (calls != NULL)
         {
-          g_free (app->reply_msg->server_tool_calls);
-          app->reply_msg->server_tool_calls = json_array_to_string (calls);
+          g_free (reply->msg->server_tool_calls);
+          reply->msg->server_tool_calls = json_array_to_string (calls);
         }
       if (annotations != NULL)
         {
-          g_free (app->reply_msg->annotations);
-          app->reply_msg->annotations = json_array_to_string (annotations);
+          g_free (reply->msg->annotations);
+          reply->msg->annotations = json_array_to_string (annotations);
         }
-      if (app->request_title && g_str_equal (finish, "stop"))
+      if (reply->request_title && g_str_equal (finish, "stop"))
         {
-          g_clear_pointer (&app->reply_title, g_free);
-          app->reply_title = short_title (member_string (delta, "title"));
+          g_clear_pointer (&reply->title, g_free);
+          reply->title = short_title (member_string (delta, "title"));
         }
     }
   if (reasoning != NULL && *reasoning)
     {
-      g_string_append (app->reasoning, reasoning);
-      if (app->reason_box == NULL)
+      g_string_append (reply->reasoning, reasoning);
+      if (reply->reason_box == NULL)
         {
-          app->reason_box = thought_widget ("", 0, &app->reason_view,
-                                            &app->reason_title);
-          gtk_box_prepend (GTK_BOX (app->reply_body), app->reason_box);
-          if (app->answer->len == 0)
-            set_disclosure_expanded (app->reason_box, TRUE);
-          gtk_label_set_text (GTK_LABEL (app->reason_title), _ ("Thinking…"));
+          reply->reason_box = thought_widget ("", 0, &reply->reason_view,
+                                              &reply->reason_title);
+          gtk_box_prepend (GTK_BOX (reply->body), reply->reason_box);
+          if (reply->answer->len == 0)
+            set_disclosure_expanded (reply->reason_box, TRUE);
+          gtk_label_set_text (GTK_LABEL (reply->reason_title), _ ("Thinking…"));
           progress = TRUE;
         }
       queue_stream_update ();
     }
-  if (progress && app->answer->len == 0)
+  if (progress && reply->answer->len == 0)
     show_reply_status ();
   if (content != NULL && *content)
     {
-      if (app->answer->len == 0 && app->reason_box != NULL)
+      if (reply->answer->len == 0 && reply->reason_box != NULL)
         {
-          app->thought_seconds = elapsed_seconds ();
-          set_thought_label (app->thought_seconds);
-          set_disclosure_expanded (app->reason_box, FALSE);
+          reply->thought_seconds = elapsed_seconds ();
+          set_thought_label (reply->thought_seconds);
+          set_disclosure_expanded (reply->reason_box, FALSE);
         }
-      g_string_append (app->answer, content);
+      g_string_append (reply->answer, content);
       queue_stream_update ();
     }
 }
@@ -843,7 +869,7 @@ stream_line_cb (GObject      *src,
   g_autoptr (GError) error = NULL;
   g_autofree gchar *line =
       g_data_input_stream_read_line_finish_utf8 (lines, res, NULL, &error);
-  if (app == NULL || !app->busy || app->cancel != cancel)
+  if (app == NULL || !request_busy () || app->request.cancel != cancel)
     return;
 
   if (line == NULL)
@@ -874,7 +900,7 @@ stream_line_cb (GObject      *src,
             {
               event = g_string_new (NULL);
               g_object_set_data_full (G_OBJECT (lines), "sse-data", event,
-                                      sse_buffer_free);
+                                      string_buffer_free);
             }
           g_string_append (event, value);
           g_string_append_c (event, '\n');
@@ -885,17 +911,17 @@ stream_line_cb (GObject      *src,
       g_string_truncate (event, event->len - 1);
       if (g_str_equal (event->str, "[DONE]"))
         {
-          if (app->reply_title != NULL && app->answer->len > 0 &&
+          if (app->reply.title != NULL && app->reply.answer->len > 0 &&
               !g_cancellable_is_cancelled (cancel))
             {
               g_free (app->chat->title);
-              app->chat->title = g_steal_pointer (&app->reply_title);
+              app->chat->title = g_steal_pointer (&app->reply.title);
               app->chat->dirty = TRUE;
               update_title ();
             }
           gboolean truncated =
-              app->reply_msg->truncated &&
-              (app->answer->len > 0 || app->reasoning->len > 0);
+              app->reply.msg->truncated &&
+              (app->reply.answer->len > 0 || app->reply.reasoning->len > 0);
           end_stream ();
           if (truncated)
             {
@@ -906,7 +932,7 @@ stream_line_cb (GObject      *src,
         }
       process_sse_event (event->str);
       g_string_truncate (event, 0);
-      if (app == NULL || !app->busy || app->cancel != cancel)
+      if (app == NULL || !request_busy () || app->request.cancel != cancel)
         return;
     }
 
@@ -927,8 +953,8 @@ error_body_cb (GObject      *src,
   g_autoptr (GError) error = NULL;
   g_autoptr (GBytes) bytes =
       g_input_stream_read_bytes_finish (G_INPUT_STREAM (src), res, &error);
-  if (app != NULL && app->busy &&
-      g_object_get_data (G_OBJECT (msg), "cancel") == app->cancel)
+  if (app != NULL && request_busy () &&
+      g_object_get_data (G_OBJECT (msg), "cancel") == app->request.cancel)
     {
       if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         {
@@ -968,8 +994,8 @@ response_cb (GObject      *src,
   g_autoptr (GError) error = NULL;
   g_autoptr (GInputStream) body =
       soup_session_send_finish (SOUP_SESSION (src), res, &error);
-  if (app == NULL || !app->busy ||
-      g_object_get_data (G_OBJECT (msg), "cancel") != app->cancel)
+  if (app == NULL || !request_busy () ||
+      g_object_get_data (G_OBJECT (msg), "cancel") != app->request.cancel)
     {
       return;
     }
@@ -984,7 +1010,7 @@ response_cb (GObject      *src,
   else if (soup_message_get_status (msg) != SOUP_STATUS_OK)
     {
       g_input_stream_read_bytes_async (body, 512, G_PRIORITY_DEFAULT,
-                                       app->cancel, error_body_cb,
+                                       app->request.cancel, error_body_cb,
                                        g_steal_pointer (&msg));
       return;
     }
@@ -994,8 +1020,8 @@ response_cb (GObject      *src,
       g_data_input_stream_set_newline_type (lines,
                                             G_DATA_STREAM_NEWLINE_TYPE_ANY);
       g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT,
-                                           app->cancel, stream_line_cb,
-                                           g_object_ref (app->cancel));
+                                           app->request.cancel, stream_line_cb,
+                                           g_object_ref (app->request.cancel));
       /* The callback owns this reference until it stops reading. */
       (void) g_steal_pointer (&lines);
     }
@@ -1007,9 +1033,9 @@ static void
 send_request (SoupMessage *request)
 {
   g_object_set_data_full (G_OBJECT (request), "cancel",
-                          g_object_ref (app->cancel), g_object_unref);
+                          g_object_ref (app->request.cancel), g_object_unref);
   soup_session_send_async (app->session, request, G_PRIORITY_DEFAULT,
-                           app->cancel, response_cb, request);
+                           app->request.cancel, response_cb, request);
 }
 
 typedef struct
@@ -2012,7 +2038,7 @@ guint
 manual_compression_boundary (void)
 {
   Chat *chat = app->chat;
-  if (app->busy || chat == NULL || chat->messages == NULL ||
+  if (request_busy () || chat == NULL || chat->messages == NULL ||
       chat->edit_from != G_MAXUINT)
     {
       return 0;
@@ -2260,7 +2286,7 @@ start_request (gchar   *body,
                gboolean rebuild,
                guint    turns)
 {
-  if (app->busy)
+  if (request_busy ())
     {
       g_free (body);
       return;
@@ -2269,16 +2295,11 @@ start_request (gchar   *body,
   invalidate_retry ();
   prepare_reply_ui (turns, rebuild);
 
-  app->cancel = g_cancellable_new ();
-  g_free (app->reply_usage_model);
-  app->reply_usage_model = g_strdup (app->model);
-  app->reply_usage = (UsageRecord){ 0 };
-  app->reply_has_usage = FALSE;
-  app->request_title = request_title;
-  app->request_token_estimate = estimate;
-  app->request_started = g_get_monotonic_time ();
-  app->thought_seconds = 0;
-  set_busy (TRUE);
+  app->reply.usage_model = g_strdup (app->model);
+  app->reply.request_title = request_title;
+  app->reply.token_estimate = estimate;
+  app->reply.started = g_get_monotonic_time ();
+  request_begin (REQUEST_STREAMING);
   scroll_bottom ();
 
   send_request (new_completion_request (body, len));
@@ -2311,15 +2332,36 @@ submit_chat_request (RequestBuildSpec *spec)
                  spec->estimate, editing, app->chat->messages->len);
 }
 
-void
-end_compression (void)
+static void
+end_preparation (void)
 {
-  app->compacting = FALSE;
-  g_clear_object (&app->cancel);
-  gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), TRUE);
-  gtk_widget_set_sensitive (app->image_bar, TRUE);
-  gtk_widget_set_visible (app->context_status, FALSE);
-  set_busy (FALSE);
+  gboolean compacting = app->request.phase == REQUEST_COMPRESSING;
+  request_clear ();
+  if (app->input != NULL)
+    gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), TRUE);
+  if (app->image_bar != NULL)
+    gtk_widget_set_sensitive (app->image_bar, TRUE);
+  if (compacting)
+    gtk_widget_set_visible (app->context_status, FALSE);
+  update_request_ui ();
+}
+
+void
+request_stop_for_close (void)
+{
+  g_cancellable_cancel (app->request.cancel);
+  switch (app->request.phase)
+    {
+    case REQUEST_IDLE:
+      break;
+    case REQUEST_ENCODING:
+    case REQUEST_COMPRESSING:
+      end_preparation ();
+      break;
+    case REQUEST_STREAMING:
+      finish_stream (FALSE);
+      break;
+    }
 }
 
 static void
@@ -2328,18 +2370,6 @@ compression_error (const gchar *detail)
   g_autofree gchar *message = g_strdup_printf (
       _ ("Could not compress context: %s"), detail);
   app_toast (message);
-}
-
-void
-end_encoding (void)
-{
-  app->encoding = FALSE;
-  g_clear_object (&app->cancel);
-  if (app->input != NULL)
-    gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), TRUE);
-  if (app->image_bar != NULL)
-    gtk_widget_set_sensitive (app->image_bar, TRUE);
-  set_busy (FALSE);
 }
 
 static void
@@ -2387,15 +2417,15 @@ request_build_done (GObject      *source,
   gboolean ok = g_task_propagate_boolean (task, &error);
   if (source != NULL)
     g_application_release (G_APPLICATION (source));
-  if (app == NULL || app->closing || app->cancel != cancel)
+  if (app == NULL || app->closing || app->request.cancel != cancel)
     return;
 
   if (spec->compression == NULL)
-    end_encoding ();
+    end_preparation ();
   if (!ok || g_cancellable_is_cancelled (cancel))
     {
       if (spec->compression != NULL)
-        end_compression ();
+        end_preparation ();
       if (g_cancellable_is_cancelled (cancel))
         {
           if (spec->compression != NULL)
@@ -2432,22 +2462,9 @@ start_async_request_build (RequestBuildSpec *spec)
   if (application != NULL)
     g_application_hold (application);
   g_autoptr (GTask) task =
-      g_task_new (application, app->cancel, request_build_done, NULL);
+      g_task_new (application, app->request.cancel, request_build_done, NULL);
   g_task_set_task_data (task, spec, request_build_spec_free);
   g_task_run_in_thread (task, request_build_thread);
-}
-
-static void
-begin_encoding (gboolean compacting)
-{
-  app->cancel = g_cancellable_new ();
-  app->compacting = compacting;
-  app->encoding = !compacting;
-  gtk_text_view_set_editable (GTK_TEXT_VIEW (app->input), FALSE);
-  gtk_widget_set_sensitive (app->image_bar, FALSE);
-  if (compacting)
-    gtk_widget_set_visible (app->context_status, TRUE);
-  set_busy (TRUE);
 }
 
 static void
@@ -2467,7 +2484,7 @@ build_chat_request (ContextPrefix prefix,
   spec->pending_until = new_summary ? prefix.until : 0;
   if (app->window != NULL && spec->has_images)
     {
-      begin_encoding (FALSE);
+      request_begin (REQUEST_ENCODING);
       start_async_request_build (g_steal_pointer (&spec));
       return;
     }
@@ -2520,9 +2537,12 @@ compression_done (GObject      *source,
   g_autoptr (GError) error = NULL;
   g_autoptr (GBytes) bytes = soup_send_bounded_finish (
       SOUP_SESSION (source), result, &error);
-  if (app == NULL || !app->compacting || app->cancel != compression->cancel)
-    return;
-  end_compression ();
+  if (app == NULL || app->request.phase != REQUEST_COMPRESSING ||
+      app->request.cancel != compression->cancel)
+    {
+      return;
+    }
+  end_preparation ();
   if (g_cancellable_is_cancelled (compression->cancel))
     {
       app_toast (_ ("Context compression cancelled"));
@@ -2584,8 +2604,8 @@ start_compression (ContextPrefix prefix,
       request_build_spec_new (prefix, until, NULL, FALSE);
   if (app->window != NULL && spec->has_images)
     {
-      begin_encoding (TRUE);
-      compression->cancel = g_object_ref (app->cancel);
+      request_begin (REQUEST_COMPRESSING);
+      compression->cancel = g_object_ref (app->request.cancel);
       spec->compression = g_steal_pointer (&compression);
       start_async_request_build (g_steal_pointer (&spec));
       return;
@@ -2600,17 +2620,17 @@ start_compression (ContextPrefix prefix,
       return;
     }
   merge_new_image_meta (spec->new_meta);
-  begin_encoding (TRUE);
-  compression->cancel = g_object_ref (app->cancel);
+  request_begin (REQUEST_COMPRESSING);
+  compression->cancel = g_object_ref (app->request.cancel);
   send_compression (g_steal_pointer (&compression), body, len);
 }
 
 void
 send_message (void)
 {
-  if (app->busy)
+  if (request_busy ())
     {
-      g_cancellable_cancel (app->cancel);
+      g_cancellable_cancel (app->request.cancel);
       return;
     }
   if (message_is_read_only (app->chat, app->chat->edit_from))
@@ -2654,7 +2674,7 @@ send_message (void)
 void
 regenerate (void)
 {
-  if (app->busy || app->chat == NULL)
+  if (request_busy () || app->chat == NULL)
     return;
   if (app->chat->edit_from != G_MAXUINT)
     {

@@ -71,8 +71,80 @@ typedef struct
   gint64         smooth_time;
 } Stick;
 
+typedef enum
+{
+  REQUEST_IDLE,
+  REQUEST_ENCODING,
+  REQUEST_COMPRESSING,
+  REQUEST_STREAMING
+} RequestPhase;
+
 typedef struct
 {
+  RequestPhase  phase;
+  GCancellable *cancel; /* Owned. Its identity rejects stale callbacks. */
+} RequestState;
+
+typedef struct
+{
+  /* The widget tree owns these widgets. */
+  GtkWidget   *bubble, *body, *label;
+  GtkWidget   *reason_box, *reason_view, *reason_title;
+
+  /* The reply owns these resources until completion or teardown. */
+  Message     *msg;
+  MdStream    *stream;
+  GString     *answer, *reasoning;
+  gchar       *title, *usage_model;
+  UsageRecord  usage;
+  gboolean     has_usage, request_title, committed;
+  guint        base;
+
+  guint        tick;
+  gint64       last_frame;
+  gsize        answer_shown, reasoning_shown;
+  gdouble      answer_carry, reasoning_carry;
+  guint        web_searches, web_reads;
+  gint64       token_estimate, started;
+  gdouble      thought_seconds; /* Zero until the first content token. */
+} ReplyState;
+
+typedef struct
+{
+  GCancellable *cancel;
+  guint         restart_source;
+} SearchState;
+
+typedef struct
+{
+  GPtrArray *pending; /* Owned UsageRecord copies until commit. */
+  guint      retry_source;
+} UsageState;
+
+typedef struct
+{
+  Stick chat, input;
+  guint bar_timer;
+} ScrollState;
+
+typedef struct
+{
+  guint fit_source, fit_retry_timer;
+  guint sync_frames_left, sync_tick, sync_retry_timer;
+  int   height_request;
+} InputLayout;
+
+typedef struct
+{
+  guint   reflow_timer, reflow_passes_left;
+  guint   earlier_load_source, preserve_scroll_source, deferred_jump_tick;
+  guint   rendered_from;
+  gdouble earlier_anchor_upper, earlier_anchor_value;
+} HistoryState;
+
+typedef struct
+{
+  /* App owns the window and borrows the widgets in its tree. */
   GtkWidget    *window, *toasts, *split;
   GtkWidget    *sidebar_list, *search;
   GtkWidget    *messages, *scroller, *chat_bar, *input, *input_frame, *send,
@@ -92,30 +164,24 @@ typedef struct
                *web_toggle;
   GtkWidget    *new_btn, *title_label, *edit_bar;
   GtkWidget    *image_bar, *image_preview, *attach;
-  GtkWidget    *reply_bubble, *reply_body, *reply_label;
-  GtkWidget    *reason_box, *reason_view, *reason_title;
 
-  Message      *reply_msg; /* Owned pending reply while streaming, or NULL. */
-  MdStream     *reply_stream;
-  GString      *answer, *reasoning;
+  RequestState  request;
+  ReplyState    reply;
+  SearchState   sidebar_search;
+  UsageState    usage;
+  ScrollState   scroll;
+  InputLayout   layout;
+  HistoryState  history;
+
   GQueue        pending_toasts;
-  gchar        *reply_title;
-  gchar        *reply_usage_model;
-  UsageRecord   reply_usage;
-  gboolean      reply_has_usage;
-  GPtrArray    *pending_usage; /* Owned UsageRecord copies until commit. */
-  guint         usage_retry_source;
-  guint         reply_base;
-  gboolean      reply_committed;
   AdwToast     *retry_toast; /* Weak pointer to the latest retry offer. */
   SoupSession  *session;
-  GCancellable *cancel, *image_cancel, *search_cancel;
-  guint         search_restart_source;
+  GCancellable *image_cancel;
   gboolean      preparing_close;
 
   sqlite3      *db;
   GPtrArray    *chats, *deleted_chat_ids;
-  Chat         *chat;
+  Chat         *chat; /* Borrowed from chats. */
 
   gchar        *model, *effort, *api_key;
 
@@ -126,43 +192,13 @@ typedef struct
   gchar        *kill_text;
   gboolean      append_kill;
 
-  gboolean      busy, syncing, preedit, closing, save_failed;
+  gboolean      syncing, preedit, closing, save_failed;
   gboolean      web_enabled, auto_title, confirm_delete_chat, latest_reminder;
   gboolean      auto_load_images;
-  gboolean      request_title, compacting, encoding;
 
-  Stick         chat_stick;
-  Stick         input_stick;
-  guint         focus_source;
-  guint         chat_bar_timer;
-  guint         fit_source;
-  guint         fit_retry_timer;
-  guint         sync_frames_left;
-  guint         sync_tick;
-  guint         sync_retry_timer;
-  guint         reflow_timer;
-  guint         reflow_passes_left;
-  guint         draft_save_source;
-  guint         earlier_load_source;
-  guint         preserve_scroll_source;
-  guint         deferred_jump_tick;
-  guint         rendered_from;
-  gdouble       earlier_anchor_upper;
-  gdouble       earlier_anchor_value;
-  guint         stream_tick;
-  gint64        stream_last_frame;
-  gsize         answer_shown;
-  gsize         reasoning_shown;
-  gdouble       answer_carry;
-  gdouble       reasoning_carry;
-  guint         web_searches, web_reads;
-  gint64        request_token_estimate;
-  gint64        request_started;
-  gdouble       thought_seconds; /* Store the first content token's arrival
-                                    time; use 0 while thinking. */
+  guint         focus_source, draft_save_source;
   gdouble       context_fraction;
   guint64       chat_use_seq;
-  int           input_height_request;
   ContextCache  context_cache;
 } App;
 
@@ -352,7 +388,7 @@ void          restore_input            (void);
 /* Return an owned title or resident message match, or NULL. */
 gchar        *search_preview           (Chat   *chat,
                                         GRegex *regex);
-void          set_busy                 (gboolean busy);
+void          update_request_ui        (void);
 void          toast_context_compressed (void);
 gboolean      uses_macos_display       (void);
 gboolean      web_tools_supported      (void);
@@ -412,6 +448,8 @@ gboolean       stat_image_file         (const gchar *path,
                                         gint64      *mtime_out);
 
 /* selection.c */
+void            cancel_scroll_updates           (void);
+void            cancel_input_layout             (void);
 void            attach_chat_blank_selection     (GtkWidget *viewport,
                                                  GtkWidget *messages);
 void            attach_macos_click_guard        (GtkWidget *widget);
@@ -470,6 +508,7 @@ gboolean        widget_blocks_blank_selection   (GtkWidget *picked,
                                                  GtkWidget *viewport);
 
 /* chat-view.c */
+void          cancel_history_updates         (void);
 /* Take ownership of chat by appending it to app->chats. */
 void          activate_new_chat              (Chat *chat);
 guint         bubble_index                   (GtkWidget *bubble);
@@ -553,7 +592,7 @@ guint         automatic_compression_boundary (ContextPrefix prefix,
                                               guint         turns,
                                               gint64        estimate);
 gint64        calibrated_prompt              (gint64 estimate);
-void          cancel_stream_update           (void);
+void          cancel_request_updates         (void);
 /* Return an owned JSON request payload, or NULL on error. */
 gchar        *chat_request_body              (ContextPrefix   prefix,
                                               guint           turns,
@@ -575,8 +614,6 @@ void          draw_context_ring              (GtkDrawingArea *area,
                                               int             height,
                                               gpointer        data);
 void          drop_reply                     (void);
-void          end_compression                (void);
-void          end_encoding                   (void);
 void          end_stream                     (void);
 gint64        estimate_prompt                (ContextPrefix  prefix,
                                               guint          turns,
@@ -585,7 +622,13 @@ gint64        estimate_text                  (const gchar *text);
 void          fail_stream                    (const gchar *reason);
 /* Return a borrowed choice JsonObject from response, or NULL. */
 JsonObject   *first_choice                   (JsonObject *response);
-void          flush_stream                   (void);
+/* Prepare the reply UI before starting a streaming request. */
+void          request_begin                  (RequestPhase phase);
+gboolean      request_busy                   (void);
+/* Stop frame callbacks before releasing request resources. */
+void          request_clear                  (void);
+gboolean      request_locks_input            (void);
+void          request_stop_for_close         (void);
 /* Return owned formatted strings. */
 gchar        *format_int64_grouped           (gint64 value);
 gchar        *format_latest_reminder         (GDateTime   *now,

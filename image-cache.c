@@ -535,7 +535,7 @@ import_image_done (GObject      *source G_GNUC_UNUSED,
   g_autoptr (ImagePick) pick = data;
   g_autoptr (GError) error = NULL;
   g_autoptr (GPtrArray) ids = g_task_propagate_pointer (task, &error);
-  gboolean current = !app->busy && image_pick_current (pick);
+  gboolean current = !request_busy () && image_pick_current (pick);
   if (ids != NULL && current)
     {
       for (guint i = 0; i < ids->len; i++)
@@ -647,7 +647,7 @@ image_selected (GObject      *source,
   g_autoptr (GError) error = NULL;
   g_autoptr (GListModel) selection = gtk_file_dialog_open_multiple_finish (
       GTK_FILE_DIALOG (source), result, &error);
-  if (!image_pick_current (pick) || app->busy)
+  if (!image_pick_current (pick) || request_busy ())
     return;
   if (selection != NULL)
     {
@@ -670,7 +670,7 @@ void
 on_attach_image (GtkButton *button G_GNUC_UNUSED,
                  gpointer   data G_GNUC_UNUSED)
 {
-  if (app->busy)
+  if (request_busy ())
     return;
   if (app->image_cancel != NULL)
     {
@@ -697,7 +697,7 @@ clipboard_image_ready (GObject      *source,
   g_autoptr (GError) error = NULL;
   g_autoptr (GdkTexture) texture = gdk_clipboard_read_texture_finish (
       GDK_CLIPBOARD (source), result, &error);
-  if (!image_pick_current (pick) || app->busy)
+  if (!image_pick_current (pick) || request_busy ())
     return;
   if (texture == NULL)
     app_toast (error->message);
@@ -731,7 +731,7 @@ clipboard_files_ready (GObject      *source,
   gboolean local_files = entry == NULL && local->len > 0;
   if (local_files || pick->has_texture)
     {
-      if (app->busy)
+      if (request_busy ())
         {
           app_toast (_ ("Generating. Click ■ to stop"));
         }
@@ -782,7 +782,7 @@ paste_image (GdkClipboard *clipboard)
       gdk_content_formats_contain_gtype (formats, GDK_TYPE_FILE_LIST);
   if (!texture && !files)
     return FALSE;
-  if (texture && app->busy)
+  if (texture && request_busy ())
     {
       app_toast (_ ("Generating. Click ■ to stop"));
       return TRUE;

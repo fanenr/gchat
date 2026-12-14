@@ -515,13 +515,22 @@ deferred_jump_free (gpointer data)
 void
 cancel_history_scroll (void)
 {
-  g_clear_handle_id (&app->earlier_load_source, g_source_remove);
-  g_clear_handle_id (&app->preserve_scroll_source, g_source_remove);
-  if (app->deferred_jump_tick != 0)
+  g_clear_handle_id (&app->history.earlier_load_source, g_source_remove);
+  g_clear_handle_id (&app->history.preserve_scroll_source, g_source_remove);
+  if (app->history.deferred_jump_tick != 0)
     {
-      gtk_widget_remove_tick_callback (app->scroller, app->deferred_jump_tick);
-      app->deferred_jump_tick = 0;
+      gtk_widget_remove_tick_callback (app->scroller,
+                                       app->history.deferred_jump_tick);
+      app->history.deferred_jump_tick = 0;
     }
+}
+
+void
+cancel_history_updates (void)
+{
+  cancel_history_scroll ();
+  g_clear_handle_id (&app->history.reflow_timer, g_source_remove);
+  app->history.reflow_passes_left = 0;
 }
 
 static void
@@ -534,7 +543,7 @@ jump_to_chat_widget (GtkWidget *widget)
   if (!gtk_widget_compute_bounds (widget, content, &bounds))
     return;
 
-  stick_set_value (&app->chat_stick, bounds.origin.y - 12);
+  stick_set_value (&app->scroll.chat, bounds.origin.y - 12);
 }
 
 static gboolean
@@ -543,7 +552,7 @@ deferred_jump_tick (GtkWidget     *widget G_GNUC_UNUSED,
                     gpointer       data)
 {
   DeferredJump *jump = data;
-  if (!app->chat_stick.follow &&
+  if (!app->scroll.chat.follow &&
       gtk_widget_get_parent (jump->bubble) == app->messages)
     {
       jump_to_chat_widget (jump->bubble);
@@ -551,7 +560,7 @@ deferred_jump_tick (GtkWidget     *widget G_GNUC_UNUSED,
         return G_SOURCE_CONTINUE;
     }
 
-  app->deferred_jump_tick = 0;
+  app->history.deferred_jump_tick = 0;
   return G_SOURCE_REMOVE;
 }
 
@@ -566,8 +575,8 @@ on_message_nav_activate (GtkListBox    *list G_GNUC_UNUSED,
 
   /* Stop following before layout growth can pull the view to the bottom. */
   cancel_history_scroll ();
-  stick_stop_smooth (&app->chat_stick);
-  app->chat_stick.follow = FALSE;
+  stick_stop_smooth (&app->scroll.chat);
+  app->scroll.chat.follow = FALSE;
   gboolean prepended = state->bubble == NULL;
   if (prepended)
     {
@@ -600,7 +609,7 @@ on_message_nav_activate (GtkListBox    *list G_GNUC_UNUSED,
       DeferredJump *jump = g_new0 (DeferredJump, 1);
       jump->bubble = g_object_ref (bubble);
       jump->frames_left = 3;
-      app->deferred_jump_tick = gtk_widget_add_tick_callback (
+      app->history.deferred_jump_tick = gtk_widget_add_tick_callback (
           app->scroller, deferred_jump_tick, jump, deferred_jump_free);
     }
 }
@@ -634,7 +643,7 @@ clear_messages (void)
 {
   invalidate_chat_gap_targets ();
   cancel_history_scroll ();
-  app->rendered_from = 0;
+  app->history.rendered_from = 0;
   gtk_menu_button_popdown (GTK_MENU_BUTTON (app->message_nav));
   GtkListBox *list = GTK_LIST_BOX (app->message_nav_list);
   GtkListBoxRow *row;
@@ -681,7 +690,7 @@ static void
 on_remove_image (GtkButton *button G_GNUC_UNUSED,
                  gpointer   data)
 {
-  if (app->compacting || app->encoding)
+  if (request_locks_input ())
     return;
   GPtrArray **images = current_images ();
   guint index = GPOINTER_TO_UINT (data);
@@ -1124,7 +1133,7 @@ on_delete_message (GtkButton *button G_GNUC_UNUSED,
                    gpointer   data)
 {
   guint index = bubble_index (data);
-  if (app->busy || index >= app->chat->messages->len)
+  if (request_busy () || index >= app->chat->messages->len)
     return;
   if (message_is_read_only (app->chat, index))
     {
@@ -1151,7 +1160,7 @@ on_edit_message (GtkButton *button G_GNUC_UNUSED,
                  gpointer   data)
 {
   guint index = bubble_index (data);
-  if (app->busy || app->chat->edit_from != G_MAXUINT ||
+  if (request_busy () || app->chat->edit_from != G_MAXUINT ||
       index >= app->chat->messages->len)
     {
       return;
@@ -1218,7 +1227,7 @@ on_fork_message (GtkButton *button G_GNUC_UNUSED,
                  gpointer   data)
 {
   guint index = bubble_index (data);
-  if (app->busy || index >= app->chat->messages->len)
+  if (request_busy () || index >= app->chat->messages->len)
     return;
 
   Chat *source = app->chat;
@@ -1285,7 +1294,7 @@ void
 on_cancel_edit (GtkButton *button G_GNUC_UNUSED,
                 gpointer   data G_GNUC_UNUSED)
 {
-  if (app->busy || app->chat->edit_from == G_MAXUINT)
+  if (request_busy () || app->chat->edit_from == G_MAXUINT)
     return;
   clear_edit (app->chat);
   render_chat ();
@@ -1328,7 +1337,7 @@ refresh_summary_marker (void)
                             ? chat->messages->len
                             : chat->edit_from;
   if (visible_count < chat->summary_until ||
-      chat->summary_position <= app->rendered_from)
+      chat->summary_position <= app->history.rendered_from)
     {
       return;
     }
@@ -1427,8 +1436,8 @@ finish_message_bubble (GtkWidget *bubble,
 void
 finish_reply_ui (void)
 {
-  finish_message_bubble (app->reply_bubble, app->reply_base);
-  update_bubble_permissions (bubble_state (app->reply_bubble));
+  finish_message_bubble (app->reply.bubble, app->reply.base);
+  update_bubble_permissions (bubble_state (app->reply.bubble));
   invalidate_chat_gap_targets ();
 }
 
@@ -1470,14 +1479,14 @@ render_message_bubble (guint      index,
 static void
 prepend_earlier_messages (guint target_from)
 {
-  if (target_from >= app->rendered_from)
+  if (target_from >= app->history.rendered_from)
     return;
 
-  guint old_from = app->rendered_from;
+  guint old_from = app->history.rendered_from;
   GtkWidget *after = NULL;
   for (guint i = target_from; i < old_from; i++)
     after = render_message_bubble (i, NULL, after);
-  app->rendered_from = target_from;
+  app->history.rendered_from = target_from;
   invalidate_chat_gap_targets ();
   refresh_summary_marker ();
 }
@@ -1485,11 +1494,11 @@ prepend_earlier_messages (guint target_from)
 static gboolean
 load_earlier_idle_cb (gpointer data G_GNUC_UNUSED)
 {
-  app->earlier_load_source = 0;
-  if (app->closing || app->rendered_from == 0)
+  app->history.earlier_load_source = 0;
+  if (app->closing || app->history.rendered_from == 0)
     return G_SOURCE_REMOVE;
-  guint target = app->rendered_from > CHAT_RENDER_WINDOW
-                     ? app->rendered_from - CHAT_RENDER_WINDOW
+  guint target = app->history.rendered_from > CHAT_RENDER_WINDOW
+                     ? app->history.rendered_from - CHAT_RENDER_WINDOW
                      : 0;
   preserve_scroll_position ();
   prepend_earlier_messages (target);
@@ -1499,19 +1508,19 @@ load_earlier_idle_cb (gpointer data G_GNUC_UNUSED)
 void
 queue_earlier_messages (void)
 {
-  if (app == NULL || app->closing || app->earlier_load_source != 0 ||
-      app->rendered_from == 0)
+  if (app == NULL || app->closing || app->history.earlier_load_source != 0 ||
+      app->history.rendered_from == 0)
     {
       return;
     }
-  app->earlier_load_source = g_idle_add (load_earlier_idle_cb, NULL);
+  app->history.earlier_load_source = g_idle_add (load_earlier_idle_cb, NULL);
 }
 
 void
 render_history (guint count)
 {
   guint start = count > CHAT_RENDER_WINDOW ? count - CHAT_RENDER_WINDOW : 0;
-  app->rendered_from = start;
+  app->history.rendered_from = start;
 
   guint turn = 0;
   for (guint i = 0; i < start; i++)
@@ -1562,18 +1571,20 @@ prepare_reply_ui (guint    turns,
     }
   gtk_stack_set_visible_child_name (GTK_STACK (app->stack), "chat");
 
-  app->reply_bubble = bubble_new_at (MESSAGE_ROLE_ASSISTANT, NULL, FALSE);
-  app->reply_body = bubble_state (app->reply_bubble)->body;
-  app->reply_msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
-  app->reply_base = turns;
-  app->reply_committed = FALSE;
-  app->reply_label = gtk_label_new ("…");
-  gtk_label_set_wrap (GTK_LABEL (app->reply_label), TRUE);
-  gtk_label_set_wrap_mode (GTK_LABEL (app->reply_label), PANGO_WRAP_WORD_CHAR);
-  gtk_label_set_xalign (GTK_LABEL (app->reply_label), 0);
-  gtk_label_set_selectable (GTK_LABEL (app->reply_label), TRUE);
-  gtk_widget_add_css_class (app->reply_label, "msg-text");
-  gtk_box_append (GTK_BOX (app->reply_body), app->reply_label);
+  app->reply.bubble = bubble_new_at (MESSAGE_ROLE_ASSISTANT, NULL, FALSE);
+  app->reply.body = bubble_state (app->reply.bubble)->body;
+  app->reply.answer = g_string_new (NULL);
+  app->reply.reasoning = g_string_new (NULL);
+  app->reply.msg = message_new (MESSAGE_ROLE_ASSISTANT, "");
+  app->reply.base = turns;
+  app->reply.committed = FALSE;
+  app->reply.label = gtk_label_new ("…");
+  gtk_label_set_wrap (GTK_LABEL (app->reply.label), TRUE);
+  gtk_label_set_wrap_mode (GTK_LABEL (app->reply.label), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_xalign (GTK_LABEL (app->reply.label), 0);
+  gtk_label_set_selectable (GTK_LABEL (app->reply.label), TRUE);
+  gtk_widget_add_css_class (app->reply.label, "msg-text");
+  gtk_box_append (GTK_BOX (app->reply.body), app->reply.label);
 }
 
 /* GtkTextView measure caches lag behind initial history layout. Repeat the
@@ -1582,9 +1593,9 @@ static gboolean
 render_reflow_cb (gpointer data G_GNUC_UNUSED)
 {
   gtk_widget_queue_resize (app->messages);
-  if (--app->reflow_passes_left > 0)
+  if (--app->history.reflow_passes_left > 0)
     return G_SOURCE_CONTINUE;
-  app->reflow_timer = 0;
+  app->history.reflow_timer = 0;
   return G_SOURCE_REMOVE;
 }
 
@@ -1634,7 +1645,7 @@ void
 render_chat (void)
 {
   invalidate_context_cache ();
-  g_clear_handle_id (&app->reflow_timer, g_source_remove);
+  g_clear_handle_id (&app->history.reflow_timer, g_source_remove);
   clear_messages ();
   if (!ensure_chat_loaded (app->chat))
     return;
@@ -1650,7 +1661,7 @@ render_chat (void)
   schedule_geometry_sync ();
   if (count > 0)
     {
-      app->reflow_passes_left = 3;
-      app->reflow_timer = g_timeout_add (300, render_reflow_cb, NULL);
+      app->history.reflow_passes_left = 3;
+      app->history.reflow_timer = g_timeout_add (300, render_reflow_cb, NULL);
     }
 }

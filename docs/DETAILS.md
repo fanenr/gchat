@@ -27,6 +27,14 @@ This document covers the code structure, session handling, and packaging of `gch
 
 ## Core mechanisms
 
+### Resource lifetimes
+
+`net.c` tracks one request phase: idle, encoding, compressing, or streaming. Each active phase has a fresh `GCancellable`. Callbacks compare it with the current token before updating state. Sidebar search and image import have independent tokens.
+
+`ReplyState` owns the pending message, text buffers, and Markdown stream. It borrows the reply widgets. On close, `net.c` cancels the request and finishes any partial reply before `app.c` saves the session. If saving fails, the window stays open and can start another request. Final cleanup releases request resources without saving again or updating widgets.
+
+Each module removes its own timers and frame callbacks. `app.c` coordinates cleanup before destroying the window and repeats it to remove callbacks queued during destruction.
+
 ### Requests and streaming
 
 `net.c` builds the request from the effective system prompt, the summary, messages outside the summary, and the current question, in that order. Without a summary, the request includes the full history. Unsent drafts and saved reasoning stay local. For requests with images, a `GTask` worker encodes a private snapshot of the messages.

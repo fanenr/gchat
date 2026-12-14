@@ -46,8 +46,6 @@ setup (void)
   g_assert_no_error (error);
   g_assert_nonnull (app->db);
   app->deleted_chat_ids = g_ptr_array_new_with_free_func (g_free);
-  app->answer = g_string_new (NULL);
-  app->reasoning = g_string_new (NULL);
   app->model = g_strdup ("deepseek-flash");
   app->effort = g_strdup ("high");
   app->auto_title = load_bool_preference ("auto_title", TRUE);
@@ -92,16 +90,16 @@ static void
 begin_reply (gboolean reasoning)
 {
   prepare_reply_ui (app->chat->messages->len, TRUE);
-  app->cancel = g_cancellable_new ();
-  app->request_started = g_get_monotonic_time () - G_USEC_PER_SEC;
-  set_busy (TRUE);
+  app->reply.started = g_get_monotonic_time () - G_USEC_PER_SEC;
+  request_begin (REQUEST_STREAMING);
   if (reasoning)
     {
-      g_string_append (app->reasoning, "已收到的推理");
-      app->reason_box = thought_widget (app->reasoning->str, 0,
-                                        &app->reason_view, &app->reason_title);
-      app->reasoning_shown = app->reasoning->len;
-      gtk_box_prepend (GTK_BOX (app->reply_body), app->reason_box);
+      g_string_append (app->reply.reasoning, "已收到的推理");
+      app->reply.reason_box = thought_widget (
+          app->reply.reasoning->str, 0, &app->reply.reason_view,
+          &app->reply.reason_title);
+      app->reply.reasoning_shown = app->reply.reasoning->len;
+      gtk_box_prepend (GTK_BOX (app->reply.body), app->reply.reason_box);
     }
 }
 
@@ -113,8 +111,8 @@ start_sse_stream (const gchar *events)
   GDataInputStream *lines = g_data_input_stream_new (input);
   g_data_input_stream_set_newline_type (lines, G_DATA_STREAM_NEWLINE_TYPE_ANY);
   g_data_input_stream_read_line_async (g_object_ref (lines), G_PRIORITY_DEFAULT,
-                                       app->cancel, stream_line_cb,
-                                       g_object_ref (app->cancel));
+                                       app->request.cancel, stream_line_cb,
+                                       g_object_ref (app->request.cancel));
   return lines;
 }
 
@@ -122,7 +120,7 @@ static void
 run_sse_stream (const gchar *events)
 {
   g_autoptr (GDataInputStream) lines = start_sse_stream (events);
-  while (app->busy)
+  while (request_busy ())
     g_main_context_iteration (NULL, TRUE);
 }
 
@@ -220,9 +218,9 @@ sse_stream (gconstpointer data)
           event = g_object_get_data (G_OBJECT (lines), "sse-data");
         }
       g_assert_cmpstr (event->str, ==, "{\"choices\":\n");
-      g_assert_cmpuint (app->answer->len, ==, 0);
+      g_assert_cmpuint (app->reply.answer->len, ==, 0);
     }
-  while (app->busy)
+  while (request_busy ())
     g_main_context_iteration (NULL, TRUE);
 
   const Message *reply = g_ptr_array_index (app->chat->messages, 2);
@@ -244,8 +242,8 @@ sse_cancel_pending (void)
   g_autoptr (GDataInputStream) lines = start_sse_stream (events);
   while (g_object_get_data (G_OBJECT (lines), "sse-data") == NULL)
     g_main_context_iteration (NULL, TRUE);
-  g_cancellable_cancel (app->cancel);
-  while (app->busy)
+  g_cancellable_cancel (app->request.cancel);
+  while (request_busy ())
     g_main_context_iteration (NULL, TRUE);
   g_assert_cmpuint (app->chat->messages->len, ==, 2);
 
@@ -253,6 +251,32 @@ sse_cancel_pending (void)
   g_object_add_weak_pointer (G_OBJECT (lines), (gpointer *) &weak_lines);
   g_clear_object (&lines);
   g_assert_null (weak_lines);
+  teardown ();
+}
+
+static void
+stale_stream_after_close (void)
+{
+  if (!setup_ui ())
+    return;
+  begin_reply (FALSE);
+  g_autoptr (GDataInputStream) lines = start_sse_stream ("data: [DONE]\n\n");
+  GDataInputStream *pending = lines;
+  g_object_add_weak_pointer (G_OBJECT (lines), (gpointer *) &pending);
+  g_clear_object (&lines);
+
+  /* A failed close can leave the window open for another request before the
+     cancelled read completes. Wait for the old callback to drop its ref. */
+  request_stop_for_close ();
+  begin_reply (FALSE);
+  g_string_assign (app->reply.answer, "new reply");
+  while (pending != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpint (app->request.phase, ==, REQUEST_STREAMING);
+  g_assert_cmpstr (app->reply.answer->str, ==, "new reply");
+  request_stop_for_close ();
+  request_stop_for_close ();
+  g_assert_cmpuint (app->chat->messages->len, ==, 3);
   teardown ();
 }
 
@@ -266,34 +290,34 @@ stream_frame_batch (void)
 
   process_sse_event ("{\"choices\":[{\"delta\":{"
                      "\"reasoning_content\":\"甲\"}}]}");
-  guint tick = app->stream_tick;
+  guint tick = app->reply.tick;
   g_assert_cmpuint (tick, !=, 0);
   process_sse_event ("{\"choices\":[{\"delta\":{"
                      "\"reasoning_content\":\"乙\"}}]}");
-  g_assert_cmpuint (app->stream_tick, ==, tick);
+  g_assert_cmpuint (app->reply.tick, ==, tick);
   GtkTextBuffer *reason = gtk_text_view_get_buffer (
-      GTK_TEXT_VIEW (app->reason_view));
+      GTK_TEXT_VIEW (app->reply.reason_view));
   g_assert_false (gtk_text_buffer_get_enable_undo (reason));
   GtkTextBuffer *input = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
   g_assert_true (gtk_text_buffer_get_enable_undo (input));
   g_assert_cmpint (gtk_text_buffer_get_char_count (reason), ==, 0);
-  gtk_widget_remove_tick_callback (app->window, app->stream_tick);
+  gtk_widget_remove_tick_callback (app->window, app->reply.tick);
   update_stream_frame (app->window, NULL, NULL);
-  g_assert_cmpuint (app->stream_tick, ==, 0);
+  g_assert_cmpuint (app->reply.tick, ==, 0);
   g_assert_cmpint (gtk_text_buffer_get_char_count (reason), ==, 2);
 
   process_sse_event ("{\"choices\":[{\"delta\":{\"content\":\"one\"}}]}");
-  tick = app->stream_tick;
+  tick = app->reply.tick;
   g_assert_cmpuint (tick, !=, 0);
   process_sse_event ("{\"choices\":[{\"delta\":{\"content\":\" **two\"}}]}");
-  g_assert_cmpuint (app->stream_tick, ==, tick);
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+  g_assert_cmpuint (app->reply.tick, ==, tick);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
                    _ ("Thinking…"));
-  gtk_widget_remove_tick_callback (app->window, app->stream_tick);
+  gtk_widget_remove_tick_callback (app->window, app->reply.tick);
   update_stream_frame (app->window, NULL, NULL);
-  g_assert_null (app->reply_label);
-  g_assert_nonnull (app->reply_stream);
-  GtkWidget *reply_view = gtk_widget_get_last_child (app->reply_body);
+  g_assert_null (app->reply.label);
+  g_assert_nonnull (app->reply.stream);
+  GtkWidget *reply_view = gtk_widget_get_last_child (app->reply.body);
   g_assert_true (GTK_IS_TEXT_VIEW (reply_view));
   GtkTextBuffer *reply_buf =
       gtk_text_view_get_buffer (GTK_TEXT_VIEW (reply_view));
@@ -303,10 +327,10 @@ stream_frame_batch (void)
   /* An end event can arrive before the frame that would display the tail. */
   process_sse_event ("{\"choices\":[{\"delta\":{\"reasoning_content\":\"丙\","
                      "\"content\":\"** three\"}}]}");
-  g_assert_cmpuint (app->stream_tick, !=, 0);
+  g_assert_cmpuint (app->reply.tick, !=, 0);
   end_stream ();
-  g_assert_cmpuint (app->stream_tick, ==, 0);
-  g_assert_null (app->reply_stream);
+  g_assert_cmpuint (app->reply.tick, ==, 0);
+  g_assert_null (app->reply.stream);
   const Message *reply = g_ptr_array_index (app->chat->messages, 2);
   g_assert_cmpstr (reply->content, ==, "one **two** three");
   g_assert_cmpstr (reply->reasoning, ==, "甲乙丙");
@@ -359,17 +383,17 @@ stream_smooth_scroll (void)
   if (!setup_ui ())
     return;
 
-  gtk_adjustment_configure (app->chat_stick.adj, 100.0, 0.0, 400.0, 10.0, 100.0,
-                            200.0);
-  app->chat_stick.follow = TRUE;
-  app->chat_stick.smooth_time = 1000000;
+  gtk_adjustment_configure (app->scroll.chat.adj, 100.0, 0.0, 400.0, 10.0,
+                            100.0, 200.0);
+  app->scroll.chat.follow = TRUE;
+  app->scroll.chat.smooth_time = 1000000;
 
   /* Exponential damping eases toward the bottom (upper - page_size = 200). */
-  g_assert_true (stick_smooth_step (&app->chat_stick, 1016667));
-  gdouble mid = gtk_adjustment_get_value (app->chat_stick.adj);
+  g_assert_true (stick_smooth_step (&app->scroll.chat, 1016667));
+  gdouble mid = gtk_adjustment_get_value (app->scroll.chat.adj);
   g_assert_cmpfloat (mid, >, 100.0);
   g_assert_cmpfloat (mid, <, 200.0);
-  g_assert_true (app->chat_stick.follow);
+  g_assert_true (app->scroll.chat.follow);
 
   /* Keep stepping until it snaps cleanly to the bottom. */
   gint64 now = 1016667;
@@ -377,23 +401,23 @@ stream_smooth_scroll (void)
   for (guint i = 0; i < 60 && more; i++)
     {
       now += 16667;
-      more = stick_smooth_step (&app->chat_stick, now);
+      more = stick_smooth_step (&app->scroll.chat, now);
     }
   g_assert_false (more);
   g_assert_cmpfloat_with_epsilon (
-      gtk_adjustment_get_value (app->chat_stick.adj), 200.0, 1e-6);
+      gtk_adjustment_get_value (app->scroll.chat.adj), 200.0, 1e-6);
 
   /* Streaming auto-follow must not reveal a faded scrollbar. */
-  app->busy = TRUE;
+  app->request.phase = REQUEST_STREAMING;
   gtk_widget_add_css_class (app->chat_bar, "faded");
-  gtk_adjustment_set_upper (app->chat_stick.adj, 500.0);
+  gtk_adjustment_set_upper (app->scroll.chat.adj, 500.0);
   g_assert_true (gtk_widget_has_css_class (app->chat_bar, "faded"));
 
   /* A user scroll immediately cancels follow and reveals the scrollbar. */
-  gtk_adjustment_set_value (app->chat_stick.adj, 150.0);
-  g_assert_false (app->chat_stick.follow);
+  gtk_adjustment_set_value (app->scroll.chat.adj, 150.0);
+  g_assert_false (app->scroll.chat.follow);
   g_assert_false (gtk_widget_has_css_class (app->chat_bar, "faded"));
-  app->busy = FALSE;
+  app->request.phase = REQUEST_IDLE;
   teardown ();
 }
 
@@ -413,7 +437,7 @@ stream_append_preserves_history (void)
                                            "follow-up question");
   g_assert_true (commit_turn (extra, (ContextPrefix){ 0 }));
   prepare_reply_ui (app->chat->messages->len, FALSE);
-  set_busy (TRUE);
+  request_begin (REQUEST_STREAMING);
 
   /* Existing bubbles must remain the exact same widgets without rebuilding. */
   g_assert_true (gtk_widget_get_first_child (app->messages) == first);
@@ -421,7 +445,7 @@ stream_append_preserves_history (void)
   GtkWidget *third = gtk_widget_get_next_sibling (second);
   g_assert_nonnull (third);
   g_assert_cmpuint (bubble_index (third), ==, 2);
-  g_assert_true (gtk_widget_get_next_sibling (third) == app->reply_bubble);
+  g_assert_true (gtk_widget_get_next_sibling (third) == app->reply.bubble);
 
   /* The prior assistant bubble must no longer have a regenerate button. */
   g_assert_null (bubble_state (second)->regenerate);
@@ -438,7 +462,7 @@ assert_reasoning_saved (void)
   g_assert_cmpstr (msg->content, ==, "");
   g_assert_cmpstr (msg->reasoning, ==, "已收到的推理");
   g_assert_cmpfloat (msg->duration, >=, 1);
-  g_assert_false (app->busy);
+  g_assert_false (request_busy ());
 
   g_autoptr (Chat) chat = reload_first_chat ();
   msg = g_ptr_array_index (chat->messages, 2);
@@ -457,12 +481,12 @@ reasoning_lifecycle (void)
       "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n"
       "data: [DONE]\n\n";
   g_autoptr (GDataInputStream) lines = start_sse_stream (events);
-  while (app->reason_box == NULL)
+  while (app->reply.reason_box == NULL)
     g_main_context_iteration (NULL, TRUE);
-  GtkWidget *revealer = gtk_widget_get_last_child (app->reason_box);
+  GtkWidget *revealer = gtk_widget_get_last_child (app->reply.reason_box);
   g_assert_true (GTK_IS_REVEALER (revealer));
   g_assert_true (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
-  while (app->busy)
+  while (request_busy ())
     g_main_context_iteration (NULL, TRUE);
   g_assert_false (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
   teardown ();
@@ -532,7 +556,7 @@ web_stream (void)
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (app->web_toggle), TRUE);
   begin_reply (FALSE);
   g_assert_false (gtk_widget_get_sensitive (app->web_toggle));
-  GtkWidget *body_widget = app->reply_body;
+  GtkWidget *body_widget = app->reply.body;
   const gchar *events =
       "data: {\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
       "\"call\":{\"type\":\"deepseek_web_search\"}}}]}\n\n"
@@ -565,29 +589,29 @@ web_stream (void)
       "data: [DONE]\n\n";
   g_autoptr (GDataInputStream) lines = start_sse_stream (events);
 
-  while (app->busy && app->web_searches == 0)
+  while (request_busy () && app->reply.web_searches == 0)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_true (app->busy);
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+  g_assert_true (request_busy ());
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
                    _ ("Searching the web…"));
-  while (app->busy && app->web_reads == 0)
+  while (request_busy () && app->reply.web_reads == 0)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_true (app->busy);
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+  g_assert_true (request_busy ());
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
                    _ ("Reading links…"));
-  while (app->busy && app->web_reads > 0)
+  while (request_busy () && app->reply.web_reads > 0)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_true (app->busy);
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+  g_assert_true (request_busy ());
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
                    _ ("Searching the web…"));
-  while (app->busy && app->answer->len == 0)
+  while (request_busy () && app->reply.answer->len == 0)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_true (app->busy);
-  g_assert_null (app->reply_msg->server_tool_calls);
-  while (app->busy)
+  g_assert_true (request_busy ());
+  g_assert_null (app->reply.msg->server_tool_calls);
+  while (request_busy ())
     g_main_context_iteration (NULL, TRUE);
-  g_assert_cmpuint (app->web_searches, ==, 0);
-  g_assert_cmpuint (app->web_reads, ==, 0);
+  g_assert_cmpuint (app->reply.web_searches, ==, 0);
+  g_assert_cmpuint (app->reply.web_reads, ==, 0);
   assert_web_citations (body_widget);
 
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (app->web_toggle), FALSE);
@@ -628,16 +652,16 @@ web_stop (void)
       "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
       "\"call\":{\"type\":\"deepseek_web_search\","
       "\"action\":{\"type\":\"search\",\"queries\":[\"gchat\"]}}}}]}");
-  g_assert_cmpuint (app->web_searches, ==, 1);
-  g_assert_cmpuint (app->web_reads, ==, 0);
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+  g_assert_cmpuint (app->reply.web_searches, ==, 1);
+  g_assert_cmpuint (app->reply.web_reads, ==, 0);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
                    _ ("Searching the web…"));
 
   process_sse_event (
       "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
       "\"call\":{\"type\":\"deepseek_web_search\",\"status\":\"completed\","
       "\"action\":{\"type\":\"search\",\"queries\":[\"gchat\"]}}}}]}");
-  g_assert_cmpuint (app->web_searches, ==, 0);
+  g_assert_cmpuint (app->reply.web_searches, ==, 0);
 
   /* Deep thinking search opens and scans pages under deepseek_web_search. */
   process_sse_event (
@@ -645,9 +669,9 @@ web_stop (void)
       "\"call\":{\"type\":\"deepseek_web_search\","
       "\"action\":{\"type\":\"open_page\","
       "\"url\":\"https://example.com\"}}}}]}");
-  g_assert_cmpuint (app->web_searches, ==, 0);
-  g_assert_cmpuint (app->web_reads, ==, 1);
-  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply_label)), ==,
+  g_assert_cmpuint (app->reply.web_searches, ==, 0);
+  g_assert_cmpuint (app->reply.web_reads, ==, 1);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
                    _ ("Reading links…"));
 
   process_sse_event (
@@ -655,7 +679,7 @@ web_stop (void)
       "\"call\":{\"type\":\"deepseek_web_search\","
       "\"action\":{\"type\":\"find_in_page\",\"url\":\"https://example.com\","
       "\"pattern\":\"gtk\"}}}}]}");
-  g_assert_cmpuint (app->web_reads, ==, 2);
+  g_assert_cmpuint (app->reply.web_reads, ==, 2);
 
   process_sse_event (
       "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
@@ -667,7 +691,7 @@ web_stop (void)
       "\"call\":{\"type\":\"deepseek_web_search\",\"status\":\"completed\","
       "\"action\":{\"type\":\"find_in_page\",\"url\":\"https://example.com\","
       "\"pattern\":\"gtk\"}}}}]}");
-  g_assert_cmpuint (app->web_reads, ==, 0);
+  g_assert_cmpuint (app->reply.web_reads, ==, 0);
 
   process_sse_event (
       "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
@@ -678,7 +702,7 @@ web_stop (void)
   g_assert_cmpstr (msg->content, ==, "partial answer");
   g_assert_null (msg->annotations);
   g_assert_null (msg->server_tool_calls);
-  g_assert_cmpuint (app->web_reads, ==, 0);
+  g_assert_cmpuint (app->reply.web_reads, ==, 0);
   teardown ();
 }
 
@@ -761,7 +785,7 @@ title_generation (void)
   g_assert_false (json_object_has_member (root, "title"));
 
   begin_reply (FALSE);
-  app->request_title = TRUE;
+  app->reply.request_title = TRUE;
   run_sse_stream (
       "data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\n"
       "data: {\"choices\":[{\"finish_reason\":\"stop\","
@@ -893,7 +917,7 @@ compression_rules (void)
                     ==, 0);
   g_assert_cmpuint (automatic_compression_boundary (prefix, 6, 2000), ==, 2);
 
-  app->request_token_estimate = estimate - 5;
+  app->reply.token_estimate = estimate - 5;
   process_sse_event ("{\"choices\":[],\"usage\":{\"prompt_tokens\":1.5}}");
   g_assert_cmpint (app->chat->prompt_tokens, ==, 0);
   process_sse_event ("{\"choices\":[],\"usage\":{\"prompt_tokens\":1995}}");
@@ -941,6 +965,29 @@ compression_rules (void)
 }
 
 static void
+stop_preparation_for_close (void)
+{
+  if (!setup_ui ())
+    return;
+  const RequestPhase phases[] = { REQUEST_ENCODING, REQUEST_COMPRESSING };
+  for (guint i = 0; i < G_N_ELEMENTS (phases); i++)
+    {
+      request_begin (phases[i]);
+      g_autoptr (GCancellable) cancel = g_object_ref (app->request.cancel);
+      g_assert_false (gtk_text_view_get_editable (GTK_TEXT_VIEW (app->input)));
+      request_stop_for_close ();
+      g_assert_true (g_cancellable_is_cancelled (cancel));
+      g_assert_cmpint (app->request.phase, ==, REQUEST_IDLE);
+      g_assert_null (app->request.cancel);
+      g_assert_true (gtk_text_view_get_editable (GTK_TEXT_VIEW (app->input)));
+      g_assert_true (gtk_widget_get_sensitive (app->image_bar));
+      g_assert_false (gtk_widget_get_visible (app->context_status));
+      g_assert_cmpuint (app->chat->messages->len, ==, 2);
+    }
+  teardown ();
+}
+
+static void
 image_encoding_failure (void)
 {
   if (!setup_ui ())
@@ -952,20 +999,20 @@ image_encoding_failure (void)
   g_ptr_array_add (question->images, g_uuid_string_random ());
 
   on_compress_clicked (NULL, NULL);
-  g_assert_true (app->compacting);
-  g_cancellable_cancel (app->cancel);
-  while (app->busy)
+  g_assert_true (app->request.phase == REQUEST_COMPRESSING);
+  g_cancellable_cancel (app->request.cancel);
+  while (request_busy ())
     g_main_context_iteration (NULL, TRUE);
-  g_assert_false (app->compacting);
+  g_assert_false (app->request.phase == REQUEST_COMPRESSING);
   g_assert_null (app->chat->summary);
 
   /* A missing image must not replace the previous reply. */
   regenerate ();
-  g_assert_true (app->encoding);
-  while (app->busy)
+  g_assert_true (app->request.phase == REQUEST_ENCODING);
+  while (request_busy ())
     g_main_context_iteration (NULL, TRUE);
-  g_assert_false (app->encoding);
-  g_assert_null (app->cancel);
+  g_assert_false (app->request.phase == REQUEST_ENCODING);
+  g_assert_null (app->request.cancel);
   g_assert_true (gtk_text_view_get_editable (GTK_TEXT_VIEW (app->input)));
   g_assert_cmpuint (app->chat->messages->len, ==, 2);
   Message *reply = g_ptr_array_index (app->chat->messages, 1);
@@ -1270,9 +1317,9 @@ context_marker (void)
   g_assert_cmpuint (visible_bubble_actions (last), ==, 4);
   Compression compression = { .turns = 6, .until = 2 };
   allocate_scroller (600, 180);
-  g_assert_cmpfloat (stick_bottom (&app->chat_stick), >, 0);
-  gtk_adjustment_set_value (app->chat_stick.adj, 0);
-  app->chat_stick.follow = FALSE;
+  g_assert_cmpfloat (stick_bottom (&app->scroll.chat), >, 0);
+  gtk_adjustment_set_value (app->scroll.chat.adj, 0);
+  app->scroll.chat.follow = FALSE;
   apply_compression (&compression, g_strdup ("Saved facts.\nMore details."));
 
   GtkWidget *marker = app->summary_marker;
@@ -1284,7 +1331,7 @@ context_marker (void)
   g_assert_true (gtk_widget_get_next_sibling (before) == after);
   g_assert_true (gtk_widget_get_next_sibling (last) == marker);
   g_assert_null (gtk_widget_get_next_sibling (marker));
-  g_assert_true (app->chat_stick.follow);
+  g_assert_true (app->scroll.chat.follow);
   allocate_scroller (600, 180);
   while (g_main_context_iteration (NULL, FALSE))
     {
@@ -1292,8 +1339,8 @@ context_marker (void)
   GtkWidget *viewport = gtk_scrolled_window_get_child (
       GTK_SCROLLED_WINDOW (app->scroller));
   GtkWidget *content = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
-  gdouble offset = gtk_adjustment_get_value (app->chat_stick.adj);
-  g_assert_cmpfloat (offset, ==, stick_bottom (&app->chat_stick));
+  gdouble offset = gtk_adjustment_get_value (app->scroll.chat.adj);
+  g_assert_cmpfloat (offset, ==, stick_bottom (&app->scroll.chat));
   graphene_rect_t bounds;
   g_assert_true (gtk_widget_compute_bounds (marker, content, &bounds));
   g_assert_cmpfloat (bounds.origin.y - offset, >=, 0);
@@ -2064,13 +2111,13 @@ message_navigation_jump (void)
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  g_assert_cmpfloat (stick_bottom (&app->chat_stick), >, 0);
-  g_assert_cmpfloat (gtk_adjustment_get_value (app->chat_stick.adj), ==,
-                     stick_bottom (&app->chat_stick));
+  g_assert_cmpfloat (stick_bottom (&app->scroll.chat), >, 0);
+  g_assert_cmpfloat (gtk_adjustment_get_value (app->scroll.chat.adj), ==,
+                     stick_bottom (&app->scroll.chat));
 
   gtk_editable_set_text (GTK_EDITABLE (app->message_nav_search), "jump target");
   g_signal_emit_by_name (app->message_nav_search, "activate");
-  g_assert_false (app->chat_stick.follow);
+  g_assert_false (app->scroll.chat.follow);
   GtkWidget *marker = app->summary_marker;
   g_assert_true (GTK_IS_BOX (marker));
   GtkWidget *bubble = gtk_widget_get_next_sibling (marker);
@@ -2080,16 +2127,16 @@ message_navigation_jump (void)
   graphene_rect_t bounds;
   g_assert_true (gtk_widget_compute_bounds (bubble, content, &bounds));
   g_assert_cmpfloat (bounds.origin.y, >, 12);
-  g_assert_cmpfloat (gtk_adjustment_get_value (app->chat_stick.adj), ==,
+  g_assert_cmpfloat (gtk_adjustment_get_value (app->scroll.chat.adj), ==,
                      bounds.origin.y - 12);
 
   on_message_nav_latest (NULL, NULL);
   while (g_main_context_iteration (NULL, FALSE))
     {
     }
-  g_assert_true (app->chat_stick.follow);
-  g_assert_cmpfloat (gtk_adjustment_get_value (app->chat_stick.adj), ==,
-                     stick_bottom (&app->chat_stick));
+  g_assert_true (app->scroll.chat.follow);
+  g_assert_cmpfloat (gtk_adjustment_get_value (app->scroll.chat.adj), ==,
+                     stick_bottom (&app->scroll.chat));
 
   teardown ();
 }
@@ -2108,36 +2155,36 @@ macos_surface_scroll (void)
 
   SurfaceScroll local = {
     .widget = viewport,
-    .adj = app->chat_stick.adj,
+    .adj = app->scroll.chat.adj,
   };
   SurfaceScroll *scroll = attached != NULL ? attached : &local;
 
-  gtk_adjustment_configure (app->chat_stick.adj, 0.0, 0.0, 200.0, 10.0, 100.0,
+  gtk_adjustment_configure (app->scroll.chat.adj, 0.0, 0.0, 200.0, 10.0, 100.0,
                             200.0);
   g_assert_false (surface_scroll_move (scroll, 1000, 20.0));
 
-  gtk_adjustment_configure (app->chat_stick.adj, 800.0, 0.0, 1000.0, 10.0,
+  gtk_adjustment_configure (app->scroll.chat.adj, 800.0, 0.0, 1000.0, 10.0,
                             180.0, 200.0);
-  app->chat_stick.follow = TRUE;
+  app->scroll.chat.follow = TRUE;
   scroll->last_time = 0;
   scroll->velocity = 0.0;
   g_assert_true (surface_scroll_move (scroll, 1000, -10.0));
   g_assert_true (surface_scroll_move (scroll, 1010, -10.0));
   g_assert_true (scroll->active);
-  g_assert_false (app->chat_stick.follow);
+  g_assert_false (app->scroll.chat.follow);
   g_assert_cmpfloat_with_epsilon (
-      gtk_adjustment_get_value (app->chat_stick.adj),
+      gtk_adjustment_get_value (app->scroll.chat.adj),
       800.0 - 20.0 * SURFACE_SCROLL_SCALE, 1e-6);
   g_assert_cmpfloat (scroll->velocity, <, -1000.0);
 
   /* Clamping stops cleanly at both bounds. */
   g_assert_true (surface_scroll_move (scroll, 1020, -2000.0));
   g_assert_cmpfloat_with_epsilon (
-      gtk_adjustment_get_value (app->chat_stick.adj), 0.0, 1e-6);
+      gtk_adjustment_get_value (app->scroll.chat.adj), 0.0, 1e-6);
   g_assert_true (surface_scroll_move (scroll, 1030,
                                       400.0 / SURFACE_SCROLL_SCALE));
   g_assert_cmpfloat_with_epsilon (
-      gtk_adjustment_get_value (app->chat_stick.adj), 400.0, 1e-6);
+      gtk_adjustment_get_value (app->scroll.chat.adj), 400.0, 1e-6);
 
   /* Exponential deceleration moves smoothly and stops below threshold. */
   scroll->decel_start = 1000000;
@@ -2147,7 +2194,7 @@ macos_surface_scroll (void)
   gdouble expected = 400.0 - (480.0 / SURFACE_SCROLL_FRICTION) *
                                  (1.0 - exp (-SURFACE_SCROLL_FRICTION * 0.25));
   g_assert_cmpfloat_with_epsilon (
-      gtk_adjustment_get_value (app->chat_stick.adj), expected, 1e-6);
+      gtk_adjustment_get_value (app->scroll.chat.adj), expected, 1e-6);
   g_assert_false (surface_scroll_step (scroll, 2500000));
 
   /* Decelerating into the bottom clamps and restores bottom following. */
@@ -2156,8 +2203,8 @@ macos_surface_scroll (void)
   scroll->velocity = 480.0;
   g_assert_false (surface_scroll_step (scroll, 1250000));
   g_assert_cmpfloat_with_epsilon (
-      gtk_adjustment_get_value (app->chat_stick.adj), 800.0, 1e-6);
-  g_assert_true (app->chat_stick.follow);
+      gtk_adjustment_get_value (app->scroll.chat.adj), 800.0, 1e-6);
+  g_assert_true (app->scroll.chat.follow);
 
   teardown ();
 }
@@ -2912,17 +2959,17 @@ usage_lock_retry (void)
       "\"completion_tokens\":3}}\n\n"
       "data: [DONE]\n\n");
   g_test_assert_expected_messages ();
-  g_assert_cmpuint (app->pending_usage->len, ==, 2);
-  g_assert_cmpuint (app->usage_retry_source, !=, 0);
+  g_assert_cmpuint (app->usage.pending->len, ==, 2);
+  g_assert_cmpuint (app->usage.retry_source, !=, 0);
   UsageSummary totals = { 0 };
   g_assert_true (store_query_usage (app->db, 0, NULL, &totals, NULL, NULL));
   g_assert_cmpint (totals.requests, ==, 0);
   g_assert_cmpint (sqlite3_exec (reader, "COMMIT", NULL, NULL, NULL), ==,
                    SQLITE_OK);
   g_clear_pointer (&reader, sqlite3_close);
-  while (app->usage_retry_source != 0)
+  while (app->usage.retry_source != 0)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_cmpuint (app->pending_usage->len, ==, 0);
+  g_assert_cmpuint (app->usage.pending->len, ==, 0);
   g_assert_true (save_session ());
   g_assert_true (store_query_usage (app->db, 0, app->chat->id, &totals, NULL,
                                     NULL));
@@ -2935,8 +2982,7 @@ usage_lock_retry (void)
 
   /* Regenerating replaces the reply, not the prior billable request. */
   prepare_reply_ui (2, TRUE);
-  app->cancel = g_cancellable_new ();
-  set_busy (TRUE);
+  request_begin (REQUEST_STREAMING);
   run_sse_stream (
       "data: {\"choices\":[{\"delta\":{\"content\":\"new\"}}]}\n\n"
       "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20}}\n\n"
@@ -2954,8 +3000,8 @@ usage_stream_and_ui (void)
   if (!setup_ui ())
     return;
   begin_reply (FALSE);
-  g_free (app->reply_usage_model);
-  app->reply_usage_model = g_strdup ("deepseek-flash");
+  g_free (app->reply.usage_model);
+  app->reply.usage_model = g_strdup ("deepseek-flash");
 
   process_sse_event (
       "{\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}");
@@ -3043,7 +3089,7 @@ usage_stream_and_ui (void)
   /* Clear usage history and verify both Settings and context update. */
   queue_usage (&comp);
   on_clear_usage_response (NULL, "clear", dialog);
-  g_assert_cmpuint (app->pending_usage->len, ==, 0);
+  g_assert_cmpuint (app->usage.pending->len, ==, 0);
   g_assert_true (save_session ());
   g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "0");
   g_assert_cmpstr (gtk_label_get_text (page->usage_total_value), ==, "0");
@@ -3105,7 +3151,7 @@ windowed_and_lru (void)
   guint total = app->chat->messages->len;
   g_assert_cmpuint (total, >=, 60);
   render_chat ();
-  g_assert_cmpuint (app->rendered_from, ==, total - CHAT_RENDER_WINDOW);
+  g_assert_cmpuint (app->history.rendered_from, ==, total - CHAT_RENDER_WINDOW);
 
   guint visible_bubbles = 0;
   for (GtkWidget *b = gtk_widget_get_first_child (app->messages); b != NULL;
@@ -3117,14 +3163,15 @@ windowed_and_lru (void)
 
   /* Loading at the top prepends at most one history window per idle. */
   queue_earlier_messages ();
-  while (app->earlier_load_source != 0)
+  while (app->history.earlier_load_source != 0)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_cmpuint (app->rendered_from, ==, total - 2 * CHAT_RENDER_WINDOW);
-  g_assert_cmpuint (app->preserve_scroll_source, !=, 0);
+  g_assert_cmpuint (app->history.rendered_from, ==,
+                    total - 2 * CHAT_RENDER_WINDOW);
+  g_assert_cmpuint (app->history.preserve_scroll_source, !=, 0);
   queue_earlier_messages ();
-  while (app->earlier_load_source != 0)
+  while (app->history.earlier_load_source != 0)
     g_main_context_iteration (NULL, TRUE);
-  g_assert_cmpuint (app->rendered_from, ==, 0);
+  g_assert_cmpuint (app->history.rendered_from, ==, 0);
   guint expected = 0;
   for (GtkWidget *b = gtk_widget_get_first_child (app->messages); b != NULL;
        b = gtk_widget_get_next_sibling (b))
@@ -3167,10 +3214,10 @@ windowed_and_lru (void)
 
   gtk_editable_set_text (GTK_EDITABLE (app->search), "needle-keyword-1");
   rebuild_sidebar ();
-  g_assert_nonnull (app->search_cancel);
+  g_assert_nonnull (app->sidebar_search.cancel);
   gtk_editable_set_text (GTK_EDITABLE (app->search), "needle-keyword-0");
   rebuild_sidebar ();
-  while (app->search_cancel != NULL)
+  while (app->sidebar_search.cancel != NULL)
     g_main_context_iteration (NULL, TRUE);
   g_assert_nonnull (sidebar_row_for_chat (first));
   g_assert_null (sidebar_row_for_chat (g_ptr_array_index (app->chats, 2)));
@@ -3179,14 +3226,14 @@ windowed_and_lru (void)
   /* Without an on-disk path, use the original connection for cold rows. */
   g_autoptr (sqlite3) disk = g_steal_pointer (&app->db);
   rebuild_sidebar ();
-  g_assert_null (app->search_cancel);
+  g_assert_null (app->sidebar_search.cancel);
   g_assert_cmpint (sqlite3_open (":memory:", &app->db), ==, SQLITE_OK);
   sqlite3_backup *backup = sqlite3_backup_init (app->db, "main", disk, "main");
   g_assert_nonnull (backup);
   g_assert_cmpint (sqlite3_backup_step (backup, -1), ==, SQLITE_DONE);
   g_assert_cmpint (sqlite3_backup_finish (backup), ==, SQLITE_OK);
   rebuild_sidebar ();
-  g_assert_null (app->search_cancel);
+  g_assert_null (app->sidebar_search.cancel);
   g_assert_nonnull (sidebar_row_for_chat (first));
   g_clear_pointer (&disk, sqlite3_close);
   teardown ();
@@ -3197,8 +3244,8 @@ check_close_commit (gpointer data)
 {
   gboolean *observed = data;
   *observed = TRUE;
-  g_assert_null (app->search_cancel);
-  g_assert_cmpuint (app->search_restart_source, ==, 0);
+  g_assert_null (app->sidebar_search.cancel);
+  g_assert_cmpuint (app->sidebar_search.restart_source, ==, 0);
   return 0;
 }
 
@@ -3215,34 +3262,52 @@ search_during_save (void)
   chat_unload_messages (cold);
   gtk_editable_set_text (GTK_EDITABLE (app->search), "match");
   rebuild_sidebar ();
-  g_assert_nonnull (app->search_cancel);
-  g_autoptr (GCancellable) first = g_object_ref (app->search_cancel);
+  g_assert_nonnull (app->sidebar_search.cancel);
+  g_autoptr (GCancellable) first = g_object_ref (app->sidebar_search.cancel);
   g_assert_true (save_session ());
   g_assert_true (g_cancellable_is_cancelled (first));
-  while (app->search_restart_source != 0 || app->search_cancel != NULL)
-    g_main_context_iteration (NULL, TRUE);
+  while (app->sidebar_search.restart_source != 0 ||
+         app->sidebar_search.cancel != NULL)
+    {
+      g_main_context_iteration (NULL, TRUE);
+    }
   g_assert_nonnull (sidebar_row_for_chat (cold));
 
   rebuild_sidebar ();
-  g_autoptr (GCancellable) second = g_object_ref (app->search_cancel);
+  g_autoptr (GCancellable) second = g_object_ref (app->sidebar_search.cancel);
   begin_reply (FALSE);
-  g_string_assign (app->answer, "partial");
+  g_autoptr (GCancellable) stream = g_object_ref (app->request.cancel);
+  guint before = app->chat->messages->len;
+  g_string_assign (app->reply.answer, "partial");
   g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=ON", NULL, NULL,
                                  NULL), ==, SQLITE_OK);
   g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
   g_assert_true (on_close (NULL, NULL));
   g_test_assert_expected_messages ();
+  g_assert_true (g_cancellable_is_cancelled (stream));
+  g_assert_false (request_busy ());
+  g_assert_null (app->request.cancel);
+  g_assert_null (app->reply.msg);
+  g_assert_null (app->reply.stream);
+  g_assert_null (app->reply.answer);
+  g_assert_null (app->reply.reasoning);
+  g_assert_cmpuint (app->reply.tick, ==, 0);
+  g_assert_cmpuint (app->chat->messages->len, ==, before + 1);
+  Message *partial = g_ptr_array_index (app->chat->messages, before);
+  g_assert_cmpstr (partial->content, ==, "partial");
   g_assert_true (g_cancellable_is_cancelled (second));
-  g_assert_nonnull (app->search_cancel);
+  g_assert_nonnull (app->sidebar_search.cancel);
   g_assert_cmpint (sqlite3_exec (app->db, "PRAGMA query_only=OFF", NULL, NULL,
                                  NULL), ==, SQLITE_OK);
   sqlite3_busy_timeout (app->db, 250);
   gboolean observed = FALSE;
   sqlite3_commit_hook (app->db, check_close_commit, &observed);
   begin_reply (FALSE);
-  g_string_assign (app->answer, "another reply");
+  g_string_assign (app->reply.answer, "another reply");
   g_assert_false (on_close (NULL, NULL));
   g_assert_true (observed);
+  g_assert_cmpuint (app->chat->messages->len, ==, before + 2);
+  g_assert_cmpstr (partial->content, ==, "partial");
   sqlite3_commit_hook (app->db, NULL, NULL);
   teardown ();
 }
@@ -3260,8 +3325,8 @@ nav_jump_and_load_failure (void)
       add_message ("assistant", a);
     }
   render_chat ();
-  g_assert_cmpuint (app->rendered_from, >, 0);
-  app->chat_stick.follow = TRUE;
+  g_assert_cmpuint (app->history.rendered_from, >, 0);
+  app->scroll.chat.follow = TRUE;
 
   /* Jumping to an unrendered turn must drop follow even before allocation. */
   GtkListBoxRow *row0 =
@@ -3269,10 +3334,10 @@ nav_jump_and_load_failure (void)
   g_assert_nonnull (row0);
   g_assert_null (nav_row_state (GTK_WIDGET (row0))->bubble);
   queue_earlier_messages ();
-  g_assert_cmpuint (app->earlier_load_source, !=, 0);
+  g_assert_cmpuint (app->history.earlier_load_source, !=, 0);
   on_message_nav_activate (GTK_LIST_BOX (app->message_nav_list), row0, NULL);
-  g_assert_cmpuint (app->earlier_load_source, ==, 0);
-  g_assert_false (app->chat_stick.follow);
+  g_assert_cmpuint (app->history.earlier_load_source, ==, 0);
+  g_assert_false (app->scroll.chat.follow);
   g_assert_nonnull (nav_row_state (GTK_WIDGET (row0))->bubble);
 
   /* Context cache invalidates on summary change and on chat deletion. */
@@ -3383,10 +3448,9 @@ regenerate_preserves_reply (void)
   /* Failing before the first token during regeneration must keep the prior
      reply in memory, in the UI, and in SQLite. */
   prepare_reply_ui (1, TRUE);
-  app->cancel = g_cancellable_new ();
-  set_busy (TRUE);
+  request_begin (REQUEST_STREAMING);
   fail_stream ("模拟断网");
-  g_assert_false (app->busy);
+  g_assert_false (request_busy ());
   g_assert_cmpuint (app->chat->messages->len, ==, 2);
   const Message *kept = g_ptr_array_index (app->chat->messages, 1);
   g_assert_cmpstr (kept->content, ==, "answer one");
@@ -3414,8 +3478,7 @@ regenerate_preserves_reply (void)
 
   /* Cancelling before the first token must also restore the original reply. */
   prepare_reply_ui (1, TRUE);
-  app->cancel = g_cancellable_new ();
-  set_busy (TRUE);
+  request_begin (REQUEST_STREAMING);
   end_stream ();
   g_assert_cmpuint (app->chat->messages->len, ==, 2);
   g_assert_cmpstr (
@@ -3424,8 +3487,7 @@ regenerate_preserves_reply (void)
 
   /* Once the regenerated stream produces output, it replaces the old reply. */
   prepare_reply_ui (1, TRUE);
-  app->cancel = g_cancellable_new ();
-  set_busy (TRUE);
+  request_begin (REQUEST_STREAMING);
   process_sse_event (
       "{\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}");
   end_stream ();
@@ -3459,8 +3521,7 @@ send_no_empty_placeholder (void)
   g_assert_true (save_session ());
 
   prepare_reply_ui (app->chat->messages->len, FALSE);
-  app->cancel = g_cancellable_new ();
-  set_busy (TRUE);
+  request_begin (REQUEST_STREAMING);
   /* Even if save_session runs before any token arrives, SQLite must only
      contain the committed user turn and no empty assistant placeholder. */
   g_assert_true (save_session ());
@@ -3567,9 +3628,9 @@ flush_stream_keeps_ui_consistent (void)
   render_chat ();
   guint base_count = app->chat->messages->len;
   prepare_reply_ui (base_count, FALSE);
-  set_busy (TRUE);
-  flush_stream ();
-  g_assert_false (app->busy);
+  request_begin (REQUEST_STREAMING);
+  request_stop_for_close ();
+  g_assert_false (request_busy ());
   g_assert_cmpuint (app->chat->messages->len, ==, base_count);
   guint bubbles = 0;
   for (GtkWidget *c = gtk_widget_get_first_child (app->messages); c != NULL;
@@ -3582,11 +3643,11 @@ flush_stream_keeps_ui_consistent (void)
 
   /* A partial reply flushed on close gets an index and a copy action. */
   prepare_reply_ui (base_count, FALSE);
-  Message *partial = app->reply_msg;
-  set_busy (TRUE);
-  g_string_assign (app->answer, "partial answer");
-  flush_stream ();
-  g_assert_false (app->busy);
+  Message *partial = app->reply.msg;
+  request_begin (REQUEST_STREAMING);
+  g_string_assign (app->reply.answer, "partial answer");
+  request_stop_for_close ();
+  g_assert_false (request_busy ());
   g_assert_cmpuint (app->chat->messages->len, ==, base_count + 1);
   GtkWidget *last = last_message_bubble (app->messages);
   g_assert_nonnull (last);
@@ -3594,7 +3655,7 @@ flush_stream_keeps_ui_consistent (void)
   g_assert_nonnull (state);
   g_assert_cmpuint (state->index, ==, base_count);
   g_assert_true (state->message == partial);
-  g_assert_null (app->reply_label);
+  g_assert_null (app->reply.label);
   teardown ();
 }
 
@@ -3606,12 +3667,12 @@ preserve_scroll_nav_and_meta_lru (void)
 
   /* Manual scrolling and jumping to the bottom release the anchor. */
   preserve_scroll_position ();
-  on_value_changed (app->chat_stick.adj);
-  g_assert_cmpuint (app->preserve_scroll_source, ==, 0);
+  on_value_changed (app->scroll.chat.adj);
+  g_assert_cmpuint (app->history.preserve_scroll_source, ==, 0);
 
   preserve_scroll_position ();
   scroll_bottom ();
-  g_assert_cmpuint (app->preserve_scroll_source, ==, 0);
+  g_assert_cmpuint (app->history.preserve_scroll_source, ==, 0);
 
   /* sync_message_nav must respect an active search filter on append. */
   render_chat ();
@@ -3634,7 +3695,7 @@ preserve_scroll_nav_and_meta_lru (void)
   g_assert_nonnull (sel);
   sel->active = TRUE;
   sel->anchor.y = 40.0f;
-  GtkAdjustment *adj = app->chat_stick.adj;
+  GtkAdjustment *adj = app->scroll.chat.adj;
   gtk_adjustment_set_upper (adj, 200.0);
   gtk_adjustment_set_value (adj, 10.0);
   preserve_scroll_position ();
@@ -3736,7 +3797,7 @@ regenerate_after_deleted_user_prompt (void)
   regenerate ();
   g_assert_null (adw_application_window_get_visible_dialog (
       ADW_APPLICATION_WINDOW (app->window)));
-  g_assert_false (app->busy);
+  g_assert_false (request_busy ());
 
   /* Reloading SQLite must still contain answer one and answer two. */
   g_autoptr (Chat) reloaded = reload_first_chat ();
@@ -3982,7 +4043,7 @@ send_save_failure (void)
   g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
   send_message ();
   g_test_assert_expected_messages ();
-  g_assert_false (app->busy);
+  g_assert_false (request_busy ());
   g_assert_cmpuint (app->chat->messages->len, ==, 4);
   g_assert_cmpstr (app->chat->title, ==, "");
   g_assert_cmpstr (app->chat->draft, ==, "draft");
@@ -3998,7 +4059,7 @@ send_save_failure (void)
   g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot save*");
   send_message ();
   g_test_assert_expected_messages ();
-  g_assert_false (app->busy);
+  g_assert_false (request_busy ());
   g_assert_cmpuint (app->chat->messages->len, ==, 4);
   g_assert_cmpuint (app->chat->edit_from, ==, 2);
   g_assert_cmpstr (app->chat->edit_text, ==, "revision");
@@ -4134,6 +4195,8 @@ main (int    argc,
   g_test_add_data_func ("/app/sse-stream/incomplete", GINT_TO_POINTER (1),
                         sse_stream);
   g_test_add_func ("/app/sse-stream/cancel-pending", sse_cancel_pending);
+  g_test_add_func ("/app/sse-stream/stale-after-close",
+                   stale_stream_after_close);
   g_test_add_func ("/app/stream/frame-batch", stream_frame_batch);
   g_test_add_func ("/app/stream/pacing", stream_pacing);
   g_test_add_func ("/app/stream/smooth-scroll", stream_smooth_scroll);
@@ -4154,6 +4217,8 @@ main (int    argc,
   g_test_add_func ("/app/latest-reminder", latest_reminder_payload);
   g_test_add_func ("/app/image-payload", image_payload);
   g_test_add_func ("/app/image-encoding-failure", image_encoding_failure);
+  g_test_add_func ("/app/stop-preparation-for-close",
+                   stop_preparation_for_close);
   g_test_add_func ("/app/image-payload-limits", image_payload_limits);
   g_test_add_func ("/app/image-import", image_import);
   g_test_add_func ("/app/message-whitespace", message_whitespace);
