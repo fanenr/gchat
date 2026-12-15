@@ -128,6 +128,8 @@ flatpak build-bundle \
 | `Cmd+F` | `Ctrl+F` | 聚焦搜索 |
 | `Cmd+,` | `Ctrl+,` | 打开设置 |
 | `Cmd+.` | `Ctrl+.` | 停止生成或压缩 |
+| `Cmd+Shift+M` | `Ctrl+Shift+M` | 切换模型 |
+| `Cmd+Shift+T` | `Ctrl+Shift+T` | 切换推理级别 |
 | `Cmd+W` | `Ctrl+W` | 关闭窗口 |
 | `Cmd+Q` | `Ctrl+Q` | 退出 `gchat` |
 | `Enter` | `Enter` | 发送消息 |

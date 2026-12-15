@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 15:30+0800\n"
+"POT-Creation-Date: 2026-12-15 11:01+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,7 +18,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
-#: app.c:134 net.c:2176
+#: app.c:134 net.c:2115
 msgid "Off"
 msgstr ""
 
@@ -34,11 +34,11 @@ msgstr ""
 msgid "Max"
 msgstr ""
 
-#: app.c:292
+#: app.c:283
 msgid "Context compressed. Original messages were kept"
 msgstr ""
 
-#: app.c:323
+#: app.c:325
 msgid "Retry"
 msgstr ""
 
@@ -52,7 +52,7 @@ msgstr ""
 msgid "Stop generating (%s+.)"
 msgstr ""
 
-#: app.c:347 ui/content.blp:529
+#: app.c:347 ui/content.blp:554
 msgid "Send"
 msgstr ""
 
@@ -60,7 +60,7 @@ msgstr ""
 msgid "Earlier"
 msgstr ""
 
-#: app.c:381 settings.c:539
+#: app.c:381 settings.c:542
 msgid "Today"
 msgstr ""
 
@@ -68,458 +68,462 @@ msgstr ""
 msgid "Yesterday"
 msgstr ""
 
-#: app.c:441 app.c:770 app.c:795 ui/sidebar.blp:45
+#: app.c:441 app.c:732 app.c:838 ui/sidebar.blp:45
 msgid "New chat"
 msgstr ""
 
-#: app.c:604
+#: app.c:605
 msgid "Rename conversation"
 msgstr ""
 
-#: app.c:613 app.c:773 settings.c:316 settings.c:1247 ui/content.blp:176
+#: app.c:614 app.c:735 settings.c:319 settings.c:1225 ui/content.blp:176
 msgid "Cancel"
 msgstr ""
 
-#: app.c:613 settings.c:58 settings.c:317
+#: app.c:614 settings.c:58 settings.c:320
 msgid "Save"
 msgstr ""
 
-#: app.c:648
+#: app.c:649
 #, c-format
 msgid "%s (Copy)"
 msgstr ""
 
-#: app.c:649 app.c:683
+#: app.c:650 app.c:809
 msgid "Copy"
 msgstr ""
 
-#: app.c:682
-msgid "Unpin"
-msgstr ""
-
-#: app.c:682
-msgid "Pin"
-msgstr ""
-
-#: app.c:683
-msgid "Rename"
-msgstr ""
-
-#: app.c:769
+#: app.c:731
 #, c-format
 msgid "Delete “%s” and all its messages and drafts? This cannot be undone"
 msgstr ""
 
-#: app.c:772
+#: app.c:734
 msgid "Delete conversation?"
 msgstr ""
 
-#: app.c:774
+#: app.c:736 app.c:821
 msgid "Delete"
 msgstr ""
 
-#: app.c:801
+#: app.c:807
+msgid "Unpin"
+msgstr ""
+
+#: app.c:807
+msgid "Pin"
+msgstr ""
+
+#: app.c:810
+msgid "Rename"
+msgstr ""
+
+#: app.c:844
 msgid "Delete conversation"
 msgstr ""
 
-#: app.c:828
+#: app.c:871
 msgid "Right-click for conversation menu"
 msgstr ""
 
-#: app.c:878
+#: app.c:921
 msgid "Pinned"
 msgstr ""
 
-#: app.c:1131 settings.c:262 settings.c:264 settings.c:674 settings.c:741
+#: app.c:1173 settings.c:265 settings.c:267 settings.c:675 settings.c:742
 msgid "Failed to save setting"
 msgstr ""
 
-#: app.c:1222
+#: app.c:1302
 msgid "Model"
 msgstr ""
 
-#: app.c:1235
+#: app.c:1315
 msgid "Reasoning level"
 msgstr ""
 
-#: app.c:1357
+#: app.c:1440
 msgid "Compressing context. Click ■ to stop"
 msgstr ""
 
-#: app.c:1358 image-cache.c:969 image-cache.c:1019
+#: app.c:1441 image-cache.c:736 image-cache.c:787
 msgid "Generating. Click ■ to stop"
 msgstr ""
 
-#: app.c:1594 net.c:453
+#: app.c:1656 net.c:469
 msgid "Failed to save conversation"
 msgstr ""
 
-#: app.c:1696
+#: app.c:1758
 #, c-format
 msgid "New chat (%s+N)"
 msgstr ""
 
-#: app.c:1697
+#: app.c:1759
 #, c-format
 msgid "Search conversations (%s+F)"
 msgstr ""
 
-#: app.c:1698
+#: app.c:1760
 #, c-format
 msgid "Settings (%s+,)"
 msgstr ""
 
-#: app.c:1705 ui/sidebar.blp:52
+#: app.c:1767 ui/sidebar.blp:52
 msgid "Search conversations"
 msgstr ""
 
-#: app.c:1711
+#: app.c:1773
 msgid "No conversations found"
 msgstr ""
 
-#: app.c:1812
+#: app.c:1868
+#, c-format
+msgid "Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"
+msgstr ""
+
+#: app.c:1879
 #, c-format
 msgid "Enter to send · Shift+Enter for a new line · %s+N for a new chat"
 msgstr ""
 
-#: app.c:1883
+#: app.c:1950
 msgid "Message DeepSeek. Enter to send, Shift+Enter for a new line"
 msgstr ""
 
-#: app.c:2165
+#: app.c:2241
 #, c-format
 msgid "Unable to open conversation database: %s\n"
 msgstr ""
 
-#: chat-view.c:78
+#: chat-view.c:65
 msgid "Copied"
 msgstr ""
 
-#: chat-view.c:172 chat-view.c:253 chat-view.c:256
+#: chat-view.c:141 chat-view.c:211 chat-view.c:214
 msgid "Token usage"
 msgstr ""
 
-#: chat-view.c:184
+#: chat-view.c:154
 msgid "Input"
 msgstr ""
 
-#: chat-view.c:191 ui/content.blp:416
+#: chat-view.c:161 ui/content.blp:433
 msgid "Cache hit"
 msgstr ""
 
-#: chat-view.c:193
+#: chat-view.c:163
 msgid "Cache miss"
 msgstr ""
 
-#: chat-view.c:198
+#: chat-view.c:168
 msgid "Output"
 msgstr ""
 
-#: chat-view.c:203 ui/content.blp:436
+#: chat-view.c:173 ui/content.blp:453
 msgid "Reasoning"
 msgstr ""
 
-#: chat-view.c:208
+#: chat-view.c:183
 msgid "Total"
 msgstr ""
 
-#: chat-view.c:343
+#: chat-view.c:299
 msgid "Copy message"
 msgstr ""
 
-#: chat-view.c:343
+#: chat-view.c:299
 msgid "Copy reply"
 msgstr ""
 
-#: chat-view.c:413
+#: chat-view.c:370
 msgid "No text"
 msgstr ""
 
-#: chat-view.c:781
+#: chat-view.c:727
 #, c-format
 msgid "Remove image %u"
 msgstr ""
 
-#: chat-view.c:908
+#: chat-view.c:833
 msgid "Thought"
 msgstr ""
 
-#: chat-view.c:909
+#: chat-view.c:834
 #, c-format
 msgid "Thought (%.0f s)"
 msgstr ""
 
-#: chat-view.c:910
+#: chat-view.c:835
 #, c-format
 msgid "Thought (%.1f s)"
 msgstr ""
 
-#: chat-view.c:1049
+#: chat-view.c:975
 #, c-format
 msgid "Sources (%u)"
 msgstr ""
 
-#: chat-view.c:1107
+#: chat-view.c:1033
 msgid "The response was interrupted and may be incomplete"
 msgstr ""
 
-#: chat-view.c:1108 net.c:938
+#: chat-view.c:1034 net.c:929
 msgid "Output limit reached. The response was truncated"
 msgstr ""
 
-#: chat-view.c:1138
+#: chat-view.c:1064
 msgid "Messages before compression are read-only"
 msgstr ""
 
-#: chat-view.c:1324
+#: chat-view.c:1239
 #, c-format
 msgid "%s (Fork)"
 msgstr ""
 
-#: chat-view.c:1325
+#: chat-view.c:1240
 msgid "Fork"
 msgstr ""
 
-#: chat-view.c:1369
+#: chat-view.c:1284
 msgid "Fork conversation"
 msgstr ""
 
-#: chat-view.c:1446
+#: chat-view.c:1361
 #, c-format
 msgid "Context compressed · %u message"
 msgid_plural "Context compressed · %u messages"
 msgstr[0] ""
 msgstr[1] ""
 
-#: chat-view.c:1471
+#: chat-view.c:1386
 msgid "Context summary"
 msgstr ""
 
-#: chat-view.c:1535
+#: chat-view.c:1417
 msgid "Edit and resend"
 msgstr ""
 
-#: chat-view.c:1556 net.c:643
+#: chat-view.c:1424
 msgid "Regenerate"
 msgstr ""
 
-#: chat-view.c:1564 net.c:648
+#: chat-view.c:1430
 msgid "Delete message"
 msgstr ""
 
-#: image-cache.c:54 image-cache.c:647
-msgid "Image exceeds the 8 MiB limit"
-msgstr ""
-
-#: image-cache.c:137
+#: image-cache.c:63
 msgid "Images"
 msgstr ""
 
-#: image-cache.c:182 image-cache.c:213
-msgid "Unsupported image format"
-msgstr ""
-
-#: image-cache.c:202 image-cache.c:872
-msgid "Image dimensions are too large"
-msgstr ""
-
-#: image-cache.c:490
+#: image-cache.c:300
 msgid "Attached image"
 msgstr ""
 
-#: image-cache.c:501 image-cache.c:505 md-widgets.c:839
+#: image-cache.c:311 image-cache.c:315 md-widgets.c:703
 msgid "Image unavailable"
 msgstr ""
 
-#: image-cache.c:790 image-cache.c:924 net.c:1412
-msgid "A request can contain at most 600 images"
+#: image-cache.c:586 image-decode.c:160
+msgid "Image dimensions are too large"
 msgstr ""
 
-#: image-cache.c:845 image-cache.c:1024 net.c:2819 net.c:2902 net.c:3050
-msgid "Wait for images to finish loading"
-msgstr ""
-
-#: image-cache.c:850
-msgid "Select images"
-msgstr ""
-
-#: image-cache.c:884
+#: image-cache.c:598
 msgid "Unable to encode clipboard image"
 msgstr ""
 
-#: image-cache.c:1000
+#: image-cache.c:628 net.c:1357
+msgid "A request can contain at most 600 images"
+msgstr ""
+
+#: image-cache.c:677 image-cache.c:792 net.c:2648 net.c:2699 net.c:2821
+msgid "Wait for images to finish loading"
+msgstr ""
+
+#: image-cache.c:682
+msgid "Select images"
+msgstr ""
+
+#: image-cache.c:770
 msgid "Only local image files can be pasted"
 msgstr ""
 
-#: md-widgets.c:506
+#: image-decode.c:27 image-decode.c:114
+msgid "Image exceeds the 8 MiB limit"
+msgstr ""
+
+#: image-decode.c:143 image-decode.c:167
+msgid "Unsupported image format"
+msgstr ""
+
+#: md-widgets.c:498
 msgid "Code copied"
 msgstr ""
 
-#: md-widgets.c:621
+#: md-widgets.c:591
 msgid "Copy code"
 msgstr ""
 
-#: md-widgets.c:906
+#: md-widgets.c:763
 msgid "Image"
 msgstr ""
 
-#: md-widgets.c:912
+#: md-widgets.c:769
 #, c-format
 msgid "Load image: %s"
 msgstr ""
 
-#: md-widgets.c:913
+#: md-widgets.c:770
 msgid "Load image"
 msgstr ""
 
-#: net.c:612
+#: net.c:631
 msgid "No response received"
 msgstr ""
 
-#: net.c:734
+#: net.c:724
 msgid "Reading links…"
 msgstr ""
 
-#: net.c:736
+#: net.c:726
 msgid "Searching the web…"
 msgstr ""
 
-#: net.c:738 net.c:849
+#: net.c:728 net.c:840
 msgid "Thinking…"
 msgstr ""
 
-#: net.c:757 net.c:770 net.c:772 net.c:1017 net.c:2543 net.c:2715
-#: settings.c:958
+#: net.c:747 net.c:760 net.c:762 net.c:1008 net.c:2557 settings.c:956
 msgid "Request failed"
 msgstr ""
 
-#: net.c:784
+#: net.c:775
 msgid "Invalid response data. The stream was interrupted"
 msgstr ""
 
-#: net.c:896
+#: net.c:887
 msgid "Connection interrupted. The response may be incomplete"
 msgstr ""
 
-#: net.c:1419
+#: net.c:1364
 msgid "Invalid image reference"
 msgstr ""
 
-#: net.c:1465
+#: net.c:1409
 msgid "With 15 or more images, each side must be at most 4096 pixels"
 msgstr ""
 
-#: net.c:1472 net.c:1565
+#: net.c:1416 net.c:1509
 msgid "The conversation is too large to send"
 msgstr ""
 
-#: net.c:1670 net.c:2661 net.c:2847 net.c:2912
+#: net.c:1604
 msgid "Images require the DeepSeek-Flash model"
 msgstr ""
 
-#: net.c:2147
+#: net.c:2086
 #, c-format
 msgid "Approximately %s / %u tokens (compression threshold, not model limit)"
 msgstr ""
 
-#: net.c:2151
+#: net.c:2090
 #, c-format
 msgid "Conversation context: %s, %s. The threshold is not a model limit"
 msgstr ""
 
-#: net.c:2158 settings.c:323
+#: net.c:2097 settings.c:326
 msgid "Inherit default"
 msgstr ""
 
-#: net.c:2159 settings.c:323
+#: net.c:2098 settings.c:326
 msgid "Custom prompt"
 msgstr ""
 
-#: net.c:2160 settings.c:324
+#: net.c:2099 settings.c:327
 msgid "No system prompt"
 msgstr ""
 
-#: net.c:2164
+#: net.c:2103
 #, c-format
 msgid "%u message compressed"
 msgid_plural "%u messages compressed"
 msgstr[0] ""
 msgstr[1] ""
 
-#: net.c:2168
+#: net.c:2107
 msgid "None"
 msgstr ""
 
-#: net.c:2171
+#: net.c:2110
 #, c-format
 msgid "%u messages · %u user turns"
 msgstr ""
 
-#: net.c:2175
+#: net.c:2114
 #, c-format
 msgid "On · keep %u turns"
 msgstr ""
 
-#: net.c:2187
+#: net.c:2126
 msgid "Finish or cancel editing before compressing"
 msgstr ""
 
-#: net.c:2191
+#: net.c:2130
 msgid "No earlier messages to compress"
 msgstr ""
 
-#: net.c:2196
+#: net.c:2135
 #, c-format
 msgid "Needs more than %u active turn to compress"
 msgid_plural "Needs more than %u active turns to compress"
 msgstr[0] ""
 msgstr[1] ""
 
-#: net.c:2479
+#: net.c:2371
 #, c-format
 msgid "Could not compress context: %s"
 msgstr ""
 
-#: net.c:2538 net.c:2706
+#: net.c:2432 net.c:2548
 msgid "Context compression cancelled"
 msgstr ""
 
-#: net.c:2712 net.c:2744
+#: net.c:2554 net.c:2586
 msgid "DeepSeek did not return a complete summary"
 msgstr ""
 
-#: net.c:2884
+#: net.c:2681
 msgid "Finish or cancel editing before regenerating"
 msgstr ""
 
-#: net.c:2955
+#: net.c:2726
 msgid "No usage yet"
 msgstr ""
 
-#: net.c:2964 settings.c:1128
+#: net.c:2735 settings.c:1116
 #, c-format
 msgid "%s request"
 msgid_plural "%s requests"
 msgstr[0] ""
 msgstr[1] ""
 
-#: net.c:2971
+#: net.c:2742
 #, c-format
 msgid "%s compression"
 msgid_plural "%s compressions"
 msgstr[0] ""
 msgstr[1] ""
 
-#: net.c:2994
+#: net.c:2765
 #, c-format
 msgid "Input %s · Output %s · Total %s"
 msgstr ""
 
-#: settings.c:40 settings.c:1360
+#: settings.c:40 settings.c:1338
 msgid "API key saved"
 msgstr ""
 
-#: settings.c:42 settings.c:1364
+#: settings.c:42 settings.c:1342
 msgid "Failed to save API key"
 msgstr ""
 
@@ -528,7 +532,7 @@ msgstr ""
 msgid "Your key is saved in %s for future use"
 msgstr ""
 
-#: settings.c:52 settings.c:1192
+#: settings.c:52 settings.c:1180
 msgid "DeepSeek API key required"
 msgstr ""
 
@@ -559,197 +563,197 @@ msgstr ""
 msgid "Not set"
 msgstr ""
 
-#: settings.c:292 ui/settings.blp:53
+#: settings.c:295 ui/settings.blp:53
 msgid "Default system prompt"
 msgstr ""
 
-#: settings.c:293
+#: settings.c:296
 msgid "Conversation system prompt"
 msgstr ""
 
-#: settings.c:294
+#: settings.c:297
 msgid "Leave blank to omit the default prompt"
 msgstr ""
 
-#: settings.c:295
+#: settings.c:298
 msgid "Applies to future replies in this chat"
 msgstr ""
 
-#: settings.c:349
+#: settings.c:352
 msgid "System prompt mode"
 msgstr ""
 
-#: settings.c:532
+#: settings.c:535
 msgid "System default"
 msgstr ""
 
-#: settings.c:533
+#: settings.c:536
 msgid "Light"
 msgstr ""
 
-#: settings.c:534
+#: settings.c:537
 msgid "Dark"
 msgstr ""
 
-#: settings.c:535
+#: settings.c:538
 msgid "System language"
 msgstr ""
 
-#: settings.c:538
+#: settings.c:541
 msgid "All time"
 msgstr ""
 
-#: settings.c:540
+#: settings.c:543
 msgid "Last 7 days"
 msgstr ""
 
-#: settings.c:541
+#: settings.c:544
 msgid "Last 30 days"
 msgstr ""
 
-#: settings.c:603
+#: settings.c:606
 msgid "Failed to save theme"
 msgstr ""
 
-#: settings.c:616
+#: settings.c:619
 msgid "Failed to save language"
 msgstr ""
 
-#: settings.c:619
+#: settings.c:622
 msgid "Restart the app to apply language changes"
 msgstr ""
 
-#: settings.c:877
+#: settings.c:883
 #, c-format
 msgid "%s (Topped up %s · Granted %s)"
 msgstr ""
 
-#: settings.c:887
+#: settings.c:893
 msgid "No balance data"
 msgstr ""
 
-#: settings.c:891
+#: settings.c:897
 msgid "Unavailable"
 msgstr ""
 
-#: settings.c:919 settings.c:1321
+#: settings.c:922 settings.c:1299
 msgid "Click refresh to check"
 msgstr ""
 
-#: settings.c:920 settings.c:991 settings.c:1194 settings.c:1322
+#: settings.c:923 settings.c:989 settings.c:1182 settings.c:1300
 msgid "API key not configured"
 msgstr ""
 
-#: settings.c:953 settings.c:977
+#: settings.c:951 settings.c:975
 msgid "Failed to check balance: invalid response"
 msgstr ""
 
-#: settings.c:957
+#: settings.c:955
 #, c-format
 msgid "Failed to check balance: %s"
 msgstr ""
 
-#: settings.c:967
+#: settings.c:965
 #, c-format
 msgid "Failed to check balance: HTTP %u %s"
 msgstr ""
 
-#: settings.c:1015
+#: settings.c:1009
 msgid "Checking balance…"
 msgstr ""
 
-#: settings.c:1057
+#: settings.c:1045
 #, c-format
 msgid "%s chat · %s compressions"
 msgstr ""
 
-#: settings.c:1072
+#: settings.c:1060
 #, c-format
 msgid "Cache hit %s (%u%%) · Cache miss %s"
 msgstr ""
 
-#: settings.c:1087
+#: settings.c:1075
 #, c-format
 msgid "Includes %s reasoning tokens"
 msgstr ""
 
-#: settings.c:1110
+#: settings.c:1098
 msgid "No usage recorded"
 msgstr ""
 
-#: settings.c:1137
+#: settings.c:1125
 #, c-format
 msgid "%s · Input %s (%u%% cached) · Output %s"
 msgstr ""
 
-#: settings.c:1143
+#: settings.c:1131
 #, c-format
 msgid "%s · Input %s · Output %s"
 msgstr ""
 
-#: settings.c:1150
+#: settings.c:1138
 #, c-format
 msgid " · Reasoning %s"
 msgstr ""
 
-#: settings.c:1226
+#: settings.c:1204
 msgid "Failed to clear usage history"
 msgstr ""
 
-#: settings.c:1234
+#: settings.c:1212
 msgid "Usage history cleared"
 msgstr ""
 
-#: settings.c:1243
+#: settings.c:1221
 msgid "Clear usage history?"
 msgstr ""
 
-#: settings.c:1244
+#: settings.c:1222
 msgid ""
 "Recorded request and token statistics will be permanently removed. "
 "Conversations will not be deleted."
 msgstr ""
 
-#: settings.c:1247 ui/settings.blp:297
+#: settings.c:1225 ui/settings.blp:297
 msgid "Clear"
 msgstr ""
 
-#: settings.c:1347
+#: settings.c:1325
 msgid "API key cannot be empty"
 msgstr ""
 
-#: settings.c:1465 settings.c:1503
+#: settings.c:1443 settings.c:1481
 msgid "Failed to save font"
 msgstr ""
 
-#: settings.c:1487
+#: settings.c:1465
 msgid "Failed to save font size"
 msgstr ""
 
-#: settings.c:1602
+#: settings.c:1580
 msgid "DEEPSEEK_API_KEY environment variable (overrides this setting)"
 msgstr ""
 
-#: settings.c:1604
+#: settings.c:1582
 #, c-format
 msgid "Local configuration file: %s"
 msgstr ""
 
-#: store.c:233
+#: store.c:223
 #, c-format
 msgid "Cannot lock conversation file %s: %s"
 msgstr ""
 
-#: store.c:328
+#: store.c:318
 #, c-format
 msgid "Unsupported conversation database version %d (maximum supported: %d)"
 msgstr ""
 
-#: store.c:346
+#: store.c:336
 msgid "Unversioned conversation database is not empty"
 msgstr ""
 
-#: store.c:477
+#: store.c:467
 msgid "Invalid conversation database data"
 msgstr ""
 
@@ -793,59 +797,55 @@ msgstr ""
 msgid "Message DeepSeek"
 msgstr ""
 
-#: ui/content.blp:252 ui/content.blp:260
+#: ui/content.blp:252 ui/content.blp:263
 msgid "Conversation context"
 msgstr ""
 
-#: ui/content.blp:282
+#: ui/content.blp:285
 msgid "Context usage"
 msgstr ""
 
-#: ui/content.blp:300 ui/content.blp:458
+#: ui/content.blp:308 ui/content.blp:476
 msgid "System prompt"
 msgstr ""
 
-#: ui/content.blp:318
+#: ui/content.blp:326
 msgid "Summary"
 msgstr ""
 
-#: ui/content.blp:337
+#: ui/content.blp:345
 msgid "Active history"
 msgstr ""
 
-#: ui/content.blp:356
+#: ui/content.blp:364
 msgid "Automatic compression"
 msgstr ""
 
-#: ui/content.blp:376
+#: ui/content.blp:393
 msgid "Conversation usage"
 msgstr ""
 
-#: ui/content.blp:396
+#: ui/content.blp:413
 msgid "Tokens"
 msgstr ""
 
-#: ui/content.blp:462
+#: ui/content.blp:480
 msgid "Compress context"
 msgstr ""
 
-#: ui/content.blp:471
+#: ui/content.blp:489
 msgid "Attach images"
 msgstr ""
 
-#: ui/content.blp:486
+#: ui/content.blp:504
 msgid "Web"
 msgstr ""
 
-#: ui/content.blp:487
+#: ui/content.blp:505
 msgid "Search the web and read links"
 msgstr ""
 
-#: ui/content.blp:496
-msgid "Model and reasoning level"
-msgstr ""
-
-#: ui/content.blp:544
+#: ui/content.blp:569
 msgid "AI-generated content. Please verify important information"
 msgstr ""
 

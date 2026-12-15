@@ -128,6 +128,8 @@ flatpak build-bundle \
 | `Cmd+F` | `Ctrl+F` | Focus search |
 | `Cmd+,` | `Ctrl+,` | Open settings |
 | `Cmd+.` | `Ctrl+.` | Stop generation or compression |
+| `Cmd+Shift+M` | `Ctrl+Shift+M` | Switch model |
+| `Cmd+Shift+T` | `Ctrl+Shift+T` | Switch reasoning level |
 | `Cmd+W` | `Ctrl+W` | Close window |
 | `Cmd+Q` | `Ctrl+Q` | Quit `gchat` |
 | `Enter` | `Enter` | Send message |

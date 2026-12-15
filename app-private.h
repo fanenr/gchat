@@ -384,6 +384,7 @@ void          on_row_selected          (GtkListBox    *list,
                                         gpointer       data);
 void          pause_search_for_write   (void);
 void          rebuild_sidebar          (void);
+void          register_actions         (GtkApplication *gtk_app);
 void          restore_input            (void);
 /* Return an owned title or resident message match, or NULL. */
 gchar        *search_preview           (Chat   *chat,

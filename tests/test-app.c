@@ -4010,6 +4010,88 @@ malformed_stream (void)
 }
 
 static void
+choice_shortcuts (void)
+{
+  if (!setup_ui ())
+    return;
+  g_autoptr (AdwApplication) gtk_app =
+      adw_application_new ("cc.arthur63.gchat.Test", G_APPLICATION_NON_UNIQUE);
+  g_autoptr (GError) error = NULL;
+  g_assert_true (g_application_register (G_APPLICATION (gtk_app), NULL,
+                                         &error));
+  g_assert_no_error (error);
+  register_actions (GTK_APPLICATION (gtk_app));
+
+  GdkModifierType expected_mod =
+      (uses_macos_display () ? GDK_META_MASK : GDK_CONTROL_MASK) |
+      GDK_SHIFT_MASK;
+  g_auto (GStrv) model_accels = gtk_application_get_accels_for_action (
+      GTK_APPLICATION (gtk_app), "win.cycle-model");
+  g_auto (GStrv) effort_accels = gtk_application_get_accels_for_action (
+      GTK_APPLICATION (gtk_app), "win.cycle-effort");
+  g_assert_cmpuint (g_strv_length (model_accels), ==, 1);
+  g_assert_cmpuint (g_strv_length (effort_accels), ==, 1);
+  guint keyval = 0;
+  GdkModifierType mods = 0;
+  g_assert_true (gtk_accelerator_parse (model_accels[0], &keyval, &mods));
+  g_assert_cmpuint (keyval, ==, GDK_KEY_m);
+  g_assert_cmpuint (mods, ==, expected_mod);
+  g_assert_true (gtk_accelerator_parse (effort_accels[0], &keyval, &mods));
+  g_assert_cmpuint (keyval, ==, GDK_KEY_t);
+  g_assert_cmpuint (mods, ==, expected_mod);
+
+  const gchar *label_mod = uses_macos_display () ? "Cmd" : "Ctrl";
+  const gchar *tooltip = gtk_widget_get_tooltip_text (app->model_chip);
+  g_autofree gchar *model_hint = g_strdup_printf ("%s+Shift+M", label_mod);
+  g_autofree gchar *effort_hint = g_strdup_printf ("%s+Shift+T", label_mod);
+  g_assert_nonnull (tooltip);
+  g_assert_nonnull (strstr (tooltip, model_hint));
+  g_assert_nonnull (strstr (tooltip, effort_hint));
+
+  GActionGroup *win_actions = G_ACTION_GROUP (app->window);
+  g_assert_cmpstr (app->model, ==, "deepseek-flash");
+  g_assert_true (gtk_widget_get_visible (app->web_toggle));
+
+  g_action_group_activate_action (win_actions, "cycle-model", NULL);
+  g_assert_cmpstr (app->model, ==, "deepseek-v4-pro");
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->chip_model)), ==,
+                   "DeepSeek-V4-Pro");
+  g_assert_false (gtk_widget_get_visible (app->web_toggle));
+
+  g_action_group_activate_action (win_actions, "cycle-model", NULL);
+  g_assert_cmpstr (app->model, ==, "deepseek-flash");
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->chip_model)), ==,
+                   "DeepSeek-Flash");
+  g_assert_true (gtk_widget_get_visible (app->web_toggle));
+
+  const gchar *expected_efforts[] = { "max", "none", "low", "high" };
+  for (guint i = 0; i < G_N_ELEMENTS (expected_efforts); i++)
+    {
+      g_action_group_activate_action (win_actions, "cycle-effort", NULL);
+      g_assert_cmpstr (app->effort, ==, expected_efforts[i]);
+    }
+
+  /* Busy requests block both shortcuts. */
+  request_begin (REQUEST_COMPRESSING);
+  g_action_group_activate_action (win_actions, "cycle-model", NULL);
+  g_action_group_activate_action (win_actions, "cycle-effort", NULL);
+  g_assert_cmpstr (app->model, ==, "deepseek-flash");
+  g_assert_cmpstr (app->effort, ==, "high");
+  request_clear ();
+
+  /* Open dialogs block both shortcuts. */
+  AdwDialog *dialog = adw_preferences_dialog_new ();
+  adw_dialog_present (dialog, app->window);
+  g_action_group_activate_action (win_actions, "cycle-model", NULL);
+  g_action_group_activate_action (win_actions, "cycle-effort", NULL);
+  g_assert_cmpstr (app->model, ==, "deepseek-flash");
+  g_assert_cmpstr (app->effort, ==, "high");
+  adw_dialog_close (dialog);
+
+  teardown ();
+}
+
+static void
 model_calibration_reset (void)
 {
   if (!setup_ui ())
@@ -4257,6 +4339,7 @@ main (int    argc,
   g_test_add_func ("/app/balance/key-change-cancels-stale-fetch",
                    balance_key_change_cancels_stale_fetch);
   g_test_add_func ("/app/sse-stream/malformed", malformed_stream);
+  g_test_add_func ("/app/choice-shortcuts", choice_shortcuts);
   g_test_add_func ("/app/model-calibration-reset", model_calibration_reset);
   g_test_add_func ("/app/send-save-failure", send_save_failure);
   g_test_add_data_func ("/app/sse-stream/error-empty", GINT_TO_POINTER (0),

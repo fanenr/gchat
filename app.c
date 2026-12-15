@@ -215,11 +215,17 @@ uses_macos_display (void)
 #endif
 }
 
+static const gchar *
+shortcut_modifier_label (void)
+{
+  return uses_macos_display () ? "Cmd" : "Ctrl";
+}
+
 /* Return an owned hint formatted with the platform shortcut modifier. */
 static gchar *
 format_shortcut_hint (const gchar *format)
 {
-  return g_strdup_printf (format, uses_macos_display () ? "Cmd" : "Ctrl");
+  return g_strdup_printf (format, shortcut_modifier_label ());
 }
 
 static void
@@ -1202,15 +1208,37 @@ on_effort_choice (GtkButton *button G_GNUC_UNUSED,
   select_choice (&app->effort, value);
 }
 
-static GtkWidget *
-section_title (const gchar *text)
+static const gchar *
+next_choice (const Choice *table,
+             guint         n,
+             const gchar  *value)
 {
+  const Choice *current = find_choice (table, n, value);
+  guint next = current != NULL ? ((guint) (current - table) + 1) % n : 0;
+  return table[next].value;
+}
+
+static GtkWidget *
+section_title (const gchar *text,
+               const gchar *shortcut_key)
+{
+  GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  g_object_set (row, "margin-start", 10, "margin-end", 10, "margin-top", 2,
+                "margin-bottom", 4, NULL);
+
   GtkWidget *label = gtk_label_new (text);
   gtk_widget_add_css_class (label, "choice-section");
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  g_object_set (label, "margin-start", 10, "margin-top", 2, "margin-bottom", 4,
-                NULL);
-  return label;
+  gtk_widget_set_hexpand (label, TRUE);
+  gtk_box_append (GTK_BOX (row), label);
+
+  g_autofree gchar *shortcut_text =
+      g_strdup_printf ("%s+%s", shortcut_modifier_label (), shortcut_key);
+  GtkWidget *shortcut = gtk_label_new (shortcut_text);
+  gtk_widget_add_css_class (shortcut, "choice-shortcut");
+  gtk_box_append (GTK_BOX (row), shortcut);
+
+  return row;
 }
 
 static GtkWidget *
@@ -1271,7 +1299,7 @@ refresh_choices (void)
   gtk_widget_set_visible (app->web_toggle, web_tools_supported ());
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
 
-  gtk_box_append (GTK_BOX (box), section_title (_ ("Model")));
+  gtk_box_append (GTK_BOX (box), section_title (_ ("Model"), "Shift+M"));
   for (guint i = 0; i < G_N_ELEMENTS (MODELS); i++)
     {
       gtk_box_append (GTK_BOX (box),
@@ -1283,7 +1311,8 @@ refresh_choices (void)
   gtk_box_append (GTK_BOX (box),
                   gtk_separator_new (GTK_ORIENTATION_HORIZONTAL));
 
-  gtk_box_append (GTK_BOX (box), section_title (_ ("Reasoning level")));
+  gtk_box_append (GTK_BOX (box),
+                  section_title (_ ("Reasoning level"), "Shift+T"));
   GtkWidget *segments = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
   gtk_box_set_homogeneous (GTK_BOX (segments), TRUE);
   gtk_widget_add_css_class (segments, "choice-segment-track");
@@ -1834,6 +1863,10 @@ build_content (void)
       GTK_WIDGET (gtk_builder_get_object (builder, "choice_popover"));
   gtk_popover_set_offset (GTK_POPOVER (app->choice_popover), 0, -6);
   app->model_chip = GTK_WIDGET (gtk_builder_get_object (builder, "model_chip"));
+  const gchar *mod = shortcut_modifier_label ();
+  g_autofree gchar *model_hint = g_strdup_printf (
+      _ ("Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"), mod, mod);
+  gtk_widget_set_tooltip_text (app->model_chip, model_hint);
   app->chip_model = GTK_WIDGET (gtk_builder_get_object (builder, "chip_model"));
   app->chip_effort =
       GTK_WIDGET (gtk_builder_get_object (builder, "chip_effort"));
@@ -2039,6 +2072,36 @@ on_stop_action (GSimpleAction *action G_GNUC_UNUSED,
 }
 
 static void
+on_cycle_model_action (GSimpleAction *action G_GNUC_UNUSED,
+                       GVariant      *param G_GNUC_UNUSED,
+                       gpointer       data G_GNUC_UNUSED)
+{
+  if (request_busy () || adw_application_window_get_visible_dialog (
+                             ADW_APPLICATION_WINDOW (app->window)) != NULL)
+    {
+      return;
+    }
+  on_model_choice (NULL,
+                   (gpointer) next_choice (MODELS, G_N_ELEMENTS (MODELS),
+                                           app->model));
+}
+
+static void
+on_cycle_effort_action (GSimpleAction *action G_GNUC_UNUSED,
+                        GVariant      *param G_GNUC_UNUSED,
+                        gpointer       data G_GNUC_UNUSED)
+{
+  if (request_busy () || adw_application_window_get_visible_dialog (
+                             ADW_APPLICATION_WINDOW (app->window)) != NULL)
+    {
+      return;
+    }
+  on_effort_choice (NULL,
+                    (gpointer) next_choice (EFFORTS, G_N_ELEMENTS (EFFORTS),
+                                            app->effort));
+}
+
+static void
 on_close_action (GSimpleAction *action G_GNUC_UNUSED,
                  GVariant      *param G_GNUC_UNUSED,
                  gpointer       data G_GNUC_UNUSED)
@@ -2056,7 +2119,7 @@ on_quit_action (GSimpleAction *action G_GNUC_UNUSED,
     gtk_window_destroy (GTK_WINDOW (app->window));
 }
 
-static void
+void
 register_actions (GtkApplication *gtk_app)
 {
   const GActionEntry actions[] = {
@@ -2065,6 +2128,8 @@ register_actions (GtkApplication *gtk_app)
     { .name = "search", .activate = on_search_action },
     { .name = "settings", .activate = on_settings_action },
     { .name = "stop", .activate = on_stop_action },
+    { .name = "cycle-model", .activate = on_cycle_model_action },
+    { .name = "cycle-effort", .activate = on_cycle_effort_action },
     { .name = "close", .activate = on_close_action },
   };
   const GActionEntry app_actions[] = {
@@ -2078,9 +2143,14 @@ register_actions (GtkApplication *gtk_app)
   {
     const gchar *action, *key;
   } shortcuts[] = {
-    { "win.new-chat", "n" },  { "win.focus-input", "l" },
-    { "win.search", "f" },    { "win.settings", "comma" },
-    { "win.stop", "period" }, { "win.close", "w" },
+    { "win.new-chat", "n" },
+    { "win.focus-input", "l" },
+    { "win.search", "f" },
+    { "win.settings", "comma" },
+    { "win.stop", "period" },
+    { "win.cycle-model", "<Shift>m" },
+    { "win.cycle-effort", "<Shift>t" },
+    { "win.close", "w" },
     { "app.quit", "q" },
   };
   /* GTK 4 parses <Primary> as Ctrl, even on macOS. */
