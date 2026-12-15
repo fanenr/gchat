@@ -137,7 +137,7 @@
 
 `packaging/macos/dmg.py` 对应 Meson 的 `macos-arm64` 目标。它使用独立依赖编译并测试 `gchat`，在暂存目录组装 `gchat.app`。包内保留 Adwaita 图标主题，不含 X11 光标。`GtkSvg` 将应用图标渲染为多种尺寸，输入无效或输出全透明时打包失败。依赖版本、校验和与许可证位于 `Contents/Resources/Licenses`。
 
-macOS 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 加载路径改为包内相对路径，仅剥离暂存文件的本地符号，并校验依赖和最低系统版本。磁盘镜像采用 HFS+ 文件系统和 `ULMO` 格式。
+macOS 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 加载路径改为包内相对路径，仅剥离暂存文件的本地符号，并校验依赖和最低系统版本。磁盘镜像采用 `ULMO` 格式；系统支持时使用 `diskutil image create`（APFS），否则回退到 `hdiutil create`（HFS+）。
 
 ### AppImage
 

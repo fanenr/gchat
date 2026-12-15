@@ -271,8 +271,28 @@ class Runtime:
         run("codesign", "--verify", "--deep", "--strict", self.app)
 
 
+def sdk_version(sdk_root):
+    settings = Path(sdk_root) / "SDKSettings.json"
+    if settings.is_file():
+        return json.loads(settings.read_text(encoding="utf-8")).get("Version", "")
+    plist = Path(sdk_root) / "SDKSettings.plist"
+    if plist.is_file():
+        return plistlib.loads(plist.read_bytes()).get("Version", "")
+    return ""
+
+
+def toolchain_stamp(env):
+    sdk = env["SDKROOT"]
+    compiler = read(env["CC"], "--version", env=env)
+    return f"{sdk}\n{sdk_version(sdk)}\n{compiler}\n"
+
+
 def build_gchat(source, build_dir, env, run_tests):
-    if (build_dir / "build.ninja").exists():
+    stamp = toolchain_stamp(env)
+    stamp_path = build_dir / ".gchat-toolchain"
+    if ((build_dir / "build.ninja").exists() and
+            stamp_path.is_file() and
+            stamp_path.read_text(encoding="utf-8") == stamp):
         run("meson", "setup", "--reconfigure", str(build_dir), str(source),
             "--buildtype=release", "-Db_lto=true", env=env)
     else:
@@ -280,6 +300,7 @@ def build_gchat(source, build_dir, env, run_tests):
             shutil.rmtree(build_dir)
         run("meson", "setup", str(build_dir), str(source),
             "--buildtype=release", "-Db_lto=true", env=env)
+        stamp_path.write_text(stamp, encoding="utf-8")
     run("meson", "compile", "-C", str(build_dir), env=env)
     if run_tests:
         run("meson", "test", "-C", str(build_dir), "--print-errorlogs", env=env)
@@ -287,6 +308,20 @@ def build_gchat(source, build_dir, env, run_tests):
     info = build_dir / "gchat-Info.plist"
     catalogs = sorted((build_dir / "po").glob("*/LC_MESSAGES/*.mo"))
     return binary, info, catalogs
+
+
+def create_dmg(payload, dmg):
+    probe = subprocess.run(
+        ("diskutil", "image", "create", "from", "--help"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if probe.returncode == 0:
+        run("diskutil", "image", "create", "from", "--volumeName", "gchat",
+            "--format", "ULMO", payload, dmg)
+    else:
+        run("hdiutil", "create", "-srcfolder", payload, "-volname", "gchat",
+            "-fs", "HFS+", "-format", "ULMO", dmg)
 
 
 def package(source, output, cache, deployment_target, run_tests):
@@ -316,8 +351,7 @@ def package(source, output, cache, deployment_target, run_tests):
 
         version = info["CFBundleShortVersionString"]
         dmg = work / f"gchat-{version}-{ARCH}.dmg"
-        run("hdiutil", "create", "-srcfolder", payload, "-volname", "gchat",
-            "-fs", "HFS+", "-format", "ULMO", dmg)
+        create_dmg(payload, dmg)
         if identity != "-":
             run("codesign", "--sign", identity, "--timestamp", dmg)
         if notary_profile:

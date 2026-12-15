@@ -137,7 +137,7 @@ Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, l
 
 `packaging/macos/dmg.py` implements the Meson `macos-arm64` target. It builds and tests `gchat` against the isolated prefix and stages `gchat.app` with the Adwaita icon theme but no X11 cursors. `GtkSvg` renders the app icon at multiple sizes. Invalid input or fully transparent output stops packaging. Dependency versions, checksums, and licenses live in `Contents/Resources/Licenses`.
 
-The macOS build uses `-Oz` and `-dead_strip`. Before signing, the packager rewrites Mach-O load commands to bundle-relative paths, strips local symbols only from staged files, and verifies dependencies and deployment targets. The disk image uses HFS+ and the `ULMO` format.
+The macOS build uses `-Oz` and `-dead_strip`. Before signing, the packager rewrites Mach-O load commands to bundle-relative paths, strips local symbols only from staged files, and verifies dependencies and deployment targets. The disk image uses the `ULMO` format, created with `diskutil image create` (APFS) when available and falling back to `hdiutil create` (HFS+).
 
 ### AppImage
 
