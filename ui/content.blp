@@ -530,9 +530,13 @@ Adw.ToolbarView content {
                   orientation: horizontal;
                   spacing: 6;
 
-                  Gtk.Label chip_model {}
+                  Gtk.Label chip_model {
+                    valign: baseline_center;
+                  }
 
                   Gtk.Label chip_effort {
+                    valign: baseline_center;
+
                     styles [
                       "dimmed",
                     ]
@@ -541,6 +545,7 @@ Adw.ToolbarView content {
                   Gtk.Image {
                     icon-name: "pan-down-symbolic";
                     pixel-size: 13;
+                    valign: center;
 
                     styles [
                       "dimmed",
