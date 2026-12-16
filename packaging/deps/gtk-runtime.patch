@@ -223,3 +223,16 @@
  
    if (face == NULL)
      return;
+--- a/gsk/gpu/gskglpipeline.c
++++ b/gsk/gpu/gskglpipeline.c
+@@ -38,7 +38,9 @@
+                                 gint64        cache_timeout,
+                                 gint64        timestamp)
+ {
+-  return gsk_gpu_cached_is_old (cached, cache_timeout, timestamp);
++  /* Keep compiled GL programs alive for the device lifetime; Apple's
++   * OpenGL-on-Metal driver retains pipeline variants across glDeleteProgram. */
++  return FALSE;
+ }
+ 
+ static const GskGpuCachedClass GSK_GL_PIPELINE_CLASS =

@@ -125,7 +125,7 @@
 
 `packaging/deps/manifest.py` 记录名称、版本、下载地址和 SHA256 校验和。`packaging/deps/options.py` 为共享源码指定构建系统与公共编译选项。两个平台分别维护工具链、构建顺序、安装前缀和平台专用选项。DMG 额外需要 gettext 和 CA 证书包。AppImage 还需要 Linux 桌面库，并自行构建部分 macOS 由系统提供的库。
 
-两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。`gtk-runtime.patch` 移除 GDK 的 TIFF 编解码和 GSK 导出渲染节点时的系统字体子集功能；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
+两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。`gtk-runtime.patch` 移除 GDK 的 TIFF 编解码与 GSK 导出渲染节点时的系统字体子集功能，并禁用已编译 GL 着色器程序的空闲超时回收，避免 macOS 的 OpenGL-on-Metal 驱动在反复重编译后持续累积管线变体；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
 
 `packaging/deps/` 默认将源码归档下载到 `.cache/deps/downloads/` 并校验。它解压源码、应用 GTK 补丁、按平台指定的顺序执行编译配方，并收集许可证。每项依赖在构建和许可证收集均成功后才标记为完成。构建中断后，从首个未完成的依赖继续。两个平台只共享源码归档，不共享编译产物。
 
