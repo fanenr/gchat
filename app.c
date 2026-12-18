@@ -1955,6 +1955,7 @@ build_content (void)
                     G_CALLBACK (on_input_preedit), NULL);
   g_signal_connect (app->input, "paste-clipboard", G_CALLBACK (on_input_paste),
                     NULL);
+  md_attach_paragraph_selection (GTK_TEXT_VIEW (app->input));
 
   GtkAdjustment *input_adj = gtk_scrolled_window_get_vadjustment (
       GTK_SCROLLED_WINDOW (app->input_frame));

@@ -467,6 +467,7 @@ code_view (const gchar *lang)
   g_signal_connect_object (
       gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
       G_CALLBACK (md_defer_resize), view, G_CONNECT_SWAPPED);
+  md_attach_paragraph_selection (GTK_TEXT_VIEW (view));
   return view;
 }
 

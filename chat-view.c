@@ -864,6 +864,7 @@ thought_widget (const gchar *reasoning,
   g_signal_connect_object (
       gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
       G_CALLBACK (md_defer_resize), view, G_CONNECT_SWAPPED);
+  md_attach_paragraph_selection (GTK_TEXT_VIEW (view));
   bind_disclosure (toggle, chevron, revealer);
 
   if (view_out != NULL)
@@ -1381,6 +1382,7 @@ refresh_summary_marker (void)
   gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (view), GTK_WRAP_WORD_CHAR);
   gtk_text_view_set_editable (GTK_TEXT_VIEW (view), FALSE);
   gtk_text_view_set_cursor_visible (GTK_TEXT_VIEW (view), FALSE);
+  md_attach_paragraph_selection (GTK_TEXT_VIEW (view));
   gtk_accessible_update_property (GTK_ACCESSIBLE (view),
                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
                                   _ ("Context summary"), -1);

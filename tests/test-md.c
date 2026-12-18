@@ -348,6 +348,111 @@ snapshot_colors (GtkWidget *widget,
   return stats;
 }
 
+static gchar *
+extend_selection_text (GtkTextView            *view,
+                       GtkTextExtendSelection  granularity,
+                       const GtkTextIter      *location)
+{
+  GtkTextIter start, end;
+  gboolean handled = FALSE;
+  g_signal_emit_by_name (view, "extend-selection", granularity, location,
+                         &start, &end, &handled);
+  g_assert_true (handled);
+  return gtk_text_buffer_get_text (gtk_text_view_get_buffer (view), &start,
+                                   &end, FALSE);
+}
+
+static void
+assert_paragraph_selection (GtkTextView *view,
+                            int          line,
+                            const gchar *expected)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+  GtkTextIter start, end;
+  gtk_text_buffer_get_iter_at_line (buffer, &start, line);
+  end = start;
+  if (!gtk_text_iter_ends_line (&end))
+    gtk_text_iter_forward_to_line_end (&end);
+
+  int start_off = gtk_text_iter_get_offset (&start);
+  int end_off = gtk_text_iter_get_offset (&end);
+  int mid_off = start_off + (end_off - start_off) / 2;
+  int offsets[] = { start_off, mid_off, end_off };
+  for (guint i = 0; i < G_N_ELEMENTS (offsets); i++)
+    {
+      GtkTextIter loc;
+      gtk_text_buffer_get_iter_at_offset (buffer, &loc, offsets[i]);
+      g_autofree gchar *selected =
+          extend_selection_text (view, GTK_TEXT_EXTEND_SELECTION_LINE, &loc);
+      g_assert_cmpstr (selected, ==, expected);
+    }
+}
+
+static void
+paragraph_selection (void)
+{
+  const gchar *p0 = "Gatekeeper（苹果的应用程序安全验证机制）在运行该文件时，"
+                    "不再弹出安全警告或阻止其执行。";
+  g_autofree gchar *markdown = g_strdup_printf ("%s\n\n命令拆解", p0);
+
+  GtkWidget *window = NULL;
+  GtkWidget *box = window_box_new (&window);
+  md_render (GTK_BOX (box), markdown);
+  gtk_widget_realize (window);
+  allocate_box (box, 260, 400);
+
+  GtkTextView *view = GTK_TEXT_VIEW (gtk_widget_get_first_child (box));
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+
+  /* Confirm the first paragraph wraps across multiple display lines. */
+  GtkTextIter dl1;
+  gtk_text_buffer_get_start_iter (buffer, &dl1);
+  g_assert_true (gtk_text_view_forward_display_line (view, &dl1));
+  g_assert_cmpint (gtk_text_iter_get_line (&dl1), ==, 0);
+
+  /* Triple-click anywhere in a wrapped paragraph selects the whole paragraph
+     without its trailing newline. */
+  assert_paragraph_selection (view, 0, p0);
+  g_autofree gchar *at_dl1 =
+      extend_selection_text (view, GTK_TEXT_EXTEND_SELECTION_LINE, &dl1);
+  g_assert_cmpstr (at_dl1, ==, p0);
+
+  /* Final single-line paragraph at EOF. */
+  assert_paragraph_selection (view, 1, "命令拆解");
+
+  /* Word selection still delegates to GTK. */
+  GtkTextIter word_loc;
+  gtk_text_buffer_get_iter_at_offset (buffer, &word_loc, 4);
+  g_autofree gchar *word =
+      extend_selection_text (view, GTK_TEXT_EXTEND_SELECTION_WORD, &word_loc);
+  g_assert_cmpstr (word, ==, "Gatekeeper");
+
+  /* Plain GtkTextView with md_attach_paragraph_selection handles wrapped
+     paragraphs and empty lines. */
+  const gchar *plain_p0 = "苹果的应用程序安全验证机制在运行该文件时"
+                          "不再弹出安全警告或阻止其执行。";
+  g_autofree gchar *plain_text = g_strdup_printf ("%s\n\nend", plain_p0);
+  GtkWidget *plain = gtk_text_view_new ();
+  gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (plain), GTK_WRAP_WORD_CHAR);
+  md_attach_paragraph_selection (GTK_TEXT_VIEW (plain));
+  GtkTextBuffer *plain_buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (plain));
+  gtk_text_buffer_set_text (plain_buf, plain_text, -1);
+  gtk_box_append (GTK_BOX (box), plain);
+  allocate_box (box, 260, 500);
+
+  GtkTextIter plain_dl1;
+  gtk_text_buffer_get_start_iter (plain_buf, &plain_dl1);
+  g_assert_true (gtk_text_view_forward_display_line (GTK_TEXT_VIEW (plain),
+                                                     &plain_dl1));
+  g_assert_cmpint (gtk_text_iter_get_line (&plain_dl1), ==, 0);
+  assert_paragraph_selection (GTK_TEXT_VIEW (plain), 0, plain_p0);
+  assert_paragraph_selection (GTK_TEXT_VIEW (plain), 1, "");
+  assert_paragraph_selection (GTK_TEXT_VIEW (plain), 2, "end");
+
+  window_box_destroy (window, box);
+  g_assert_cmpuint (md_text_view_count (), ==, 0);
+}
+
 static void
 quote_selection_invalidation (void)
 {
@@ -1773,6 +1878,7 @@ main (int    argc,
     }
   g_test_add_func ("/markdown/heading-styles", heading_styles);
   g_test_add_func ("/markdown/quote-style", quote_style);
+  g_test_add_func ("/markdown/paragraph-selection", paragraph_selection);
   g_test_add_func ("/markdown/quote-selection-invalidation",
                    quote_selection_invalidation);
   g_test_add_func ("/markdown/theme-text-styles", theme_text_styles);

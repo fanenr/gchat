@@ -310,17 +310,56 @@ on_selection_event (GtkEventControllerLegacy *controller G_GNUC_UNUSED,
   return GDK_EVENT_PROPAGATE;
 }
 
+/* Select the entire paragraph (logical line) on triple-click instead of GTK's
+   wrapped display line, matching native macOS/browser behavior and avoiding
+   GTK's display-line truncation on non-whitespace wraps. */
+static gboolean
+extend_selection_paragraph (GtkTextExtendSelection  granularity,
+                            const GtkTextIter      *location,
+                            GtkTextIter            *start,
+                            GtkTextIter            *end)
+{
+  if (granularity != GTK_TEXT_EXTEND_SELECTION_LINE)
+    return GDK_EVENT_PROPAGATE;
+
+  *start = *location;
+  gtk_text_iter_set_line_offset (start, 0);
+
+  *end = *location;
+  if (!gtk_text_iter_ends_line (end))
+    gtk_text_iter_forward_to_line_end (end);
+
+  return GDK_EVENT_STOP;
+}
+
+static gboolean
+on_text_view_extend_selection (GtkTextView            *view G_GNUC_UNUSED,
+                               GtkTextExtendSelection  granularity,
+                               const GtkTextIter      *location,
+                               GtkTextIter            *start,
+                               GtkTextIter            *end,
+                               gpointer                data G_GNUC_UNUSED)
+{
+  return extend_selection_paragraph (granularity, location, start, end);
+}
+
+void
+md_attach_paragraph_selection (GtkTextView *view)
+{
+  g_signal_connect (view, "extend-selection",
+                    G_CALLBACK (on_text_view_extend_selection), NULL);
+}
+
 static gboolean
 on_extend_selection (GtkTextView            *view,
-                     GtkTextExtendSelection  granularity G_GNUC_UNUSED,
-                     const GtkTextIter      *location G_GNUC_UNUSED,
-                     GtkTextIter            *start G_GNUC_UNUSED,
-                     GtkTextIter            *end G_GNUC_UNUSED,
+                     GtkTextExtendSelection  granularity,
+                     const GtkTextIter      *location,
+                     GtkTextIter            *start,
+                     GtkTextIter            *end,
                      gpointer                data G_GNUC_UNUSED)
 {
-  /* Leave word and line selection to GTK. */
   stop_selection_scroll ((MdTextView *) view);
-  return FALSE;
+  return extend_selection_paragraph (granularity, location, start, end);
 }
 
 static const gchar *

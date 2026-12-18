@@ -100,6 +100,7 @@ prompt_scroller (const gchar *text,
   gtk_text_view_set_bottom_margin (GTK_TEXT_VIEW (*view), 10);
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (*view));
   gtk_text_buffer_set_text (buffer, text != NULL ? text : "", -1);
+  md_attach_paragraph_selection (GTK_TEXT_VIEW (*view));
   gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroller), *view);
   attach_macos_surface_scroll (GTK_SCROLLED_WINDOW (scroller));
   return scroller;
