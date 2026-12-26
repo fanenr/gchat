@@ -145,6 +145,7 @@ Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, l
 | [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | Use trackpad deltas at a 1:1 scale. GDK delivers stop events separately to preserve gesture boundaries during event compression. GTK handles inertia. |
 | [`07-fix-text-selection-invalidation.patch`](../packaging/deps/patches/gtk4/07-fix-text-selection-invalidation.patch) | macOS, Linux | Backport [GTK 66a9152a83](https://gitlab.gnome.org/GNOME/gtk/-/commit/66a9152a83bfe6456af0e62441df61b3ea9295df) to invalidate the entire vertical range in the text line cache so clearing a multiline selection leaves no highlight. |
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz notifies widgets that preedit has cleared before committing text so search fields do not insert text using a stale preedit cursor. |
+| [`09-macos-fix-tooltip-clipping.patch`](../packaging/deps/patches/gtk4/09-macos-fix-tooltip-clipping.patch) | macOS | Backport [GTK 07cf73a536](https://gitlab.gnome.org/GNOME/gtk/-/commit/07cf73a5369d96b3ea6c42571dee385351c3804f). GDK lays out tiles again when AppKit resizes a layer through `setBounds:` so tooltips are not clipped. |
 
 ### macOS app bundle
 

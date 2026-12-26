@@ -145,6 +145,7 @@
 | [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | 按 1:1 使用触控板滚动增量。GDK 单独传递停止事件，避免合并事件时丢失手势边界。GTK 负责惯性滚动。 |
 | [`07-fix-text-selection-invalidation.patch`](../packaging/deps/patches/gtk4/07-fix-text-selection-invalidation.patch) | macOS, Linux | 回移 [GTK 66a9152a83](https://gitlab.gnome.org/GNOME/gtk/-/commit/66a9152a83bfe6456af0e62441df61b3ea9295df)，修正文本行缓存的纵向失效范围，避免取消跨行选区后残留高亮。 |
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz 在提交输入法文本前先通知控件清空预编辑状态，避免搜索框插入文本时仍使用旧的预编辑光标位置。 |
+| [`09-macos-fix-tooltip-clipping.patch`](../packaging/deps/patches/gtk4/09-macos-fix-tooltip-clipping.patch) | macOS | 回移 [GTK 07cf73a536](https://gitlab.gnome.org/GNOME/gtk/-/commit/07cf73a5369d96b3ea6c42571dee385351c3804f)。当 AppKit 通过 `setBounds:` 改变图层尺寸时，GDK 重新布局图块，避免工具提示被裁剪。 |
 
 ### macOS 应用包
 
