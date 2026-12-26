@@ -15,15 +15,15 @@ MACOS_ONLY = (
 SHARED = (
     (
         "pcre2",
-        "10.49",
-        "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.bz2",
-        "53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384",
+        "10.50",
+        "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2",
+        "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d",
     ),
     (
         "glib",
-        "2.90.2",
-        "https://download.gnome.org/sources/glib/2.90/glib-2.90.2.tar.xz",
-        "edf473b4f5ee70a31d2410622ee605dc4a2c8c46dbc0ec53c9abbaf3960232fd",
+        "2.90.3",
+        "https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz",
+        "03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574",
     ),
     (
         "pixman",
@@ -63,9 +63,9 @@ SHARED = (
     ),
     (
         "jpeg-turbo",
-        "3.2.1",
-        "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz",
-        "c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f",
+        "3.2.2",
+        "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz",
+        "6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a",
     ),
     (
         "gdk-pixbuf",
@@ -99,9 +99,9 @@ SHARED = (
     ),
     (
         "libnghttp2",
-        "1.71.0",
-        "https://github.com/nghttp2/nghttp2/releases/download/v1.71.0/nghttp2-1.71.0.tar.gz",
-        "0cdd35ecec77919b4b7b245f87fe8d2216e3d62da854eb0838c594ff058042fc",
+        "1.72.0",
+        "https://github.com/nghttp2/nghttp2/releases/download/v1.72.0/nghttp2-1.72.0.tar.gz",
+        "443b05d6cae9ffe934257d350c6fb93a68d0a082503f09030a08f4b32d798dcd",
     ),
     (
         "libpsl",
@@ -111,9 +111,9 @@ SHARED = (
     ),
     (
         "libsoup",
-        "3.8.1",
-        "https://download.gnome.org/sources/libsoup/3.8/libsoup-3.8.1.tar.xz",
-        "5013dcef9136f6f861e6529fca578af50c1f52a39219027fb5aff652d1371a04",
+        "3.8.2",
+        "https://download.gnome.org/sources/libsoup/3.8/libsoup-3.8.2.tar.xz",
+        "9e15633566bf262f052a7cd5b873538df83477b966ac5c7ca9705b2d0bad9570",
     ),
     (
         "openssl",
@@ -153,9 +153,9 @@ SHARED = (
     ),
     (
         "gtksourceview5",
-        "5.22.0",
-        "https://download.gnome.org/sources/gtksourceview/5.22/gtksourceview-5.22.0.tar.xz",
-        "3ebce33c781e65590a450ecd3ffade480d8e3135b52ee996f1620d6c7dffbbff",
+        "5.22.1",
+        "https://download.gnome.org/sources/gtksourceview/5.22/gtksourceview-5.22.1.tar.xz",
+        "b06b636c44e6bd6381ba7f9f737953492b1ef493ab2b18985426192001bcc2b3",
     ),
 )
 
