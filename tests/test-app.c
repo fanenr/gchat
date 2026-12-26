@@ -2236,76 +2236,6 @@ model_chip_hit_area (void)
   teardown ();
 }
 
-static void
-macos_click_guard (void)
-{
-  if (!setup_ui ())
-    return;
-
-  gboolean expect = uses_macos_display ();
-  MacosClickGuard *win_guard =
-      g_object_get_data (G_OBJECT (app->window), "macos-click-guard");
-  GtkWidget *context_popover = GTK_WIDGET (
-      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->context_menu)));
-  GtkWidget *nav_popover = GTK_WIDGET (
-      gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->message_nav)));
-  g_assert_cmpint (win_guard != NULL, ==, expect);
-  g_assert_cmpint (
-      g_object_get_data (G_OBJECT (app->choice_popover), "macos-click-guard") !=
-          NULL,
-      ==, expect);
-  g_assert_cmpint (
-      g_object_get_data (G_OBJECT (context_popover), "macos-click-guard") !=
-          NULL,
-      ==, expect);
-  g_assert_cmpint (
-      g_object_get_data (G_OBJECT (nav_popover), "macos-click-guard") != NULL,
-      ==, expect);
-
-  g_assert_cmpuint (macos_click_button_mask (GDK_BUTTON_PRIMARY), ==,
-                    GDK_BUTTON1_MASK);
-  g_assert_cmpuint (macos_click_button_mask (GDK_BUTTON_SECONDARY), ==,
-                    GDK_BUTTON3_MASK);
-  g_assert_cmpuint (macos_click_button_mask (0), ==, 0);
-  g_assert_cmpuint (macos_click_button_mask (6), ==, 0);
-
-  MacosClickGuard guard = { 0 };
-  g_assert_false (macos_click_guard_filter_motion (&guard, 0, 1000));
-
-  /* Matching pressed state propagates and clears any prior drop timer. */
-  guard.pressed_mask = GDK_BUTTON1_MASK;
-  g_assert_false (
-      macos_click_guard_filter_motion (&guard, GDK_BUTTON1_MASK, 1000));
-  g_assert_cmpint (guard.dropped_since, ==, 0);
-
-  /* Drop stale motion lacking the pressed mask during the grace window. */
-  g_assert_true (macos_click_guard_filter_motion (&guard, 0, 1000));
-  g_assert_cmpint (guard.dropped_since, ==, 1000);
-  g_assert_true (macos_click_guard_filter_motion (
-      &guard, 0, 1000 + MACOS_CLICK_GUARD_GRACE_US - 1));
-  g_assert_cmpuint (guard.pressed_mask, ==, GDK_BUTTON1_MASK);
-
-  /* Past the grace window, re-sync with hardware state so hover recovers. */
-  g_assert_false (macos_click_guard_filter_motion (
-      &guard, 0, 1000 + MACOS_CLICK_GUARD_GRACE_US));
-  g_assert_cmpuint (guard.pressed_mask, ==, 0);
-  g_assert_cmpint (guard.dropped_since, ==, 0);
-
-  /* Multi-button chord keeps the still-held button after re-sync. */
-  guard.pressed_mask = GDK_BUTTON1_MASK | GDK_BUTTON3_MASK;
-  g_assert_true (
-      macos_click_guard_filter_motion (&guard, GDK_BUTTON1_MASK, 2000));
-  g_assert_false (macos_click_guard_filter_motion (
-      &guard, GDK_BUTTON1_MASK, 2000 + MACOS_CLICK_GUARD_GRACE_US));
-  g_assert_cmpuint (guard.pressed_mask, ==, GDK_BUTTON1_MASK);
-
-  macos_click_guard_reset (&guard);
-  g_assert_cmpuint (guard.pressed_mask, ==, 0);
-  g_assert_cmpint (guard.dropped_since, ==, 0);
-
-  teardown ();
-}
-
 static gchar *
 selected_text_view_string (GtkTextView *view)
 {
@@ -4313,7 +4243,6 @@ main (int    argc,
   g_test_add_func ("/app/message-navigation/jump", message_navigation_jump);
   g_test_add_func ("/app/macos-surface-scroll", macos_surface_scroll);
   g_test_add_func ("/app/model-chip-hit-area", model_chip_hit_area);
-  g_test_add_func ("/app/macos-click-guard", macos_click_guard);
   g_test_add_func ("/app/blank-selection/margins-and-gaps",
                    chat_blank_selection);
   g_test_add_func ("/app/blank-selection/edge-scroll",

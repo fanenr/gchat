@@ -125,7 +125,7 @@
 
 `packaging/deps/manifest.py` 记录名称、版本、下载地址和 SHA256 校验和。`packaging/deps/options.py` 为共享源码指定构建系统与公共编译选项。两个平台分别维护工具链、构建顺序、安装前缀和平台专用选项。DMG 额外需要 gettext 和 CA 证书包。AppImage 还需要 Linux 桌面库，并自行构建部分 macOS 由系统提供的库。
 
-两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。`packaging/deps/patches/gtk4.patch` 移除 GDK 的 TIFF 编解码与 GSK 导出渲染节点时的系统字体子集功能，禁用已编译 GL 着色器程序的空闲超时回收，避免 macOS 的 OpenGL-on-Metal 驱动在反复重编译后持续累积管线变体，并将 macOS Quartz 输入法光标缓存限定为当前聚焦控件，避免焦点切换后锚点错位；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
+两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。`packaging/deps/patches/gtk4.patch` 移除 GDK 的 TIFF 编解码与 GSK 导出渲染节点时的系统字体子集功能，禁用已编译 GL 着色器程序的空闲超时回收，避免 macOS 的 OpenGL-on-Metal 驱动在反复重编译后持续累积管线变体，将 macOS Quartz 输入法光标缓存限定为当前聚焦控件，避免焦点切换后锚点错位，并按事件流跟踪 macOS 鼠标按键掩码，避免快点时因实时 `[NSEvent pressedMouseButtons]` 竞态取消点击手势；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
 
 `packaging/deps/` 默认将源码归档下载到 `.cache/deps/downloads/` 并校验。它解压源码、按包名应用存在的 `packaging/deps/patches/<包名>.patch`、按平台指定的顺序执行编译配方，并收集许可证。每项依赖在构建和许可证收集均成功后才写入包含其版本校验与补丁内容的完成标记。构建中断后，从首个未完成的依赖继续。新增、修改或删除某个包的补丁时，仅在现有前缀中重编该包及其构建顺序上的后续包。两个平台只共享源码归档，不共享编译产物。
 

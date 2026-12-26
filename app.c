@@ -821,7 +821,6 @@ on_row_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
                   row_menu_item (popover, "user-trash-symbolic", _ ("Delete"),
                                  G_CALLBACK (on_delete_chat), chat, TRUE));
   gtk_popover_set_child (GTK_POPOVER (popover), box);
-  attach_macos_click_guard (popover);
   g_signal_connect (popover, "closed", G_CALLBACK (close_row_menu), NULL);
   gtk_popover_popup (GTK_POPOVER (popover));
 }
@@ -1895,13 +1894,10 @@ build_content (void)
       GTK_WIDGET (gtk_builder_get_object (builder, "context_popover"));
   g_signal_connect (context_popover, "show",
                     G_CALLBACK (on_context_popover_show), NULL);
-  attach_macos_click_guard (context_popover);
-  attach_macos_click_guard (app->choice_popover);
   GtkWidget *nav_popover = GTK_WIDGET (
       gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->message_nav)));
   g_signal_connect (nav_popover, "show",
                     G_CALLBACK (on_message_nav_popover_show), NULL);
-  attach_macos_click_guard (nav_popover);
   g_signal_connect (gtk_builder_get_object (builder, "system_prompt"),
                     "clicked", G_CALLBACK (on_prompt_clicked), NULL);
   g_signal_connect (app->compress_button, "clicked",
@@ -2002,7 +1998,6 @@ build_shell (void)
   g_signal_connect (press, "pressed", G_CALLBACK (on_window_pressed),
                     app->window);
   gtk_widget_add_controller (app->window, controller);
-  attach_macos_click_guard (app->window);
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
       "/cc/arthur63/gchat/shell.ui");

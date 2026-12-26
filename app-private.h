@@ -23,7 +23,6 @@
 #define SURFACE_SCROLL_FRICTION 4.8
 #define SURFACE_SCROLL_STOP_VELOCITY 60.0
 #define SURFACE_SCROLL_IDLE_MS 100
-#define MACOS_CLICK_GUARD_GRACE_US (100 * G_TIME_SPAN_MILLISECOND)
 #define INPUT_MIN_HEIGHT 92
 #define INPUT_MAX_HEIGHT 210
 #define ATTACHMENT_THUMB_SIZE 64
@@ -219,12 +218,6 @@ typedef struct
   gint64         decel_start;
   gdouble        decel_origin;
 } SurfaceScroll;
-
-typedef struct
-{
-  GdkModifierType pressed_mask;
-  gint64          dropped_since;
-} MacosClickGuard;
 
 typedef struct
 {
@@ -453,7 +446,6 @@ void            cancel_scroll_updates           (void);
 void            cancel_input_layout             (void);
 void            attach_chat_blank_selection     (GtkWidget *viewport,
                                                  GtkWidget *messages);
-void            attach_macos_click_guard        (GtkWidget *widget);
 void            attach_macos_surface_scroll     (GtkScrolledWindow *scroller);
 gboolean        chat_selection_begin            (ChatSelection   *state,
                                                  double           start_x,
@@ -473,11 +465,6 @@ void            chat_selection_update           (ChatSelection *state,
 void            clear_widget_selection          (GtkWidget *widget);
 gboolean        fit_input_height                (void);
 void            invalidate_chat_gap_targets     (void);
-GdkModifierType macos_click_button_mask         (guint button);
-gboolean        macos_click_guard_filter_motion (MacosClickGuard *guard,
-                                                 GdkModifierType  state,
-                                                 gint64           now);
-void            macos_click_guard_reset         (MacosClickGuard *guard);
 void            on_chat_bar_enter               (GtkEventControllerMotion *m,
                                                  double                    x,
                                                  double                    y,

@@ -184,7 +184,6 @@ build_message_usage_popover (const MessageUsage *usage)
 
   GtkWidget *popover = gtk_popover_new ();
   gtk_popover_set_child (GTK_POPOVER (popover), box);
-  attach_macos_click_guard (popover);
   return popover;
 }
 
