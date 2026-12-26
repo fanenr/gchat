@@ -1,0 +1,30 @@
+--- a/gdk/gdkevents.c
++++ b/gdk/gdkevents.c
+@@ -629,7 +629,14 @@
+       if (event->event_type != GDK_SCROLL ||
+           gdk_scroll_event_get_direction (event) != GDK_SCROLL_SMOOTH)
+         break;
+ 
++#ifdef GDK_WINDOWING_MACOS
++      /* Compression keeps only the last stop flag. Keep macOS gesture
++         boundaries separate so stop events never carry earlier motion. */
++      if (gdk_scroll_event_is_stop (event))
++        break;
++#endif
++
+       if (surface != NULL &&
+           surface != event->surface)
+         break;
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -199,5 +199,10 @@
+ #define UNDERSHOOT_SIZE 40
+ 
++#ifdef GDK_WINDOWING_MACOS
++/* AppKit already reports precise scrolling deltas in logical points. */
++#define MAGIC_SCROLL_FACTOR 1.0
++#else
+ #define MAGIC_SCROLL_FACTOR 2.5
++#endif
+ 
+ typedef struct _GtkScrolledWindowClass         GtkScrolledWindowClass;

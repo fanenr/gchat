@@ -11,7 +11,7 @@ This document covers the code structure, session handling, and packaging of `gch
 | `meson.build` | Project version, build targets, and dependencies |
 | `main.c`, `app.c`, `app-private.h` | Process entry, window shell, sidebar, search, input box, and quit flow |
 | `chat-view.c` | Message bubbles, citations, lazy usage popovers, windowed rendering, and message navigator |
-| `selection.c` | Smooth auto-follow, scrollbar fade, macOS scroll and click guards, blank-area selection, and input auto-fit |
+| `selection.c` | Smooth auto-follow, scrollbar fade, blank-area selection, and input auto-fit |
 | `image-decode.c`, `image-private.h` | Bounded reads, format and dimension checks, preview decoding and texture creation for attachments and remote images |
 | `image-cache.c` | Attachment previews, bounded LRU texture and metadata caches, file import and clipboard paste |
 | `net.c` | `libsoup3` HTTP/SSE streaming, worker-thread request encoding, context estimation, and compression |
@@ -125,11 +125,22 @@ Startup loads metadata for all sessions and messages only for the active session
 
 `packaging/deps/manifest.py` records names, versions, URLs and SHA256 digests. `packaging/deps/options.py` defines the build system and common options for each shared source. Each platform supplies its toolchain, build order, installation prefix and platform-specific options. The DMG also needs gettext and a CA bundle. The AppImage adds Linux desktop libraries and builds several libraries that macOS supplies.
 
-Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. `packaging/deps/patches/gtk4.patch` removes GDK’s TIFF codec, removes GSK’s system-font subsetting during render-node export, disables idle timeout collection of compiled GL shader programs so macOS’s OpenGL-on-Metal driver does not accumulate pipeline variants across recompilations, scopes the macOS Quartz input-method cursor cache to the focused widget so focus switches keep valid IME anchor coordinates, and tracks macOS mouse button state from translated events so fast clicks are not cancelled by stale `[NSEvent pressedMouseButtons]` queries. Text shaping still uses HarfBuzz. Floating-point texture nodes export as PNG instead of TIFF. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API. Changes to shared options invalidate both runtime caches.
+Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API. Changes to shared options invalidate both runtime caches.
 
-`packaging/deps/` downloads and verifies archives in `.cache/deps/downloads/` by default. It extracts sources, applies `packaging/deps/patches/<package>.patch` when present, runs each platform’s recipes in order and collects licenses. A package is marked complete with a stamp of its pin and patch contents only after its build and license collection succeed. An interrupted build resumes with the first incomplete package. Adding, editing or removing a package patch rebuilds only that package and the packages after it in build order. The two platforms share source archives, not compiled libraries.
+`packaging/deps/` downloads and verifies archives in `.cache/deps/downloads/` by default. It extracts sources, applies `packaging/deps/patches/<package>/*.patch` in filename order, runs each platform’s recipes in order and collects licenses. A package is marked complete with a stamp of its pin, patch filenames and contents only after its build and license collection succeed. An interrupted build resumes with the first incomplete package. Adding, editing or removing a package patch rebuilds only that package and the packages after it in build order. The two platforms share source archives, not compiled libraries.
 
 `python3 packaging/deps dmg` and `python3 packaging/deps appimage` prefetch the selected archives without building. Pass `--cache DIR` to select a different archive directory.
+
+### GTK patches
+
+| Patch | Platform | Purpose |
+|---|---|---|
+| [`01-remove-tiff-dependency.patch`](../packaging/deps/patches/gtk4/01-remove-tiff-dependency.patch) | macOS, Linux | Remove GDK’s TIFF codec and the `libtiff` dependency. GSK exports floating-point texture nodes as PNG. |
+| [`02-remove-harfbuzz-subset-dependency.patch`](../packaging/deps/patches/gtk4/02-remove-harfbuzz-subset-dependency.patch) | macOS, Linux | Remove system-font subsetting from GSK render-node export and drop the `harfbuzz-subset` dependency. Text shaping still uses HarfBuzz. |
+| [`03-macos-keep-gl-shaders-cached.patch`](../packaging/deps/patches/gtk4/03-macos-keep-gl-shaders-cached.patch) | macOS | Keep compiled GL shader programs alive so the OpenGL-on-Metal driver does not accumulate pipeline variants across recompilations. |
+| [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | Let only the focused input context update the Quartz IME cursor position so the candidate window follows focus changes. |
+| [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | Track button state in event order so GTK does not cancel a fast trackpad or mouse click by reading the release state too early. |
+| [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | Use trackpad deltas at a 1:1 scale. GDK delivers stop events separately to preserve gesture boundaries during event compression. GTK handles inertia. |
 
 ### macOS app bundle
 
@@ -145,7 +156,7 @@ The macOS build uses `-Oz` and `-dead_strip`. Before signing, the packager rewri
 
 The script builds and tests `gchat` with `-Dappimage=true`. `appimage.py` follows ELF dependencies from both the executable and the GIO module. It rejects libraries outside the source prefix except for system glibc components, sets relative search paths and checks imported glibc versions. The image includes licenses, source checksums, GTK settings schemas, Adwaita icons, GtkSourceView data, keyboard layouts and translations. `AppRun` is a shell launcher that resolves paths relative to the image. It does not require Python. The app uses native storage without a sandbox.
 
-`PIXI` and `APPIMAGETOOL` override tool paths. `--jobs` overrides `JOBS` (default 8). `--output` selects the output directory. Set `APPIMAGE_RUNTIME_FILE` to a local x86_64 Type 2 runtime to skip appimagetool’s runtime download. `.cache/appimage/` holds the SDK, build trees and per-package logs. Changes to source pins, recipes or the Pixi lock select a new build directory; changes to `packaging/deps/patches/<package>.patch` rebuild only that package and the packages after it in build order. Remove this cache to force a clean build without deleting the shared archives.
+`PIXI` and `APPIMAGETOOL` override tool paths. `--jobs` overrides `JOBS` (default 8). `--output` selects the output directory. Set `APPIMAGE_RUNTIME_FILE` to a local x86_64 Type 2 runtime to skip appimagetool’s runtime download. `.cache/appimage/` holds the SDK, build trees and per-package logs. Changes to source pins, recipes or the Pixi lock select a new build directory; changes to `packaging/deps/patches/<package>/*.patch` rebuild only that package and the packages after it in build order. Remove this cache to force a clean build without deleting the shared archives.
 
 ### Flatpak
 

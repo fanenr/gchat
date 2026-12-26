@@ -130,8 +130,9 @@ class NativeSourcesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "work"
             patches = Path(tmp) / "patches"
-            patches.mkdir()
-            bar_patch = patches / "bar.patch"
+            (patches / "bar").mkdir(parents=True)
+            (patches / "bar/README.md").write_text("Notes\n", encoding="utf-8")
+            bar_patch = patches / "bar/02-second.patch"
             bar_patch.write_text("v1\n", encoding="utf-8")
             built = []
             patched = []
@@ -162,10 +163,15 @@ class NativeSourcesTest(unittest.TestCase):
 
             run_build()
             self.assertEqual(built, ["foo", "bar", "baz", "qux"])
-            self.assertEqual(patched, ["bar.patch"])
+            self.assertEqual(patched, ["02-second.patch"])
 
             run_build()
             self.assertEqual(built, [])
+
+            (patches / "bar/01-first.patch").write_text("first\n", encoding="utf-8")
+            run_build()
+            self.assertEqual(built, ["bar", "baz", "qux"])
+            self.assertEqual(patched, ["01-first.patch", "02-second.patch"])
 
             bar_patch.write_text("v2\n", encoding="utf-8")
             with self.assertRaises(RuntimeError):
@@ -178,7 +184,7 @@ class NativeSourcesTest(unittest.TestCase):
             bar_patch.unlink()
             run_build()
             self.assertEqual(built, ["bar", "baz", "qux"])
-            self.assertEqual(patched, [])
+            self.assertEqual(patched, ["01-first.patch"])
 
 
 class ParseExpectedSha256Test(unittest.TestCase):

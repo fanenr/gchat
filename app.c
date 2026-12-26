@@ -1775,10 +1775,6 @@ build_sidebar (void)
   gtk_list_box_set_placeholder (GTK_LIST_BOX (app->sidebar_list), no_results);
   g_signal_connect (app->sidebar_list, "row-selected",
                     G_CALLBACK (on_row_selected), NULL);
-  GtkWidget *sidebar_scroller =
-      gtk_widget_get_ancestor (app->sidebar_list, GTK_TYPE_SCROLLED_WINDOW);
-  if (sidebar_scroller != NULL)
-    attach_macos_surface_scroll (GTK_SCROLLED_WINDOW (sidebar_scroller));
 
   return floating_builder_widget (g_steal_pointer (&builder), view);
 }
@@ -1924,9 +1920,6 @@ build_content (void)
   g_signal_connect_object (app->window, "notify::focus-widget",
                            G_CALLBACK (on_chat_focus_changed), viewport, 0);
   attach_chat_blank_selection (viewport, app->messages);
-  attach_macos_surface_scroll (scroller);
-  attach_macos_surface_scroll (GTK_SCROLLED_WINDOW (app->message_nav_scroller));
-  attach_macos_surface_scroll (GTK_SCROLLED_WINDOW (app->input_frame));
 
   /* The external scrollbar floats above the content without shifting it. */
   GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (scroller);

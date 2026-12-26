@@ -1,0 +1,57 @@
+--- a/gdk/macos/gdkmacosdisplay-private.h
++++ b/gdk/macos/gdkmacosdisplay-private.h
+@@ -90,6 +90,9 @@
+   int min_y;
+   int max_x;
+   int max_y;
++
++  /* AppKit's live mask can already reflect a later event. */
++  GdkModifierType button_state;
+ 
+   /* A GSource to select a new main/key window */
+   guint select_key_in_idle;
+--- a/gdk/macos/gdkmacosdisplay-translate.c
++++ b/gdk/macos/gdkmacosdisplay-translate.c
+@@ -165,7 +165,7 @@
+ GdkModifierType
+ _gdk_macos_display_get_current_mouse_modifiers (GdkMacosDisplay *self)
+ {
+-  return get_mouse_button_modifiers_from_ns_buttons ([NSEvent pressedMouseButtons]);
++  return self->button_state;
+ }
+ 
+ GdkModifierType
+@@ -269,6 +269,13 @@
+     axes = _gdk_macos_seat_get_tablet_axes_from_nsevent (GDK_MACOS_SEAT (seat), nsevent);
+   else
+     pointer = gdk_seat_get_pointer (seat);
++
++  GdkModifierType button_mask =
++    get_mouse_button_modifiers_from_ns_event (nsevent);
++  if (type == GDK_BUTTON_PRESS)
++    display->button_state |= button_mask;
++  else
++    display->button_state &= ~button_mask;
+ 
+   if (type == GDK_BUTTON_PRESS && ((state & BUTTON_MASK) == 0))
+     gdk_macos_device_set_implicit_grab (pointer, GDK_SURFACE (surface));
+@@ -594,9 +601,19 @@
+   g_assert (nsevent != NULL);
+   g_assert (is_motion_event ([nsevent type]));
+ 
+   seat = gdk_display_get_default_seat (GDK_DISPLAY (display));
++  gboolean moved = [nsevent type] == NSEventTypeMouseMoved;
++  if (moved)
++    {
++      NSUInteger mask = [NSEvent pressedMouseButtons];
++      display->button_state &=
++        get_mouse_button_modifiers_from_ns_buttons (mask);
++    }
++
+   state = get_keyboard_modifiers_from_ns_event (nsevent) |
+           _gdk_macos_display_get_current_mouse_modifiers (display);
++  if (!moved)
++    state |= get_mouse_button_modifiers_from_ns_event (nsevent);
+ 
+   if (([nsevent subtype] == NSEventSubtypeTabletPoint) &&
+       _gdk_macos_seat_get_tablet (GDK_MACOS_SEAT (seat), &pointer, &tool))

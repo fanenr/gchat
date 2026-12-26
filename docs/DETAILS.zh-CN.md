@@ -11,7 +11,7 @@
 | `meson.build` | 项目版本、构建目标与依赖声明 |
 | `main.c`、`app.c`、`app-private.h` | 程序入口、主窗口壳层、侧栏、搜索、输入区与退出流程 |
 | `chat-view.c` | 消息气泡、引用来源、懒加载用量弹层、窗口化渲染与消息导航 |
-| `selection.c` | 平滑滚底、滚动条淡出、macOS 滚动与点击保护、空白区拖拽选区与输入框自适应高度 |
+| `selection.c` | 平滑滚底、滚动条淡出、空白区拖拽选区与输入框自适应高度 |
 | `image-decode.c`、`image-private.h` | 附件和远程图片共用的限量读取、格式与尺寸校验、预览解码和纹理创建 |
 | `image-cache.c` | 附件预览、有界 LRU 纹理和元数据缓存、文件导入与剪贴板粘贴 |
 | `net.c` | `libsoup3` HTTP/SSE 流式读取、工作线程请求编码、上下文估算与压缩 |
@@ -125,11 +125,22 @@
 
 `packaging/deps/manifest.py` 记录名称、版本、下载地址和 SHA256 校验和。`packaging/deps/options.py` 为共享源码指定构建系统与公共编译选项。两个平台分别维护工具链、构建顺序、安装前缀和平台专用选项。DMG 额外需要 gettext 和 CA 证书包。AppImage 还需要 Linux 桌面库，并自行构建部分 macOS 由系统提供的库。
 
-两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。`packaging/deps/patches/gtk4.patch` 移除 GDK 的 TIFF 编解码与 GSK 导出渲染节点时的系统字体子集功能，禁用已编译 GL 着色器程序的空闲超时回收，避免 macOS 的 OpenGL-on-Metal 驱动在反复重编译后持续累积管线变体，将 macOS Quartz 输入法光标缓存限定为当前聚焦控件，避免焦点切换后锚点错位，并按事件流跟踪 macOS 鼠标按键掩码，避免快点时因实时 `[NSEvent pressedMouseButtons]` 竞态取消点击手势；文字排版仍使用 HarfBuzz。浮点纹理节点改以 PNG 导出。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
+两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
 
-`packaging/deps/` 默认将源码归档下载到 `.cache/deps/downloads/` 并校验。它解压源码、按包名应用存在的 `packaging/deps/patches/<包名>.patch`、按平台指定的顺序执行编译配方，并收集许可证。每项依赖在构建和许可证收集均成功后才写入包含其版本校验与补丁内容的完成标记。构建中断后，从首个未完成的依赖继续。新增、修改或删除某个包的补丁时，仅在现有前缀中重编该包及其构建顺序上的后续包。两个平台只共享源码归档，不共享编译产物。
+`packaging/deps/` 默认将源码归档下载到 `.cache/deps/downloads/` 并校验。它解压源码、按文件名顺序应用 `packaging/deps/patches/<包名>/*.patch`、按平台指定的顺序执行编译配方，并收集许可证。每项依赖在构建和许可证收集均成功后才写入包含其版本校验、补丁文件名及内容的完成标记。构建中断后，从首个未完成的依赖继续。新增、修改或删除某个包的补丁时，仅在现有前缀中重编该包及其构建顺序上的后续包。两个平台只共享源码归档，不共享编译产物。
 
 运行 `python3 packaging/deps dmg` 或 `python3 packaging/deps appimage` 可只下载对应平台的源码，不执行编译。使用 `--cache DIR` 可指定其他归档目录。
+
+### GTK 补丁
+
+| 补丁 | 生效平台 | 作用 |
+|---|---|---|
+| [`01-remove-tiff-dependency.patch`](../packaging/deps/patches/gtk4/01-remove-tiff-dependency.patch) | macOS, Linux | 移除 GDK 的 TIFF 编解码和 `libtiff` 依赖。GSK 改用 PNG 导出浮点纹理节点。 |
+| [`02-remove-harfbuzz-subset-dependency.patch`](../packaging/deps/patches/gtk4/02-remove-harfbuzz-subset-dependency.patch) | macOS, Linux | 移除 GSK 导出渲染节点时的系统字体子集功能，不再依赖 `harfbuzz-subset`。文字排版仍使用 HarfBuzz。 |
+| [`03-macos-keep-gl-shaders-cached.patch`](../packaging/deps/patches/gtk4/03-macos-keep-gl-shaders-cached.patch) | macOS | 保留已编译的 GL 着色器程序，避免 OpenGL-on-Metal 驱动在反复重编译后累积管线变体。 |
+| [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | 仅允许当前聚焦的输入上下文更新 Quartz 输入法光标位置，避免切换焦点后候选框错位。 |
+| [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | 按事件顺序跟踪按键状态，避免触控板或鼠标快速点击时，GTK 提前读到松开状态而取消点击。 |
+| [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | 按 1:1 使用触控板滚动增量。GDK 单独传递停止事件，避免合并事件时丢失手势边界。GTK 负责惯性滚动。 |
 
 ### macOS 应用包
 
@@ -145,7 +156,7 @@ macOS 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 
 
 脚本使用 `-Dappimage=true` 构建并测试 `gchat`。`appimage.py` 从可执行文件和 GIO 模块分别追踪 ELF 依赖。除系统 glibc 组件外，它拒绝源码构建目录之外的库，设置相对搜索路径，并检查导入的 glibc 符号版本。镜像包含许可证、源码校验和、GTK 设置 schema、Adwaita 图标、GtkSourceView 数据、键盘布局与翻译。`AppRun` 是根据镜像位置解析路径的 Shell 启动器，运行时不需要 Python。应用不使用沙箱，沿用原生版的存储路径。
 
-可用 `PIXI` 和 `APPIMAGETOOL` 指定工具路径。`--jobs` 可覆盖 `JOBS` 设置的并行度，默认为 8。`--output` 指定输出目录。将 `APPIMAGE_RUNTIME_FILE` 指向本地 x86_64 Type 2 runtime，可跳过 appimagetool 的运行时下载。`.cache/appimage/` 保存 SDK、构建目录和各依赖的日志。源码版本、构建配方或 Pixi 锁文件改变时，脚本启用新的构建目录；新增、修改或删除 `packaging/deps/patches/<包名>.patch` 时，仅重编该包及其构建顺序上的后续包。删除该缓存可强制从头构建，同时保留共享归档。
+可用 `PIXI` 和 `APPIMAGETOOL` 指定工具路径。`--jobs` 可覆盖 `JOBS` 设置的并行度，默认为 8。`--output` 指定输出目录。将 `APPIMAGE_RUNTIME_FILE` 指向本地 x86_64 Type 2 runtime，可跳过 appimagetool 的运行时下载。`.cache/appimage/` 保存 SDK、构建目录和各依赖的日志。源码版本、构建配方或 Pixi 锁文件改变时，脚本启用新的构建目录；新增、修改或删除 `packaging/deps/patches/<包名>/*.patch` 时，仅重编该包及其构建顺序上的后续包。删除该缓存可强制从头构建，同时保留共享归档。
 
 ### Flatpak
 

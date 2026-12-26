@@ -28,8 +28,8 @@ class AppImageTest(unittest.TestCase):
             self.assertNotEqual(recipes.cache_key(), key)
         with tempfile.TemporaryDirectory() as tmp:
             patches = Path(tmp) / 'patches'
-            patches.mkdir()
-            (patches / 'gtk4.patch').write_text('v1\n', encoding='utf-8')
+            (patches / 'gtk4').mkdir(parents=True)
+            (patches / 'gtk4/01-test.patch').write_text('v1\n', encoding='utf-8')
             with patch.object(deps, 'PATCHES', patches):
                 self.assertEqual(recipes.cache_key(), key)
 

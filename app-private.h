@@ -19,10 +19,6 @@
 #define STREAM_MIN_CHARS_PER_SEC 45.0
 #define STREAM_CATCHUP_TAU 0.09
 #define STICK_SMOOTH_RATE 18.0
-#define SURFACE_SCROLL_SCALE 1.5
-#define SURFACE_SCROLL_FRICTION 4.8
-#define SURFACE_SCROLL_STOP_VELOCITY 60.0
-#define SURFACE_SCROLL_IDLE_MS 100
 #define INPUT_MIN_HEIGHT 92
 #define INPUT_MAX_HEIGHT 210
 #define ATTACHMENT_THUMB_SIZE 64
@@ -200,24 +196,6 @@ typedef struct
   guint64       chat_use_seq;
   ContextCache  context_cache;
 } App;
-
-typedef struct
-{
-  GtkWidget     *widget; /* Borrowed; owns this struct via object data. */
-  GtkAdjustment *adj;    /* Owned; keeps the adjustment alive until free. */
-
-  gulong         value_changed_id;
-  guint          tick_id;
-
-  gboolean       active;
-  gboolean       applying;
-
-  guint32        last_time;
-  gdouble        velocity;
-
-  gint64         decel_start;
-  gdouble        decel_origin;
-} SurfaceScroll;
 
 typedef struct
 {
@@ -446,7 +424,6 @@ void            cancel_scroll_updates           (void);
 void            cancel_input_layout             (void);
 void            attach_chat_blank_selection     (GtkWidget *viewport,
                                                  GtkWidget *messages);
-void            attach_macos_surface_scroll     (GtkScrolledWindow *scroller);
 gboolean        chat_selection_begin            (ChatSelection   *state,
                                                  double           start_x,
                                                  double           start_y,
@@ -486,11 +463,6 @@ void            stick_set_value                 (Stick  *stick,
 gboolean        stick_smooth_step               (Stick  *stick,
                                                  gint64  now);
 void            stick_stop_smooth               (Stick *stick);
-gboolean        surface_scroll_move             (SurfaceScroll *scroll,
-                                                 guint32        time,
-                                                 gdouble        delta_y);
-gboolean        surface_scroll_step             (SurfaceScroll *scroll,
-                                                 gint64         now);
 void            update_send_state               (void);
 gboolean        widget_blocks_blank_selection   (GtkWidget *picked,
                                                  GtkWidget *viewport);

@@ -110,8 +110,7 @@ def runtime_key(packages, *recipe_files):
 
 
 def package_patches(name):
-    patch = PATCHES / f"{name}.patch"
-    return (patch,) if patch.is_file() else ()
+    return sorted((PATCHES / name).glob("*.patch"))
 
 
 def package_stamp(pin):
@@ -149,6 +148,7 @@ def build_all(work, packages, build, downloads=DOWNLOADS):
         try:
             with path.open("w", encoding="utf-8") as log:
                 for patch in package_patches(name):
+                    print(f"Applying {patch.name}", file=log, flush=True)
                     subprocess.run(["patch", "-p1", "-F0", "-i", patch], cwd=source,
                                    stdout=log, stderr=subprocess.STDOUT, check=True)
                 build(name, source, log)

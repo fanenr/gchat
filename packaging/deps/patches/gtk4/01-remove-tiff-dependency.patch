@@ -1,0 +1,138 @@
+--- a/meson.build
++++ b/meson.build
+@@ -482,7 +482,6 @@
+ pixbuf_dep        = dependency('gdk-pixbuf-2.0', version: gdk_pixbuf_req,
+                                default_options: ['png=enabled', 'jpeg=enabled', 'gif=enabled', 'glycin=disabled', 'builtin_loaders=all', 'man=false', 'documentation=false'])
+ png_dep           = dependency('libpng', 'png')
+-tiff_dep          = dependency('libtiff-4', 'tiff')
+ jpeg_dep          = dependency('libjpeg', 'jpeg')
+ epoxy_dep         = dependency('epoxy', version: epoxy_req)
+ xkbdep            = dependency('xkbcommon', version: xkbcommon_req, required: wayland_enabled)
+--- a/gdk/meson.build
++++ b/gdk/meson.build
+@@ -71,7 +71,6 @@
+   'gdktoplevel.c',
+   'gdkvulkancontext.c',
+   'loaders/gdkpng.c',
+-  'loaders/gdktiff.c',
+   'loaders/gdkjpeg.c',
+ ])
+ 
+@@ -236,7 +235,6 @@
+   vulkan_dep,
+   libdrm_dep,
+   png_dep,
+-  tiff_dep,
+   jpeg_dep,
+   gst_deps,
+ ]
+--- a/gdk/gdktexture.c
++++ b/gdk/gdktexture.c
+@@ -620,8 +620,7 @@
+ gdk_texture_can_load (GBytes *bytes)
+ {
+   return gdk_is_png (bytes) ||
+-         gdk_is_jpeg (bytes) ||
+-         gdk_is_tiff (bytes);
++         gdk_is_jpeg (bytes);
+ }
+ 
+ static GdkTexture *
+@@ -636,10 +635,6 @@
+     {
+       return gdk_load_jpeg (bytes, error);
+     }
+-  else if (gdk_is_tiff (bytes))
+-    {
+-      return gdk_load_tiff (bytes, error);
+-    }
+   else
+     {
+       g_set_error_literal (error,
+@@ -1199,20 +1194,7 @@
+ gdk_texture_save_to_tiff (GdkTexture  *texture,
+                           const char  *filename)
+ {
+-  GBytes *bytes;
+-  gboolean result;
+-
+-  g_return_val_if_fail (GDK_IS_TEXTURE (texture), FALSE);
+-  g_return_val_if_fail (filename != NULL, FALSE);
+-
+-  bytes = gdk_save_tiff (texture);
+-  result = g_file_set_contents (filename,
+-                                g_bytes_get_data (bytes, NULL),
+-                                g_bytes_get_size (bytes),
+-                                NULL);
+-  g_bytes_unref (bytes);
+-
+-  return result;
++  return FALSE;
+ }
+ 
+ /**
+@@ -1241,6 +1223,6 @@
+ {
+   g_return_val_if_fail (GDK_IS_TEXTURE (texture), NULL);
+ 
+-  return gdk_save_tiff (texture);
++  return NULL;
+ }
+ 
+--- a/gdk/gdkcontentserializer.c
++++ b/gdk/gdkcontentserializer.c
+@@ -693,8 +693,6 @@
+ 
+   if (strcmp (gdk_content_serializer_get_mime_type (serializer), "image/png") == 0)
+     bytes = gdk_save_png (texture, NULL);
+-  else if (strcmp (gdk_content_serializer_get_mime_type (serializer), "image/tiff") == 0)
+-    bytes = gdk_save_tiff (texture);
+   else if (strcmp (gdk_content_serializer_get_mime_type (serializer), "image/jpeg") == 0)
+     bytes = gdk_save_jpeg (texture);
+   else
+@@ -1008,10 +1006,6 @@
+                                    texture_serializer,
+                                    NULL, NULL);
+ 
+-  gdk_content_register_serializer (GDK_TYPE_TEXTURE,
+-                                   "image/tiff",
+-                                   texture_serializer,
+-                                   NULL, NULL);
+ 
+   gdk_content_register_serializer (GDK_TYPE_TEXTURE,
+                                    "image/jpeg",
+--- a/gdk/gdkcontentdeserializer.c
++++ b/gdk/gdkcontentdeserializer.c
+@@ -928,11 +928,6 @@
+                                      texture_deserializer,
+                                      NULL,
+                                      NULL);
+-  gdk_content_register_deserializer ("image/tiff",
+-                                     GDK_TYPE_TEXTURE,
+-                                     texture_deserializer,
+-                                     NULL,
+-                                     NULL);
+   gdk_content_register_deserializer ("image/jpeg",
+                                      GDK_TYPE_TEXTURE,
+                                      texture_deserializer,
+--- a/gsk/gskrendernodeparser.c
++++ b/gsk/gskrendernodeparser.c
+@@ -6178,16 +6178,10 @@
+       switch (gdk_texture_get_depth (texture))
+         {
+         case GDK_MEMORY_U8:
+-          bytes = gdk_texture_save_to_png_bytes (texture);
+-          append_bytes_url (p, bytes, "image/png");
+-          g_bytes_unref (bytes);
+-          g_string_append (p->str, ";\n");
+-          break;
+-
+         case GDK_MEMORY_FLOAT16:
+         case GDK_MEMORY_FLOAT32:
+-          bytes = gdk_texture_save_to_tiff_bytes (texture);
+-          append_bytes_url (p, bytes, "image/tiff");
++          bytes = gdk_texture_save_to_png_bytes (texture);
++          append_bytes_url (p, bytes, "image/png");
+           g_bytes_unref (bytes);
+           g_string_append (p->str, ";\n");
+           break;
