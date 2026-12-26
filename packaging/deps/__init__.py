@@ -16,7 +16,7 @@ from . import manifest, options
 HERE = Path(__file__).resolve().parent
 CACHE = HERE.parents[1] / ".cache"
 DOWNLOADS = CACHE / "deps/downloads"
-GTK_PATCH = HERE / "gtk-runtime.patch"
+PATCHES = HERE / "patches"
 
 
 def sha256_file(path):
@@ -102,31 +102,58 @@ def copy_licenses(src_dir, prefix, name, version):
 
 
 def runtime_key(packages, *recipe_files):
-    """Identify the target's pins, build rules, patches and toolchain inputs."""
+    """Identify the target's pins, build rules and toolchain inputs."""
     digest = hashlib.sha256(repr((packages, options.SHARED)).encode())
-    for path in (Path(__file__), GTK_PATCH, *recipe_files):
+    for path in (Path(__file__), *recipe_files):
         digest.update(path.read_bytes())
     return digest.hexdigest()[:16]
+
+
+def package_patches(name):
+    patch = PATCHES / f"{name}.patch"
+    return (patch,) if patch.is_file() else ()
+
+
+def package_stamp(pin):
+    digest = hashlib.sha256(repr(pin).encode())
+    for patch in package_patches(pin[0]):
+        digest.update(patch.name.encode())
+        digest.update(b"\0")
+        digest.update(patch.read_bytes())
+    return digest.hexdigest()
 
 
 def build_all(work, packages, build, downloads=DOWNLOADS):
     """Run build(name, source, log) in dependency order, resuming completed packages."""
     for directory in ("logs", "done", "src"):
         (work / directory).mkdir(parents=True, exist_ok=True)
-    pending = [pin for pin in packages if not (work / "done" / pin[0]).exists()]
-    archives = fetch_all(pending, downloads)
-    for name, version, _, _ in pending:
+    invalidated = False
+    pending = []
+    for pin in packages:
+        name = pin[0]
+        marker = work / "done" / name
+        stamp = package_stamp(pin)
+        if not invalidated and marker.is_file() and marker.read_text(encoding="utf-8") == stamp:
+            continue
+        invalidated = True
+        pending.append((pin, stamp))
+    archives = fetch_all([pin for pin, _ in pending], downloads)
+    if pending:
+        # Clear invalidated markers before modifying prefix so an interruption resumes safely.
+        for (name, _, _, _), _ in pending:
+            (work / "done" / name).unlink(missing_ok=True)
+    for (name, version, _, _), stamp in pending:
         path = work / "logs" / f"{name}.log"
         print(f"Building {name} {version} ({path})", flush=True)
         source = extract(archives[name], work / "src" / name)
         try:
             with path.open("w", encoding="utf-8") as log:
-                if name == "gtk4":
-                    subprocess.run(["patch", "-p1", "-F0", "-i", GTK_PATCH], cwd=source,
+                for patch in package_patches(name):
+                    subprocess.run(["patch", "-p1", "-F0", "-i", patch], cwd=source,
                                    stdout=log, stderr=subprocess.STDOUT, check=True)
                 build(name, source, log)
         except subprocess.CalledProcessError as error:
             tail = path.read_text(errors="replace").splitlines()[-25:]
             raise RuntimeError(f"Failed building {name} (see {path}):\n" + "\n".join(tail)) from error
         copy_licenses(source, work / "prefix", name, version)
-        (work / "done" / name).touch()
+        (work / "done" / name).write_text(stamp, encoding="utf-8")

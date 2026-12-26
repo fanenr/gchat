@@ -26,6 +26,12 @@ class AppImageTest(unittest.TestCase):
             self.assertNotEqual(recipes.cache_key(), key)
         with patch.dict(recipes.SHARED, {'glib': ('meson',)}):
             self.assertNotEqual(recipes.cache_key(), key)
+        with tempfile.TemporaryDirectory() as tmp:
+            patches = Path(tmp) / 'patches'
+            patches.mkdir()
+            (patches / 'gtk4.patch').write_text('v1\n', encoding='utf-8')
+            with patch.object(deps, 'PATCHES', patches):
+                self.assertEqual(recipes.cache_key(), key)
 
     def test_gtk_release_options(self):
         env = {'CFLAGS': '-Oz -fstack-protector-strong', 'CXXFLAGS': '-Oz'}

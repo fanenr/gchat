@@ -236,3 +236,101 @@
  }
  
  static const GskGpuCachedClass GSK_GL_PIPELINE_CLASS =
+--- a/gtk/gtkimcontextquartz.c
++++ b/gtk/gtkimcontextquartz.c
+@@ -47,6 +47,7 @@
+   unsigned int selected_len;
+   GdkRectangle *cursor_rect;
+   GdkRectangle *surface_cursor_rect;
++  gboolean has_cursor_rect;
+   gboolean focused;
+   gulong after_layout_id;
+ } GtkIMContextQuartz;
+@@ -90,6 +91,9 @@
+   double nx = 0, ny = 0;
+   int sx, sy;
+ 
++  if (!qc->focused || !qc->has_cursor_rect)
++    return;
++
+   surface = surface_from_widget (context);
+   if (!GDK_IS_MACOS_SURFACE (surface))
+     return;
+@@ -112,7 +116,8 @@
+   rect.x = sx + p.x + nx;
+   rect.y = sy + p.y + ny;
+ 
+-  if (qc->surface_cursor_rect->x != rect.x ||
++  if (g_object_get_data (G_OBJECT (surface), GIC_CURSOR_RECT) != qc->surface_cursor_rect ||
++      qc->surface_cursor_rect->x != rect.x ||
+       qc->surface_cursor_rect->y != rect.y ||
+       qc->surface_cursor_rect->width != rect.width ||
+       qc->surface_cursor_rect->height != rect.height)
+@@ -465,6 +470,11 @@
+ 
+   if (qc->client_widget)
+     {
++      GdkSurface *surface = surface_from_widget (context);
++      if (GDK_IS_MACOS_SURFACE (surface) &&
++          g_object_get_data (G_OBJECT (surface), GIC_CURSOR_RECT) == qc->surface_cursor_rect)
++        g_object_set_data (G_OBJECT (surface), GIC_CURSOR_RECT, NULL);
++
+       on_widget_unrealize (widget, qc);
+       g_signal_handlers_disconnect_by_func (qc->client_widget,
+                                             on_widget_realize,
+@@ -476,6 +486,7 @@
+       g_clear_weak_pointer (&qc->client_widget);
+     }
+ 
++  qc->has_cursor_rect = FALSE;
+   qc->client_widget = widget;
+ 
+   if (widget)
+@@ -498,6 +509,7 @@
+ 
+   GtkIMContextQuartz *qc = GTK_IM_CONTEXT_QUARTZ (context);
+   qc->focused = TRUE;
++  after_layout_cb (context);
+ }
+ 
+ static void
+@@ -512,7 +524,11 @@
+ 
+   surface = surface_from_widget (context);
+   if (GDK_IS_MACOS_SURFACE (surface))
+-    g_object_set_data (G_OBJECT (surface), TIC_CURSOR_POS, NULL);
++    {
++      g_object_set_data (G_OBJECT (surface), TIC_CURSOR_POS, NULL);
++      if (g_object_get_data (G_OBJECT (surface), GIC_CURSOR_RECT) == qc->surface_cursor_rect)
++        g_object_set_data (G_OBJECT (surface), GIC_CURSOR_RECT, NULL);
++    }
+ 
+   /* Commit any partially built strings or it'll mess up other widgets in the window */
+   discard_preedit (context);
+@@ -526,6 +542,12 @@
+   GTK_DEBUG (MODULES, "quartz_set_cursor_location");
+ 
+   *qc->cursor_rect = *area;
++  qc->has_cursor_rect = TRUE;
++
++  if (!qc->focused)
++    return;
++
++  after_layout_cb (context);
+ 
+   if (qc->client_widget)
+     {
+@@ -555,11 +577,11 @@
+   GTK_DEBUG (MODULES, "imquartz_finalize");
+ 
+   GtkIMContextQuartz *qc = GTK_IM_CONTEXT_QUARTZ (obj);
++  quartz_set_client_widget (GTK_IM_CONTEXT (qc), NULL);
++
+   g_clear_pointer (&qc->preedit_str, g_free);
+   g_clear_pointer (&qc->cursor_rect, g_free);
+   g_clear_pointer (&qc->surface_cursor_rect, g_free);
+-
+-  quartz_set_client_widget (GTK_IM_CONTEXT (qc), NULL);
+ 
+   g_signal_handlers_disconnect_by_func (qc->helper, (gpointer)commit_cb, qc);
+   g_object_unref (qc->helper);

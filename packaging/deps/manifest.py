@@ -86,24 +86,6 @@ SHARED = (
         "072cda4b59dd098bba8c2363a6247299db1fa89411dc221c8b81b8ee8192e623",
     ),
     (
-        "gtk4",
-        "4.24.2",
-        "https://download.gnome.org/sources/gtk/4.24/gtk-4.24.2.tar.xz",
-        "05561abc25d1b1400136bf79ab68830cb4b053d1922ae97e551b3f19755bf3cb",
-    ),
-    (
-        "libadwaita",
-        "1.10.0",
-        "https://download.gnome.org/sources/libadwaita/1.10/libadwaita-1.10.0.tar.xz",
-        "b1bf56239269d101a6391ad4553c910eff9cc6170b803916405477ef60a66c84",
-    ),
-    (
-        "gtksourceview5",
-        "5.22.0",
-        "https://download.gnome.org/sources/gtksourceview/5.22/gtksourceview-5.22.0.tar.xz",
-        "3ebce33c781e65590a450ecd3ffade480d8e3135b52ee996f1620d6c7dffbbff",
-    ),
-    (
         "json-glib",
         "1.10.8",
         "https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.8.tar.xz",
@@ -156,6 +138,24 @@ SHARED = (
         "0.18",
         "https://icon-theme.freedesktop.org/releases/hicolor-icon-theme-0.18.tar.xz",
         "db0e50a80aa3bf64bb45cbca5cf9f75efd9348cf2ac690b907435238c3cf81d7",
+    ),
+    (
+        "gtk4",
+        "4.24.2",
+        "https://download.gnome.org/sources/gtk/4.24/gtk-4.24.2.tar.xz",
+        "05561abc25d1b1400136bf79ab68830cb4b053d1922ae97e551b3f19755bf3cb",
+    ),
+    (
+        "libadwaita",
+        "1.10.0",
+        "https://download.gnome.org/sources/libadwaita/1.10/libadwaita-1.10.0.tar.xz",
+        "b1bf56239269d101a6391ad4553c910eff9cc6170b803916405477ef60a66c84",
+    ),
+    (
+        "gtksourceview5",
+        "5.22.0",
+        "https://download.gnome.org/sources/gtksourceview/5.22/gtksourceview-5.22.0.tar.xz",
+        "3ebce33c781e65590a450ecd3ffade480d8e3135b52ee996f1620d6c7dffbbff",
     ),
 )
 

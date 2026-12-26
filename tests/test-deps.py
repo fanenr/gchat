@@ -120,6 +120,66 @@ class NativeSourcesTest(unittest.TestCase):
                 license_file = work / "prefix/share/gchat-licenses" / name / "1/LICENSE"
                 self.assertEqual(license_file.read_text(), name)
 
+    def test_patch_invalidates_package_and_following(self):
+        packages = (
+            ("foo", "1", "https://example/foo.tar.xz", "0"),
+            ("bar", "1", "https://example/bar.tar.xz", "0"),
+            ("baz", "1", "https://example/baz.tar.xz", "0"),
+            ("qux", "1", "https://example/qux.tar.xz", "0"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            patches = Path(tmp) / "patches"
+            patches.mkdir()
+            bar_patch = patches / "bar.patch"
+            bar_patch.write_text("v1\n", encoding="utf-8")
+            built = []
+            patched = []
+
+            def fake_extract(_archive, dest):
+                dest.mkdir(parents=True, exist_ok=True)
+                return dest
+
+            def run_build(fail_on=None):
+                built.clear()
+                patched.clear()
+
+                def build(name, _source, _log):
+                    built.append(name)
+                    if name == fail_on:
+                        raise deps.subprocess.CalledProcessError(1, name)
+
+                def fake_run(cmd, **_kwargs):
+                    patched.append(Path(cmd[-1]).name)
+
+                with patch.object(deps, "PATCHES", patches), \
+                        patch.object(deps, "fetch_all",
+                                     side_effect=lambda pkgs, _dl: {p[0]: Path(p[0]) for p in pkgs}), \
+                        patch.object(deps, "extract", side_effect=fake_extract), \
+                        patch.object(deps, "copy_licenses"), \
+                        patch.object(deps.subprocess, "run", side_effect=fake_run):
+                    deps.build_all(work, packages, build)
+
+            run_build()
+            self.assertEqual(built, ["foo", "bar", "baz", "qux"])
+            self.assertEqual(patched, ["bar.patch"])
+
+            run_build()
+            self.assertEqual(built, [])
+
+            bar_patch.write_text("v2\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                run_build(fail_on="baz")
+            self.assertEqual(built, ["bar", "baz"])
+
+            run_build()
+            self.assertEqual(built, ["baz", "qux"])
+
+            bar_patch.unlink()
+            run_build()
+            self.assertEqual(built, ["bar", "baz", "qux"])
+            self.assertEqual(patched, [])
+
 
 class ParseExpectedSha256Test(unittest.TestCase):
     DIGEST = "a" * 64
