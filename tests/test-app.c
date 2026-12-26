@@ -1297,6 +1297,40 @@ allocate_scroller (int width,
 }
 
 static void
+allocate_input (int width)
+{
+  gtk_widget_allocate (app->input_frame, width, INPUT_MIN_HEIGHT, -1, NULL);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+}
+
+static void
+input_height_reflow (void)
+{
+  if (!setup_ui ())
+    return;
+
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input));
+  g_autofree gchar *text = g_strnfill (160, 'x');
+  gtk_text_buffer_set_text (buffer, text, -1);
+  allocate_input (240);
+  int narrow = app->layout.height_request;
+  allocate_input (1000);
+  g_assert_cmpint (app->layout.height_request, <, narrow);
+  allocate_input (240);
+  g_assert_cmpint (app->layout.height_request, ==, narrow);
+
+  gtk_text_buffer_set_text (buffer, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl", -1);
+  allocate_input (240);
+  g_assert_cmpint (app->layout.height_request, ==, INPUT_MAX_HEIGHT);
+  gtk_text_buffer_set_text (buffer, "", -1);
+  allocate_input (240);
+  g_assert_cmpint (app->layout.height_request, ==, INPUT_MIN_HEIGHT);
+  teardown ();
+}
+
+static void
 context_marker (void)
 {
   if (!setup_ui ())
@@ -4167,6 +4201,7 @@ main (int    argc,
   g_test_add_func ("/app/message-whitespace", message_whitespace);
   g_test_add_func ("/app/new-chat-reuse", new_chat_reuse);
   g_test_add_func ("/app/draft-isolation", draft_isolation);
+  g_test_add_func ("/app/input/height-reflow", input_height_reflow);
   g_test_add_func ("/app/quit-save-failure", quit_save_failure);
   g_test_add_func ("/app/edit-and-fork", edit_and_fork);
   g_test_add_func ("/app/history-search", history_search);

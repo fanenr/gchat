@@ -454,16 +454,13 @@ paragraph_selection (void)
 }
 
 static void
-quote_selection_invalidation (void)
+assert_quote_selection_clears (const gchar *markdown,
+                               int          first_line,
+                               int          end_line)
 {
   GtkWidget *window = NULL;
   GtkWidget *box = window_box_new (&window);
-  md_render (GTK_BOX (box),
-             "如果指 AI Agent，中文可写“智能体”：\n\n"
-             "> 开发了一个智能体（Agent）。\n"
-             "> 构建了一个基于大模型的 Agent。\n"
-             "> 设计并实现了一个 Agent 系统。\n\n"
-             "简历/项目介绍里推荐：");
+  md_render (GTK_BOX (box), markdown);
   gtk_widget_realize (window);
   allocate_box (box, 600, 400);
 
@@ -472,8 +469,11 @@ quote_selection_invalidation (void)
   guint baseline = snapshot_colors (view, FALSE).count;
 
   GtkTextIter start, end;
-  gtk_text_buffer_get_iter_at_line (buffer, &start, 1);
-  gtk_text_buffer_get_iter_at_line (buffer, &end, 4);
+  gtk_text_buffer_get_iter_at_line (buffer, &start, first_line);
+  if (end_line < 0)
+    gtk_text_buffer_get_end_iter (buffer, &end);
+  else
+    gtk_text_buffer_get_iter_at_line (buffer, &end, end_line);
   gtk_text_buffer_select_range (buffer, &end, &start);
   g_assert_cmpuint (snapshot_colors (view, FALSE).count, >, baseline);
 
@@ -482,6 +482,23 @@ quote_selection_invalidation (void)
 
   window_box_destroy (window, box);
   g_assert_cmpuint (md_text_view_count (), ==, 0);
+}
+
+static void
+quote_selection_invalidation (void)
+{
+  assert_quote_selection_clears ("如果指 AI Agent，中文可写“智能体”：\n\n"
+                                 "> 开发了一个智能体（Agent）。\n"
+                                 "> 构建了一个基于大模型的 Agent。\n"
+                                 "> 设计并实现了一个 Agent 系统。\n\n"
+                                 "简历/项目介绍里推荐：", 1, 4);
+
+  /* Only bundled GTK guarantees the fix for a taller preceding line. */
+  if (g_getenv ("GCHAT_TEST_BUNDLED_GTK") != NULL)
+    {
+      assert_quote_selection_clears ("> x\n> x\n# Title\n\n> x\n> x\n> x\n",
+                                     3, -1);
+    }
 }
 
 static void

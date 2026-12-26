@@ -524,14 +524,6 @@ cancel_history_scroll (void)
     }
 }
 
-void
-cancel_history_updates (void)
-{
-  cancel_history_scroll ();
-  g_clear_handle_id (&app->history.reflow_timer, g_source_remove);
-  app->history.reflow_passes_left = 0;
-}
-
 static void
 jump_to_chat_widget (GtkWidget *widget)
 {
@@ -1588,18 +1580,6 @@ prepare_reply_ui (guint    turns,
   gtk_box_append (GTK_BOX (app->reply.body), app->reply.label);
 }
 
-/* GtkTextView measure caches lag behind initial history layout. Repeat the
-   resize at 300 ms intervals while wrapped heights settle. */
-static gboolean
-render_reflow_cb (gpointer data G_GNUC_UNUSED)
-{
-  gtk_widget_queue_resize (app->messages);
-  if (--app->history.reflow_passes_left > 0)
-    return G_SOURCE_CONTINUE;
-  app->history.reflow_timer = 0;
-  return G_SOURCE_REMOVE;
-}
-
 static void
 evict_inactive_chats (Chat *keep)
 {
@@ -1646,7 +1626,6 @@ void
 render_chat (void)
 {
   invalidate_context_cache ();
-  g_clear_handle_id (&app->history.reflow_timer, g_source_remove);
   clear_messages ();
   if (!ensure_chat_loaded (app->chat))
     return;
@@ -1659,10 +1638,4 @@ render_chat (void)
                                     count ? "chat" : "empty");
   update_title ();
   scroll_bottom ();
-  schedule_geometry_sync ();
-  if (count > 0)
-    {
-      app->history.reflow_passes_left = 3;
-      app->history.reflow_timer = g_timeout_add (300, render_reflow_cb, NULL);
-    }
 }

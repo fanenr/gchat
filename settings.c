@@ -477,7 +477,6 @@ refresh_message_fonts (void)
       if (msg->role == MESSAGE_ROLE_USER)
         layout_user_bubble (body, msg->content);
     }
-  schedule_geometry_sync ();
 }
 
 /* Raise contrast in the dark theme: the bubble background and the input box are

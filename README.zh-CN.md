@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **对话**：使用 `deepseek-flash` 或 `deepseek-v4-pro`，选择推理级别（`none`、`low`、`high`、`max`）。推理内容可展开或收起。
+- **对话**：使用 `deepseek-flash` 或 `deepseek-v4-pro`，选择推理级别（`none`、`low`、`high`、`max`）。
 - **联网与图片**：在 `deepseek-flash` 下，可以联网搜索、查看引用来源，也可以从文件或剪贴板添加多张图片。
 - **阅读**：原生 GTK 控件显示 Markdown、表格和带语法高亮的代码块。远程图片默认点击「加载图片」后才下载。图片有说明时，按钮会显示说明。可在「设置 → 常规」中开启自动加载。
 - **会话**：每个会话有独立的草稿和标题。侧栏可搜索、置顶、重命名、复制或删除会话。标题栏的消息导航可搜索提问、跳到历史消息或返回最新消息。
@@ -100,6 +100,8 @@ flatpak run io.github.fanenr.gchat
 ```
 
 安装包使用 Flathub 的 GNOME 运行时，并与原生构建共用[存储](docs/STORAGE.zh-CN.md)路径。
+
+**已知问题：** 如果 GNOME 运行时尚未包含 [GTK 选区修复](docs/DETAILS.zh-CN.md#flatpak)，取消多行文本选区后可能残留高亮。AppImage 已包含修复。
 
 从源码构建 `.flatpak` 安装包时，运行：
 

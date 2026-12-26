@@ -1,0 +1,13 @@
+--- a/gtk/gtkimcontextquartz.c
++++ b/gtk/gtkimcontextquartz.c
+@@ -305,7 +305,9 @@
+                               replace_len);
+       g_clear_pointer (&qc->preedit_str, g_free);
+       g_object_set_data (G_OBJECT (surface), TIC_INSERT_TEXT, NULL);
+-      g_signal_emit_by_name (context, "commit", fixed_str);
++      /* GtkText must drop its cached preedit cursor before inserting
++         the committed text into the now unmarked layout. */
+       g_signal_emit_by_name (context, "preedit-changed");
++      g_signal_emit_by_name (context, "commit", fixed_str);
+ 
+       unsigned int filtered =

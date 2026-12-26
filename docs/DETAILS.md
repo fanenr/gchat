@@ -101,6 +101,8 @@ Streaming and full rendering share the same code card. It hides one final line b
 
 Each session stores a normal draft and an edit draft separately. Editing displays only the history before the selected message. Sending the edit replaces that message and the subsequent history. Sending or cancelling the edit restores the normal draft. Each draft gets its own text buffer so an asynchronous paste affects only the original buffer.
 
+The input box coalesces changes to text, visible width and content height. It measures the text at the allocated width after the current GTK layout pass. The box grows from 92 to 210 logical pixels, then scrolls internally.
+
 Drafts save after 750 ms of inactivity. Switching sessions, sending, closing the window, or quitting saves immediately. If the save fails on close or quit, the window stays open. See [Storage](STORAGE.md#lifecycle-and-transactions) for transaction and attachment cleanup rules.
 
 Startup loads metadata for all sessions and messages only for the active session. Starting a session reuses an untitled, unpinned session with no messages, drafts, attachments, or custom system prompt when one is available.
@@ -111,7 +113,7 @@ Startup loads metadata for all sessions and messages only for the active session
 
 ### Localization
 
-- `gchat` supports English and Simplified Chinese (`system`, `en`, or `zh_CN` in `config.json`, applied on restart).
+- `gchat` supports English and Simplified Chinese. Set `language` in `config.json` to `system`, `en`, or `zh_CN`. Changes take effect on restart.
 - `i18n.c` maps `zh_CN`, `zh_SG`, `zh-Hans`, and generic `zh` to Simplified Chinese. Other locales, including Traditional Chinese, fall back to English.
 - After changing UI strings, refresh the translation catalog:
 
@@ -141,6 +143,8 @@ Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, l
 | [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | Let only the focused input context update the Quartz IME cursor position so the candidate window follows focus changes. |
 | [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | Track button state in event order so GTK does not cancel a fast trackpad or mouse click by reading the release state too early. |
 | [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | Use trackpad deltas at a 1:1 scale. GDK delivers stop events separately to preserve gesture boundaries during event compression. GTK handles inertia. |
+| [`07-fix-text-selection-invalidation.patch`](../packaging/deps/patches/gtk4/07-fix-text-selection-invalidation.patch) | macOS, Linux | Backport [GTK 66a9152a83](https://gitlab.gnome.org/GNOME/gtk/-/commit/66a9152a83bfe6456af0e62441df61b3ea9295df) to invalidate the entire vertical range in the text line cache so clearing a multiline selection leaves no highlight. |
+| [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz notifies widgets that preedit has cleared before committing text so search fields do not insert text using a stale preedit cursor. |
 
 ### macOS app bundle
 
@@ -162,6 +166,8 @@ The script builds and tests `gchat` with `-Dappimage=true`. `appimage.py` follow
 
 The [Flatpak manifest](../packaging/flatpak/io.github.fanenr.gchat.yml) builds against GNOME SDK 51 with `-Dflatpak=true` and prefix `/app`, compiling `md4c` from a checksummed archive. The sandbox allows network access, Wayland/X11 display, desktop portals for file picking and URI opening, and host paths `xdg-data/gchat` and `xdg-config/gchat`. Flatpak and native builds therefore share the same database and configuration.
 
+Flatpak uses GTK from the GNOME runtime, without the patches bundled in the DMG and AppImage. If the runtime lacks the [GTK text line cache fix](https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10778), some text may remain highlighted after clearing a multiline selection.
+
 ### Dependency checks
 
 `packaging/deps/check.py --target shared` checks the common pins once. `--target macos` and `--target appimage` include shared pins and the selected platform's extras. Linux-only entries show `MANUAL` and require manual review. The default `all` also checks the Flatpak manifest (`gnome-runtime` and `md4c`).
@@ -171,6 +177,8 @@ The [Flatpak manifest](../packaging/flatpak/io.github.fanenr.gchat.yml) builds a
 ## Tests
 
 The regression suite in `tests/` runs against temporary directories with no external network access (`meson test -C build --print-errorlogs`, or `xvfb-run -a meson test -C build` when headless). On Apple silicon with GTK 4.22 or later, the icon tests check the dimensions of all ten PNG files and reject empty SVG input.
+
+The DMG and AppImage packagers set `GCHAT_TEST_BUNDLED_GTK=1` during tests to check that clearing a multiline selection after a heading removes all highlighting. This case requires GTK patch `07`.
 
 ## Known limits
 

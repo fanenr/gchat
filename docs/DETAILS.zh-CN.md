@@ -101,6 +101,8 @@
 
 每个会话分别保存普通草稿和编辑草稿。编辑时只显示目标消息之前的历史，发送后才替换该消息及后续内容。发送或取消编辑后，输入框恢复普通草稿。切换草稿时更换文本缓冲区，异步粘贴只作用于原缓冲区。
 
+输入框在文本、可视宽度或内容高度变化后合并测量请求，在 GTK 完成当前布局后按实际宽度重算高度。高度限制为 92 到 210 个逻辑像素，超过上限后在框内滚动。
+
 输入停顿 750 ms 后自动保存。切换会话、发送消息、关闭窗口或退出时立即保存。若保存失败，窗口保持打开。事务和附件清理规则见[存储](STORAGE.zh-CN.md#生命周期与事务)。
 
 启动时只加载所有会话的元数据和当前会话的消息。新建会话会优先复用未命名、未置顶且没有消息、草稿、附件或自定义提示词的空白会话。
@@ -141,6 +143,8 @@
 | [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | 仅允许当前聚焦的输入上下文更新 Quartz 输入法光标位置，避免切换焦点后候选框错位。 |
 | [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | 按事件顺序跟踪按键状态，避免触控板或鼠标快速点击时，GTK 提前读到松开状态而取消点击。 |
 | [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | 按 1:1 使用触控板滚动增量。GDK 单独传递停止事件，避免合并事件时丢失手势边界。GTK 负责惯性滚动。 |
+| [`07-fix-text-selection-invalidation.patch`](../packaging/deps/patches/gtk4/07-fix-text-selection-invalidation.patch) | macOS, Linux | 回移 [GTK 66a9152a83](https://gitlab.gnome.org/GNOME/gtk/-/commit/66a9152a83bfe6456af0e62441df61b3ea9295df)，修正文本行缓存的纵向失效范围，避免取消跨行选区后残留高亮。 |
+| [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz 在提交输入法文本前先通知控件清空预编辑状态，避免搜索框插入文本时仍使用旧的预编辑光标位置。 |
 
 ### macOS 应用包
 
@@ -162,6 +166,8 @@ macOS 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 
 
 [Flatpak 清单](../packaging/flatpak/io.github.fanenr.gchat.yml)基于 GNOME SDK 51 构建，传入 `-Dflatpak=true` 与 `/app` 前缀，并从带校验和的归档编译 `md4c`。沙箱开放网络访问、Wayland/X11 显示、文件选择与链接打开门户，以及宿主机目录 `xdg-data/gchat` 与 `xdg-config/gchat`。因此，Flatpak 版与原生构建共用同一份数据库和配置文件。
 
+Flatpak 使用 GNOME 运行时提供的 GTK，不应用 DMG 和 AppImage 的 GTK 补丁。若运行时尚未包含 [GTK 的文本行缓存修复](https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10778)，取消跨行选区后，部分文字可能仍显示高亮。
+
 ### 依赖版本检查
 
 `packaging/deps/check.py --target shared` 检查共享依赖，每项只检查一次。`--target macos` 和 `--target appimage` 包含共享依赖与所选平台的专用依赖。Linux 专用条目标为 `MANUAL`，需人工检查。默认的 `all` 还会检查 Flatpak 清单（`gnome-runtime` 与 `md4c`）。
@@ -171,6 +177,8 @@ macOS 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 
 ## 测试
 
 `tests/` 下的回归测试在临时目录运行，不访问外部网络（`meson test -C build --print-errorlogs`，无桌面环境使用 `xvfb-run -a meson test -C build`）。在使用 GTK 4.22 或更高版本的 Apple 芯片 Mac 上，图标测试检查全部十个 PNG 文件的尺寸，并验证渲染器拒绝空 SVG 文件。
+
+DMG 和 AppImage 打包脚本在测试时设置 `GCHAT_TEST_BUNDLED_GTK=1`，额外验证标题后的多行选区能否完整清除高亮。此用例依赖 GTK 补丁 `07`。
 
 ## 已知限制
 

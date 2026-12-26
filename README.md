@@ -6,7 +6,7 @@
 
 ## Features
 
-- **Chat**: Choose `deepseek-flash` or `deepseek-v4-pro` and a reasoning level (`none`, `low`, `high`, or `max`). Expand or collapse reasoning as you read.
+- **Chat**: Choose `deepseek-flash` or `deepseek-v4-pro` and a reasoning level (`none`, `low`, `high`, or `max`).
 - **Web search and images**: With `deepseek-flash`, search the web, inspect citations, and attach multiple images from files or the clipboard.
 - **Reading**: Native GTK widgets display Markdown, tables, and syntax-highlighted code. By default, **Load image** shows the image description, if available. Click it to download the remote image. Enable automatic loading in **Settings → General**.
 - **Sessions**: Each session has its own draft and title. Search, pin, rename, duplicate, or delete sessions in the sidebar. Use the header navigator to search your questions, jump to a message, or return to the latest reply.
@@ -100,6 +100,8 @@ flatpak run io.github.fanenr.gchat
 ```
 
 The bundle uses the GNOME runtime from Flathub and shares [Storage](docs/STORAGE.md) paths with native builds.
+
+**Known issue:** If the GNOME runtime lacks the [GTK selection fix](docs/DETAILS.md#flatpak), some text may remain highlighted after you clear a multiline selection. The AppImage includes the fix.
 
 To build a `.flatpak` bundle from source, run:
 

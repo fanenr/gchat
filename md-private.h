@@ -66,11 +66,6 @@ typedef struct
   GHashTable      *link_tags;      /* Owned; maps href to borrowed tag. */
   GtkTextTag      *empty_link_tag; /* Borrowed from the view's buffer. */
   GHashTable      *marker_widths;  /* Owned; caches marker prefix widths. */
-
-  gboolean         had_selection;
-  int              sel_start_line;
-  int              sel_end_line;
-  GtkTextTag      *invalidate_tag; /* Borrowed from the view's buffer. */
 } MdTextViewPrivate;
 
 typedef struct

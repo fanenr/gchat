@@ -1511,6 +1511,7 @@ on_input_content_changed (GtkAdjustment *adj G_GNUC_UNUSED)
 {
   if (app == NULL || app->closing)
     return;
+  queue_input_fit ();
   if (app->scroll.input.follow && caret_at_end ())
     stick_queue_scroll (&app->scroll.input);
 }
@@ -1589,17 +1590,6 @@ restore_input (void)
   refresh_input (FALSE);
 }
 
-static void
-on_frame_width (GObject    *frame G_GNUC_UNUSED,
-                GParamSpec *pspec G_GNUC_UNUSED,
-                gpointer    data G_GNUC_UNUSED)
-{
-  if (app == NULL || app->closing)
-    return;
-  fit_input_height ();
-  schedule_geometry_sync ();
-}
-
 /* ---------- lifecycle ---------- */
 
 static void
@@ -1607,9 +1597,9 @@ cancel_ui_updates (void)
 {
   cancel_search ();
   cancel_request_updates ();
-  cancel_history_updates ();
+  cancel_history_scroll ();
   cancel_scroll_updates ();
-  cancel_input_layout ();
+  g_clear_handle_id (&app->layout.fit_source, g_source_remove);
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
   g_clear_handle_id (&app->focus_source, g_source_remove);
 }
@@ -1660,71 +1650,6 @@ on_shutdown (GApplication *application G_GNUC_UNUSED,
 }
 
 static void
-on_search_preedit (GtkText     *text G_GNUC_UNUSED,
-                   const gchar *preedit,
-                   gpointer     context)
-{
-  g_object_set_data (context, "search-preedit",
-                     GINT_TO_POINTER (preedit != NULL && *preedit));
-}
-
-static gboolean
-sync_search_preedit (GSignalInvocationHint *hint G_GNUC_UNUSED,
-                     guint                  n_values G_GNUC_UNUSED,
-                     const GValue          *values,
-                     gpointer               context)
-{
-  if (g_value_get_object (values) == context &&
-      g_object_get_data (context, "search-preedit") != NULL)
-    {
-      g_autofree gchar *preedit = NULL;
-      gtk_im_context_get_preedit_string (context, &preedit, NULL, NULL);
-      /* macOS can clear the preedit text before the commit, so GtkText must
-         drop the old preedit cursor first. */
-      if (preedit != NULL && !*preedit)
-        g_signal_emit_by_name (context, "preedit-changed");
-    }
-  return TRUE;
-}
-
-static void
-on_search_context_gone (gpointer hook,
-                        GObject *context G_GNUC_UNUSED)
-{
-  g_signal_remove_emission_hook (
-      g_signal_lookup ("commit", GTK_TYPE_IM_CONTEXT), GPOINTER_TO_SIZE (hook));
-}
-
-static void
-connect_search_ime (GtkWidget *search)
-{
-  GtkWidget *text =
-      GTK_WIDGET (gtk_editable_get_delegate (GTK_EDITABLE (search)));
-  g_autoptr (GListModel) controllers = gtk_widget_observe_controllers (text);
-  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
-    {
-      g_autoptr (GObject) controller = g_list_model_get_item (controllers, i);
-      GtkIMContext *context = GTK_IS_EVENT_CONTROLLER_KEY (controller)
-                                  ? gtk_event_controller_key_get_im_context (
-                                        GTK_EVENT_CONTROLLER_KEY (controller))
-                                  : NULL;
-      if (context != NULL)
-        {
-          g_signal_connect (text, "preedit-changed",
-                            G_CALLBACK (on_search_preedit), context);
-          /* The emission hook runs before the GtkText commit handler and dies
-             with the input method context. */
-          gulong hook = g_signal_add_emission_hook (
-              g_signal_lookup ("commit", GTK_TYPE_IM_CONTEXT), 0,
-              sync_search_preedit, context, NULL);
-          g_object_weak_ref (G_OBJECT (context), on_search_context_gone,
-                             GSIZE_TO_POINTER (hook));
-          break;
-        }
-    }
-}
-
-static void
 on_search_changed (GtkSearchEntry *entry G_GNUC_UNUSED,
                    gpointer        data G_GNUC_UNUSED)
 {
@@ -1760,7 +1685,6 @@ build_sidebar (void)
   g_signal_connect (new_row, "clicked", G_CALLBACK (on_new_chat_clicked), NULL);
   g_signal_connect (settings, "clicked", G_CALLBACK (on_settings_clicked),
                     NULL);
-  connect_search_ime (app->search);
   gtk_accessible_update_property (GTK_ACCESSIBLE (app->search),
                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
                                   _ ("Search conversations"), -1);
@@ -1901,7 +1825,6 @@ build_content (void)
 
   g_signal_connect (app->message_nav_list, "row-activated",
                     G_CALLBACK (on_message_nav_activate), NULL);
-  connect_search_ime (app->message_nav_search);
   g_signal_connect (app->message_nav_search, "changed",
                     G_CALLBACK (on_message_nav_search_changed), NULL);
   g_signal_connect (app->message_nav_search, "activate",
@@ -1954,8 +1877,10 @@ build_content (void)
   g_signal_connect (input_adj, "value-changed",
                     G_CALLBACK (on_input_value_changed), NULL);
   connect_input_buffer (gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input)));
-  g_signal_connect (app->input_frame, "notify::width",
-                    G_CALLBACK (on_frame_width), NULL);
+  GtkAdjustment *input_width = gtk_scrolled_window_get_hadjustment (
+      GTK_SCROLLED_WINDOW (app->input_frame));
+  g_signal_connect_swapped (input_width, "notify::page-size",
+                            G_CALLBACK (queue_input_fit), NULL);
 
   gtk_image_set_pixel_size (
       GTK_IMAGE (gtk_button_get_child (GTK_BUTTON (app->send))), 15);

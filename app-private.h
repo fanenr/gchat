@@ -124,14 +124,12 @@ typedef struct
 
 typedef struct
 {
-  guint fit_source, fit_retry_timer;
-  guint sync_frames_left, sync_tick, sync_retry_timer;
+  guint fit_source;
   int   height_request;
 } InputLayout;
 
 typedef struct
 {
-  guint   reflow_timer, reflow_passes_left;
   guint   earlier_load_source, preserve_scroll_source, deferred_jump_tick;
   guint   rendered_from;
   gdouble earlier_anchor_upper, earlier_anchor_value;
@@ -421,7 +419,6 @@ gboolean       stat_image_file         (const gchar *path,
 
 /* selection.c */
 void            cancel_scroll_updates           (void);
-void            cancel_input_layout             (void);
 void            attach_chat_blank_selection     (GtkWidget *viewport,
                                                  GtkWidget *messages);
 gboolean        chat_selection_begin            (ChatSelection   *state,
@@ -440,7 +437,7 @@ void            chat_selection_update           (ChatSelection *state,
                                                  double         x,
                                                  double         y);
 void            clear_widget_selection          (GtkWidget *widget);
-gboolean        fit_input_height                (void);
+void            fit_input_height                (void);
 void            invalidate_chat_gap_targets     (void);
 void            on_chat_bar_enter               (GtkEventControllerMotion *m,
                                                  double                    x,
@@ -452,8 +449,8 @@ void            on_chat_focus_changed           (GtkWindow  *window,
 void            on_content_changed              (GtkAdjustment *adj);
 void            on_value_changed                (GtkAdjustment *adj);
 void            preserve_scroll_position        (void);
+void            queue_input_fit                 (void);
 void            refresh_input                   (gboolean reuse_context);
-void            schedule_geometry_sync          (void);
 void            scroll_bottom                   (void);
 gdouble         stick_bottom                    (Stick *stick);
 void            stick_on_value_changed          (Stick *stick);
@@ -468,7 +465,6 @@ gboolean        widget_blocks_blank_selection   (GtkWidget *picked,
                                                  GtkWidget *viewport);
 
 /* chat-view.c */
-void          cancel_history_updates         (void);
 /* Take ownership of chat by appending it to app->chats. */
 void          activate_new_chat              (Chat *chat);
 guint         bubble_index                   (GtkWidget *bubble);

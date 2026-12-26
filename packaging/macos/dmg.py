@@ -303,7 +303,8 @@ def build_gchat(source, build_dir, env, run_tests):
         stamp_path.write_text(stamp, encoding="utf-8")
     run("meson", "compile", "-C", str(build_dir), env=env)
     if run_tests:
-        run("meson", "test", "-C", str(build_dir), "--print-errorlogs", env=env)
+        run("meson", "test", "-C", str(build_dir), "--print-errorlogs",
+            env=dict(env, GCHAT_TEST_BUNDLED_GTK="1"))
     binary = build_dir / "gchat"
     info = build_dir / "gchat-Info.plist"
     catalogs = sorted((build_dir / "po").glob("*/LC_MESSAGES/*.mo"))

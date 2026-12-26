@@ -1117,20 +1117,18 @@ on_chat_focus_changed (GtkWindow  *window,
   gtk_viewport_scroll_to (GTK_VIEWPORT (viewport), focus, NULL);
 }
 
-/* The card grows with its content and scrolls internally at the limit.
-   Return TRUE when the requested height changed. */
-gboolean
+/* The card grows with its content and scrolls internally at the limit. */
+void
 fit_input_height (void)
 {
   int target = INPUT_MIN_HEIGHT;
   if (gtk_text_buffer_get_char_count (
           gtk_text_view_get_buffer (GTK_TEXT_VIEW (app->input))) > 0)
     {
-      /* The text area has 14px margins on both sides; measure the real usable
-         width, or the line count is underestimated. */
-      int width = gtk_widget_get_width (app->input_frame) - 28;
+      /* GTK subtracts the text view's margins from the supplied width. */
+      int width = gtk_widget_get_width (app->input_frame);
       if (width <= 0)
-        return FALSE;
+        return;
 
       int min = 0, natural = 0;
       gtk_widget_measure (app->input, GTK_ORIENTATION_VERTICAL, width, &min,
@@ -1142,10 +1140,9 @@ fit_input_height (void)
     }
 
   if (app->layout.height_request == target)
-    return FALSE;
+    return;
   app->layout.height_request = target;
   gtk_widget_set_size_request (app->input_frame, -1, target);
-  return TRUE;
 }
 
 void
@@ -1162,109 +1159,20 @@ update_send_state (void)
     gtk_widget_set_visible (app->placeholder, !has_text && !app->preedit);
 }
 
-/* With the EXTERNAL policy, GtkScrolledWindow sometimes does not update
-   page-size: the computed max is larger than the real one, so the view scrolls
-   past the end (blank space below, or a list that does not scroll further).
-   After a geometry change, correct it over several frames and pull the
-   page-size of both scrolled areas back to the real visible height. */
-static void
-sync_one_scroller (Stick *stick,
-                   int    viewport)
-{
-  GtkAdjustment *adj = stick->adj;
-  if (viewport <= 0 ||
-      ABS (gtk_adjustment_get_page_size (adj) - viewport) < 0.5)
-    {
-      return;
-    }
-  stick->setting = TRUE;
-  gtk_adjustment_set_page_size (adj, viewport);
-  gdouble bottom = stick_bottom (stick);
-  if (bottom > 0 && gtk_adjustment_get_value (adj) > bottom)
-    gtk_adjustment_set_value (adj, bottom);
-  stick->setting = FALSE;
-}
-
-/* Correct page-size and invalidate the whole message area subtree once: a
-   taller input box changes the message area height, but the measure caches of
-   the text views inside do not invalidate by themselves. The last message then
-   stays measured at its old size, which shows as missing content and a bottom
-   that cannot be reached, until the next input triggers a new layout. */
-static void
-sync_geometry_now (void)
-{
-  sync_one_scroller (&app->scroll.input, gtk_widget_get_height (app->input));
-  sync_one_scroller (&app->scroll.chat, gtk_widget_get_height (app->scroller));
-
-  for (GtkWidget *msg = gtk_widget_get_first_child (app->messages); msg != NULL;
-       msg = gtk_widget_get_next_sibling (msg))
-    {
-      gtk_widget_queue_resize (msg);
-    }
-  gtk_widget_queue_resize (GTK_WIDGET (app->messages));
-  gtk_widget_queue_draw (app->scroller);
-}
-
-static gboolean
-geometry_sync_tick (GtkWidget     *widget G_GNUC_UNUSED,
-                    GdkFrameClock *clock G_GNUC_UNUSED,
-                    gpointer       data G_GNUC_UNUSED)
-{
-  sync_geometry_now ();
-
-  if (--app->layout.sync_frames_left)
-    return G_SOURCE_CONTINUE;
-  app->layout.sync_tick = 0;
-  return G_SOURCE_REMOVE;
-}
-
-static gboolean
-geometry_sync_retry_cb (gpointer data G_GNUC_UNUSED)
-{
-  app->layout.sync_retry_timer = 0;
-  sync_geometry_now ();
-  return G_SOURCE_REMOVE;
-}
-
-void
-schedule_geometry_sync (void)
-{
-  if (app == NULL || app->closing)
-    return;
-  /* Keep a delayed fallback pass in case GTK finishes laying out after the
-     three immediate frame ticks. */
-  g_clear_handle_id (&app->layout.sync_retry_timer, g_source_remove);
-  app->layout.sync_retry_timer =
-      g_timeout_add (250, geometry_sync_retry_cb, NULL);
-
-  if (app->layout.sync_tick != 0)
-    return;
-  app->layout.sync_frames_left = 3;
-  app->layout.sync_tick =
-      gtk_widget_add_tick_callback (app->input, geometry_sync_tick, NULL, NULL);
-}
-
-static gboolean
-fit_input_height_retry (gpointer data G_GNUC_UNUSED)
-{
-  app->layout.fit_retry_timer = 0;
-  if (fit_input_height ())
-    schedule_geometry_sync ();
-  return G_SOURCE_REMOVE;
-}
-
-/* Multi-line pastes can leave GtkTextView reporting its previous height.
-   Measure once at idle and once more after layout settles. */
 static gboolean
 fit_input_height_idle (gpointer data G_GNUC_UNUSED)
 {
   app->layout.fit_source = 0;
-  if (fit_input_height ())
-    schedule_geometry_sync ();
-  g_clear_handle_id (&app->layout.fit_retry_timer, g_source_remove);
-  app->layout.fit_retry_timer =
-      g_timeout_add (120, fit_input_height_retry, NULL);
+  fit_input_height ();
   return G_SOURCE_REMOVE;
+}
+
+/* Coalesce buffer and adjustment changes outside GTK's allocation pass. */
+void
+queue_input_fit (void)
+{
+  if (app != NULL && !app->closing && !app->layout.fit_source)
+    app->layout.fit_source = g_idle_add (fit_input_height_idle, NULL);
 }
 
 void
@@ -1274,19 +1182,5 @@ refresh_input (gboolean reuse_context)
     return;
   update_send_state ();
   update_context_display (reuse_context);
-  if (!app->layout.fit_source)
-    app->layout.fit_source = g_idle_add (fit_input_height_idle, NULL);
-}
-
-void
-cancel_input_layout (void)
-{
-  InputLayout *layout = &app->layout;
-  g_clear_handle_id (&layout->fit_source, g_source_remove);
-  g_clear_handle_id (&layout->fit_retry_timer, g_source_remove);
-  g_clear_handle_id (&layout->sync_retry_timer, g_source_remove);
-  if (layout->sync_tick != 0 && app->input != NULL)
-    gtk_widget_remove_tick_callback (app->input, layout->sync_tick);
-  layout->sync_tick = 0;
-  layout->sync_frames_left = 0;
+  queue_input_fit ();
 }

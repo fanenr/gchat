@@ -1055,57 +1055,6 @@ md_text_view_class_init (MdTextViewClass *klass)
 }
 
 static void
-on_selection_mark_set (GtkTextBuffer     *buffer,
-                       const GtkTextIter *location G_GNUC_UNUSED,
-                       GtkTextMark       *mark,
-                       MdTextView        *view)
-{
-  if (mark != gtk_text_buffer_get_insert (buffer) &&
-      mark != gtk_text_buffer_get_selection_bound (buffer))
-    {
-      return;
-    }
-
-  MdTextViewPrivate *priv = md_text_view_get_instance_private (view);
-  GtkTextIter start, end;
-  gboolean has_selection =
-      gtk_text_buffer_get_selection_bounds (buffer, &start, &end);
-  int cur_start = has_selection ? gtk_text_iter_get_line (&start) : 0;
-  int cur_end = has_selection ? gtk_text_iter_get_line (&end) : 0;
-
-  /* Invalidate deselected lines via a size-affecting tag because GTK's
-     y-range cache invalidation can stop early when a taller paragraph precedes
-     a shorter line, leaving stale selection render nodes on middle lines. */
-  if (priv->had_selection && priv->sel_end_line > priv->sel_start_line &&
-      (!has_selection || cur_start > priv->sel_start_line ||
-       cur_end < priv->sel_end_line))
-    {
-      int max_line = gtk_text_buffer_get_line_count (buffer) - 1;
-      int from_line = CLAMP (priv->sel_start_line, 0, max_line);
-      int to_line = CLAMP (priv->sel_end_line, 0, max_line);
-      GtkTextIter inv_start, inv_end;
-      gtk_text_buffer_get_iter_at_line (buffer, &inv_start, from_line);
-      gtk_text_buffer_get_iter_at_line (buffer, &inv_end, to_line);
-      if (!gtk_text_iter_ends_line (&inv_end))
-        gtk_text_iter_forward_to_line_end (&inv_end);
-      if (!gtk_text_iter_equal (&inv_start, &inv_end))
-        {
-          if (priv->invalidate_tag == NULL)
-            {
-              priv->invalidate_tag = gtk_text_buffer_create_tag (
-                  buffer, NULL, "pixels-above-lines", 0, NULL);
-            }
-          gtk_text_buffer_remove_tag (buffer, priv->invalidate_tag, &inv_start,
-                                      &inv_end);
-        }
-    }
-
-  priv->had_selection = has_selection;
-  priv->sel_start_line = cur_start;
-  priv->sel_end_line = cur_end;
-}
-
-static void
 md_text_view_init (MdTextView *view)
 {
   /* Observe the drag without competing with GTK's selection gesture. */
@@ -1118,10 +1067,6 @@ md_text_view_init (MdTextView *view)
   g_signal_connect (motion, "motion", G_CALLBACK (on_link_motion), view);
   g_signal_connect (motion, "leave", G_CALLBACK (on_link_leave), view);
   gtk_widget_add_controller (GTK_WIDGET (view), motion);
-
-  g_signal_connect_object (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)),
-                           "mark-set", G_CALLBACK (on_selection_mark_set), view,
-                           0);
 
   g_signal_connect (view, "extend-selection", G_CALLBACK (on_extend_selection),
                     NULL);

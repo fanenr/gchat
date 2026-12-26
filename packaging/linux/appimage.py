@@ -130,7 +130,8 @@ def build_gchat(build, app, env, jobs):
         setup.append('--reconfigure')
     subprocess.run(setup, check=True, env=env)
     subprocess.run(['meson', 'compile', '-C', build, '-j', str(jobs)], check=True, env=env)
-    subprocess.run(['meson', 'test', '-C', build, '--print-errorlogs'], check=True, env=env)
+    subprocess.run(['meson', 'test', '-C', build, '--print-errorlogs'], check=True,
+                   env=dict(env, GCHAT_TEST_BUNDLED_GTK='1'))
     subprocess.run(['meson', 'install', '-C', build, '--destdir', app], check=True, env=env)
     info = subprocess.check_output(['meson', 'introspect', build, '--projectinfo'], env=env)
     return json.loads(info)['version']
