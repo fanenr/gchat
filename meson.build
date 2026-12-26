@@ -158,8 +158,13 @@ i18n_tests = executable('test-i18n', 'tests/test-i18n.c',
   install: false,
 )
 test('store', store_tests, protocol: 'tap')
-test('app', app_tests, protocol: 'tap', env: ['LANGUAGE=en'])
-test('markdown', md_tests, protocol: 'tap')
+test('app', app_tests, protocol: 'tap', env: [
+  'LANGUAGE=en',
+  'GTK_IM_MODULE=gtk-im-context-simple',
+])
+test('markdown', md_tests, protocol: 'tap', env: [
+  'GTK_IM_MODULE=gtk-im-context-simple',
+])
 test('i18n', i18n_tests, protocol: 'tap')
 test('translations', find_program('msgfmt'), args: [
   '--check', '--check-format', '-o', meson.current_build_dir() / 'test-zh_CN.mo',
