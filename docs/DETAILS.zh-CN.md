@@ -127,6 +127,8 @@
 
 `packaging/deps/manifest.py` 记录名称、版本、下载地址和 SHA256 校验和。`packaging/deps/options.py` 为共享源码指定构建系统与公共编译选项。两个平台分别维护工具链、构建顺序、安装前缀和平台专用选项。DMG 额外需要 gettext 和 CA 证书包。AppImage 还需要 Linux 桌面库，并自行构建部分 macOS 由系统提供的库。
 
+DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52) 和 [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e) 的完整提交号与归档校验和。GTK 快照已包含文本选区、工具提示和 macOS 剪贴板刷新修复。两个平台从源码构建 LibSass 和 `sassc`，将 GTK 主题从 SCSS 编译为 CSS。安装包运行时不需要这些工具。
+
 两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
 
 `packaging/deps/` 默认将源码归档下载到 `.cache/deps/downloads/` 并校验。它解压源码、按文件名顺序应用 `packaging/deps/patches/<包名>/*.patch`、按平台指定的顺序执行编译配方，并收集许可证。每项依赖在构建和许可证收集均成功后才写入包含其版本校验、补丁文件名及内容的完成标记。构建中断后，从首个未完成的依赖继续。新增、修改或删除某个包的补丁时，仅在现有前缀中重编该包及其构建顺序上的后续包。两个平台只共享源码归档，不共享编译产物。
@@ -143,9 +145,9 @@
 | [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | 仅允许当前聚焦的输入上下文更新 Quartz 输入法光标位置，避免切换焦点后候选框错位。 |
 | [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | 按事件顺序跟踪按键状态，避免触控板或鼠标快速点击时，GTK 提前读到松开状态而取消点击。 |
 | [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | 按 1:1 使用触控板滚动增量。GDK 单独传递停止事件，避免合并事件时丢失手势边界。GTK 负责惯性滚动。 |
-| [`07-fix-text-selection-invalidation.patch`](../packaging/deps/patches/gtk4/07-fix-text-selection-invalidation.patch) | macOS, Linux | 回移 [GTK 66a9152a83](https://gitlab.gnome.org/GNOME/gtk/-/commit/66a9152a83bfe6456af0e62441df61b3ea9295df)，修正文本行缓存的纵向失效范围，避免取消跨行选区后残留高亮。 |
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz 在提交输入法文本前先通知控件清空预编辑状态，避免搜索框插入文本时仍使用旧的预编辑光标位置。 |
-| [`09-macos-fix-tooltip-clipping.patch`](../packaging/deps/patches/gtk4/09-macos-fix-tooltip-clipping.patch) | macOS | 回移 [GTK 07cf73a536](https://gitlab.gnome.org/GNOME/gtk/-/commit/07cf73a5369d96b3ea6c42571dee385351c3804f)。当 AppKit 通过 `setBounds:` 改变图层尺寸时，GDK 重新布局图块，避免工具提示被裁剪。 |
+| [`10-fix-gl-staging-buffer.patch`](../packaging/deps/patches/gtk4/10-fix-gl-staging-buffer.patch) | macOS, Linux | 仅在缓冲区有有效的 OpenGL 目标时调用绑定和分配函数，避免 CPU 暂存缓冲区触发 `GL_INVALID_ENUM` 并导致黑屏。 |
+| [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | 移除 `currentColor` 构造函数的 `G_GNUC_PURE` 标注，防止 LTO 优化掉引用计数递增操作，导致切换主题时错误释放共享颜色对象。 |
 
 ### macOS 应用包
 
@@ -173,13 +175,15 @@ Flatpak 使用 GNOME 运行时提供的 GTK，不应用 DMG 和 AppImage 的 GTK
 
 `packaging/deps/check.py --target shared` 检查共享依赖，每项只检查一次。`--target macos` 和 `--target appimage` 包含共享依赖与所选平台的专用依赖。Linux 专用条目标为 `MANUAL`，需人工检查。默认的 `all` 还会检查 Flatpak 清单（`gnome-runtime` 与 `md4c`）。
 
+固定到提交的 GTK 和 Pango 显示为 `PINNED`，不参与自动更新。运行 `python3 packaging/deps/check.py --package gtk4 pango --include-mainline`，通过 Git 查询最新稳定标签和 `main` 的提交号。升级时手动更新清单中的版本、提交归档 URL 和 SHA256，并核对补丁是否仍需保留。
+
 `--update` 将新归档下载到 `.cache/deps/downloads/`，核对上游发布的校验和（如有），再更新清单。更新共享条目会同时影响两个原生安装包。用 `--dry-run` 预览变更。脚本默认跟踪稳定分支，使用 `--include-mainline` 和 `--include-runtime` 可分别允许跨主线和 Flatpak 运行时升级。
 
 ## 测试
 
 `tests/` 下的回归测试在临时目录运行，不访问外部网络（`meson test -C build --print-errorlogs`，无桌面环境使用 `xvfb-run -a meson test -C build`）。在使用 GTK 4.22 或更高版本的 Apple 芯片 Mac 上，图标测试检查全部十个 PNG 文件的尺寸，并验证渲染器拒绝空 SVG 文件。
 
-DMG 和 AppImage 打包脚本在测试时设置 `GCHAT_TEST_BUNDLED_GTK=1`，额外验证标题后的多行选区能否完整清除高亮。此用例依赖 GTK 补丁 `07`。
+DMG 和 AppImage 打包脚本在测试时设置 `GCHAT_TEST_BUNDLED_GTK=1`，额外验证标题后的多行选区能否完整清除高亮。
 
 ## 已知限制
 

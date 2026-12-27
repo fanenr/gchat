@@ -10,6 +10,7 @@ import dataclasses
 import http.client
 import json
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -382,7 +383,7 @@ NATIVE_CHECKERS: dict[str, Callable[[str, bool], UpstreamInfo]] = {
         "https://github.com/harfbuzz/harfbuzz/releases/download/"
         "{version}/harfbuzz-{version}.tar.xz",
     ),
-    "pango": check_gnome("pango", even_minor=True, major=1, minor_lt=90),
+    "pango": check_gnome("pango", even_minor=False, major=1, minor_lt=90),
     "jpeg-turbo": check_github(
         "libjpeg-turbo/libjpeg-turbo",
         r"(\d+\.\d+\.\d+(?:\.\d+)?)",
@@ -398,6 +399,14 @@ NATIVE_CHECKERS: dict[str, Callable[[str, bool], UpstreamInfo]] = {
         even_minor=True,
     ),
     "libepoxy": check_gnome("libepoxy", even_minor=False),
+    "libsass": check_github(
+        "sass/libsass", r"(\d+\.\d+\.\d+)",
+        "https://github.com/sass/libsass/archive/refs/tags/{version}.tar.gz",
+    ),
+    "sassc": check_github(
+        "sass/sassc", r"(\d+\.\d+\.\d+)",
+        "https://github.com/sass/sassc/archive/refs/tags/{version}.tar.gz",
+    ),
     "gtk4": check_gnome("gtk", even_minor=True, major=4),
     "libadwaita": check_gnome("libadwaita", even_minor=False, major=1),
     "gtksourceview5": check_gnome("gtksourceview", even_minor=True, major=5),
@@ -519,11 +528,52 @@ def build_jobs(target: str, packages: set[str]) -> list[tuple[CheckResult, Optio
     return jobs
 
 
+def check_snapshot(item: CheckResult, repo: str, include_mainline: bool) -> CheckResult:
+    item.status = "PINNED"
+    item.updatable = False
+    item.note = "Fixed commit; use --include-mainline to compare upstream"
+    if not include_mainline:
+        return item
+
+    try:
+        refs = subprocess.check_output(
+            ["git", "ls-remote", "--refs", repo + ".git", "refs/heads/main", "refs/tags/*"],
+            text=True, timeout=HTTP_TIMEOUT, stderr=subprocess.PIPE,
+        )
+        main = None
+        stable = []
+        for line in refs.splitlines():
+            sha, ref = line.split()
+            if ref == "refs/heads/main":
+                main = sha
+            match = re.fullmatch(r"refs/tags/(\d+\.\d+\.\d+)", ref)
+            if not match:
+                continue
+            version = match.group(1)
+            major, minor, _ = parse_version(version)
+            if major == parse_version(item.current)[0] and (
+                minor % 2 == 0 if item.name == "gtk4" else minor < 90
+            ):
+                stable.append(version)
+        if not main or not stable:
+            raise ValueError(f"Missing main branch or stable tags in {repo}")
+        item.latest = max(stable, key=parse_version)
+        item.note = f"Latest stable shown; main: {main[:10]}; manual update only"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        item.status = "ERROR"
+        item.error = str(exc)
+    return item
+
+
 def run_check(
     item: CheckResult,
     checker: Optional[Callable[[str, bool], UpstreamInfo]],
     include_mainline: bool,
 ) -> CheckResult:
+    snapshot = re.fullmatch(r"(https://github.com/GNOME/(?:gtk|pango))/archive/[0-9a-f]{40}\.tar\.gz",
+                            item.current_url or "")
+    if snapshot:
+        return check_snapshot(item, snapshot.group(1), include_mainline)
     if checker is None:
         if item.target == "appimage":
             item.status = "MANUAL"
@@ -633,6 +683,8 @@ def update_manifest(path: Path, updates: list[tuple[CheckResult, str]], dry_run:
     new_text = text
 
     for item, new_sha in updates:
+        if not item.updatable:
+            raise ValueError(f"Cannot automatically update {item.name}")
         pattern = re.compile(
             r'(\(\s*"'
             + re.escape(item.name)
@@ -742,8 +794,9 @@ def print_table(results: list[CheckResult], outdated_only: bool) -> None:
     updates = sum(1 for r in results if r.status == "UPDATE")
     errors = sum(1 for r in results if r.status == "ERROR")
     manual = sum(1 for r in results if r.status == "MANUAL")
-    print(f"\n{total} item(s): {total - updates - errors - manual} ok, "
-          f"{updates} update(s), {errors} error(s), {manual} manual.")
+    pinned = sum(1 for r in results if r.status == "PINNED")
+    print(f"\n{total} item(s): {total - updates - errors - manual - pinned} ok, "
+          f"{updates} update(s), {errors} error(s), {manual} manual, {pinned} pinned.")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -787,7 +840,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--include-mainline",
         action="store_true",
-        help="Track latest mainline branch for LTS-pinned packages (e.g. OpenSSL)",
+        help="Compare pinned snapshots with stable tags and main via Git; track mainline for LTS packages",
     )
     parser.add_argument(
         "--include-runtime",

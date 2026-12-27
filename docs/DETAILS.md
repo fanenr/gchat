@@ -127,6 +127,8 @@ Startup loads metadata for all sessions and messages only for the active session
 
 `packaging/deps/manifest.py` records names, versions, URLs and SHA256 digests. `packaging/deps/options.py` defines the build system and common options for each shared source. Each platform supplies its toolchain, build order, installation prefix and platform-specific options. The DMG also needs gettext and a CA bundle. The AppImage adds Linux desktop libraries and builds several libraries that macOS supplies.
 
+The DMG and AppImage pin [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52) and [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e) by full commit ID and archive checksum. The GTK snapshot includes fixes for selection highlighting, tooltip clipping and macOS clipboard refresh. Both platforms build LibSass and `sassc` from source to compile GTK theme SCSS to CSS. The packages do not need these tools at runtime.
+
 Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API. Changes to shared options invalidate both runtime caches.
 
 `packaging/deps/` downloads and verifies archives in `.cache/deps/downloads/` by default. It extracts sources, applies `packaging/deps/patches/<package>/*.patch` in filename order, runs each platform’s recipes in order and collects licenses. A package is marked complete with a stamp of its pin, patch filenames and contents only after its build and license collection succeed. An interrupted build resumes with the first incomplete package. Adding, editing or removing a package patch rebuilds only that package and the packages after it in build order. The two platforms share source archives, not compiled libraries.
@@ -143,9 +145,9 @@ Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, l
 | [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | Let only the focused input context update the Quartz IME cursor position so the candidate window follows focus changes. |
 | [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | Track button state in event order so GTK does not cancel a fast trackpad or mouse click by reading the release state too early. |
 | [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | Use trackpad deltas at a 1:1 scale. GDK delivers stop events separately to preserve gesture boundaries during event compression. GTK handles inertia. |
-| [`07-fix-text-selection-invalidation.patch`](../packaging/deps/patches/gtk4/07-fix-text-selection-invalidation.patch) | macOS, Linux | Backport [GTK 66a9152a83](https://gitlab.gnome.org/GNOME/gtk/-/commit/66a9152a83bfe6456af0e62441df61b3ea9295df) to invalidate the entire vertical range in the text line cache so clearing a multiline selection leaves no highlight. |
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz notifies widgets that preedit has cleared before committing text so search fields do not insert text using a stale preedit cursor. |
-| [`09-macos-fix-tooltip-clipping.patch`](../packaging/deps/patches/gtk4/09-macos-fix-tooltip-clipping.patch) | macOS | Backport [GTK 07cf73a536](https://gitlab.gnome.org/GNOME/gtk/-/commit/07cf73a5369d96b3ea6c42571dee385351c3804f). GDK lays out tiles again when AppKit resizes a layer through `setBounds:` so tooltips are not clipped. |
+| [`10-fix-gl-staging-buffer.patch`](../packaging/deps/patches/gtk4/10-fix-gl-staging-buffer.patch) | macOS, Linux | Skip GL binding and allocation for CPU-only staging buffers. Passing target zero raises `GL_INVALID_ENUM` and can leave the window black. |
+| [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | Remove `G_GNUC_PURE` from the `currentColor` constructor so LTO preserves the reference count increment and theme switches do not free the shared color. |
 
 ### macOS app bundle
 
@@ -173,13 +175,15 @@ Flatpak uses GTK from the GNOME runtime, without the patches bundled in the DMG 
 
 `packaging/deps/check.py --target shared` checks the common pins once. `--target macos` and `--target appimage` include shared pins and the selected platform's extras. Linux-only entries show `MANUAL` and require manual review. The default `all` also checks the Flatpak manifest (`gnome-runtime` and `md4c`).
 
+GTK and Pango commit snapshots show as `PINNED` and never update automatically. Run `python3 packaging/deps/check.py --package gtk4 pango --include-mainline` to query the latest stable tags and `main` commits via Git. To upgrade, edit each version, commit archive URL and SHA256 in the manifest and review which patches are still needed.
+
 `--update` downloads new archives into `.cache/deps/downloads/`, verifies upstream checksums when published and updates the manifests. A shared update affects both native builds. Use `--dry-run` to preview changes. The checker tracks stable branches by default. `--include-mainline` and `--include-runtime` opt into cross-series and Flatpak runtime upgrades.
 
 ## Tests
 
 The regression suite in `tests/` runs against temporary directories with no external network access (`meson test -C build --print-errorlogs`, or `xvfb-run -a meson test -C build` when headless). On Apple silicon with GTK 4.22 or later, the icon tests check the dimensions of all ten PNG files and reject empty SVG input.
 
-The DMG and AppImage packagers set `GCHAT_TEST_BUNDLED_GTK=1` during tests to check that clearing a multiline selection after a heading removes all highlighting. This case requires GTK patch `07`.
+The DMG and AppImage packagers set `GCHAT_TEST_BUNDLED_GTK=1` during tests to check that clearing a multiline selection after a heading removes all highlighting.
 
 ## Known limits
 

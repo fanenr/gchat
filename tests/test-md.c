@@ -475,9 +475,12 @@ assert_quote_selection_clears (const gchar *markdown,
   else
     gtk_text_buffer_get_iter_at_line (buffer, &end, end_line);
   gtk_text_buffer_select_range (buffer, &end, &start);
+  /* GTK validates visible text during allocation, before snapshot. */
+  allocate_box (box, 600, 400);
   g_assert_cmpuint (snapshot_colors (view, FALSE).count, >, baseline);
 
   gtk_text_buffer_place_cursor (buffer, &start);
+  allocate_box (box, 600, 400);
   g_assert_cmpuint (snapshot_colors (view, FALSE).count, ==, baseline);
 
   window_box_destroy (window, box);

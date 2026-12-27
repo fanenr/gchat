@@ -13,4 +13,4 @@
 +#endif
  }
  
- static const GskGpuCachedClass GSK_GL_PIPELINE_CLASS =
+ static guint

@@ -53,6 +53,8 @@ SHARED = {
         "-Dintrospection=disabled", "-Dgtk_doc=false",
     ),
     "libepoxy": ("meson", "-Dtests=false", "-Ddocs=false"),
+    "libsass": ("sass",),
+    "sassc": ("sass",),
     "gtk4": (
         "meson", "-Db_lto=true", "-Dbroadway-backend=false", "-Dmedia-gstreamer=disabled",
         "-Dprint-cups=disabled", "-Dvulkan=disabled", "-Dintrospection=disabled",

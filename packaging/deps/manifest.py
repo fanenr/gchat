@@ -57,9 +57,9 @@ SHARED = (
     ),
     (
         "pango",
-        "1.58.3",
-        "https://download.gnome.org/sources/pango/1.58/pango-1.58.3.tar.xz",
-        "bab2411e28bfa926997be9846761ca67f6eb333f57d3bd6ef27fc576f9a38aac",
+        "1.59.0",
+        "https://github.com/GNOME/pango/archive/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e.tar.gz",
+        "3bbe22a6c85a6d56fcdcf2a9ca04b36ff160808dc81ccc7754d115e791068e1e",
     ),
     (
         "jpeg-turbo",
@@ -139,11 +139,24 @@ SHARED = (
         "https://icon-theme.freedesktop.org/releases/hicolor-icon-theme-0.18.tar.xz",
         "db0e50a80aa3bf64bb45cbca5cf9f75efd9348cf2ac690b907435238c3cf81d7",
     ),
+    # GTK snapshots ship SCSS instead of precompiled theme resources.
+    (
+        "libsass",
+        "3.6.6",
+        "https://github.com/sass/libsass/archive/refs/tags/3.6.6.tar.gz",
+        "11f0bb3709a4f20285507419d7618f3877a425c0131ea8df40fe6196129df15d",
+    ),
+    (
+        "sassc",
+        "3.6.2",
+        "https://github.com/sass/sassc/archive/refs/tags/3.6.2.tar.gz",
+        "608dc9002b45a91d11ed59e352469ecc05e4f58fc1259fc9a9f5b8f0f8348a03",
+    ),
     (
         "gtk4",
-        "4.24.2",
-        "https://download.gnome.org/sources/gtk/4.24/gtk-4.24.2.tar.xz",
-        "05561abc25d1b1400136bf79ab68830cb4b053d1922ae97e551b3f19755bf3cb",
+        "4.25.2-g9fae511e77",
+        "https://github.com/GNOME/gtk/archive/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52.tar.gz",
+        "ac254c37854917102ab61a04e36844151016e5d6b5c25df98b676e58782710aa",
     ),
     (
         "libadwaita",

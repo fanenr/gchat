@@ -68,6 +68,8 @@ RECIPES = {
     'gdk-pixbuf': SHARED['gdk-pixbuf'],
     'hicolor-icon-theme': SHARED['hicolor-icon-theme'],
     'adwaita-icon-theme': SHARED['adwaita-icon-theme'],
+    'libsass': SHARED['libsass'],
+    'sassc': SHARED['sassc'],
     'gtk4': (
         *SHARED['gtk4'], '-Db_lto_threads=5',
         '-Dx11-backend=true', '-Dwayland-backend=true', '-Dprint-cpdb=disabled',
@@ -140,7 +142,9 @@ def build_package(name, src, prefix, sdk, env, jobs, log):
 
     dest = f'--prefix={prefix}'
     parallel = f'-j{jobs}'
-    if system == 'meson':
+    if system == 'sass':
+        deps.build_sass_tool(name, prefix, env, jobs, run)
+    elif system == 'meson':
         # GTK selects release checks from Meson's optimization level. Keep 's';
         # GCC takes the final -Oz from CFLAGS/CXXFLAGS after Meson's -Os.
         run('meson', 'setup', 'b', dest, '--libdir=lib', '--wrap-mode=nodownload',

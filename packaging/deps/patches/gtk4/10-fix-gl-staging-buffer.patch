@@ -1,0 +1,19 @@
+--- a/gsk/gpu/gskglbuffer.c
++++ b/gsk/gpu/gskglbuffer.c
+@@ -203,9 +203,14 @@
+   self = g_object_new (GSK_TYPE_GL_COPIED_BUFFER, NULL);
+ 
+   gsk_gl_buffer_setup (self, target, size);
+-  gsk_gl_buffer_bind (self);
+ 
+-  glBufferData (target, size, NULL, GL_STATIC_DRAW);
++  /* Staging buffers use CPU memory only. Zero is not a GL buffer target. */
++  if (target != 0)
++    {
++      gsk_gl_buffer_bind (self);
++      glBufferData (target, size, NULL, GL_STATIC_DRAW);
++    }
++
+   self->data = malloc (size);
+ 
+   return GSK_GPU_BUFFER (self);

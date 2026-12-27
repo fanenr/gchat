@@ -101,6 +101,19 @@ def copy_licenses(src_dir, prefix, name, version):
                     shutil.copyfile(item, sub_dest / item.name)
 
 
+def build_sass_tool(name, prefix, env, jobs, run):
+    """Build the host theme compiler without a runtime libsass dependency."""
+    version = next(pin[1] for pin in manifest.SHARED if pin[0] == name)
+    if name == "libsass":
+        run("make", f"-j{jobs}", "BUILD=static", f"LIBSASS_VERSION={version}",
+            f"PREFIX={prefix}", "install-static", "install-headers")
+    else:
+        run(env["CC"], f"-I{prefix}/include", f'-DSASSC_VERSION="{version}"',
+            "-c", "sassc.c", "-o", "sassc.o")
+        run(env["CXX"], "sassc.o", prefix / "lib/libsass.a", "-ldl",
+            "-o", prefix / "bin/sassc")
+
+
 def runtime_key(packages, *recipe_files):
     """Identify the target's pins, build rules and toolchain inputs."""
     digest = hashlib.sha256(repr((packages, options.SHARED)).encode())

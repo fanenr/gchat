@@ -160,7 +160,9 @@ def build_package(name, src, prefix, target, env, jobs, log):
         # Clang reports declarations in SDK headers under -Werror=declaration-after-statement.
         env = dict(env, CFLAGS=env["CFLAGS"] + " -Wno-error=declaration-after-statement")
 
-    if system == "meson":
+    if system == "sass":
+        deps.build_sass_tool(name, prefix, env, jobs, run)
+    elif system == "meson":
         run("meson", "setup", "b", dest, "--libdir=lib", "--buildtype=release",
             "--default-library=shared", "--wrap-mode=nodownload", *options)
         run("meson", "compile", "-C", "b", "-j", str(jobs))

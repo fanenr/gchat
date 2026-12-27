@@ -59,10 +59,33 @@ class NativeSourcesTest(unittest.TestCase):
         jobs = check_deps.build_jobs("flatpak", set())
         self.assertCountEqual([item.name for item, _ in jobs], ["gnome-runtime", "md4c"])
 
+    def test_snapshots_are_not_automatic_updates(self):
+        jobs = check_deps.build_jobs("shared", {"gtk4", "pango"})
+        self.assertEqual(len(jobs), 2)
+        for item, checker in jobs:
+            with self.subTest(package=item.name):
+                self.assertRegex(item.current_url, r"/archive/[0-9a-f]{40}\.tar\.gz$")
+                with patch.object(check_deps.subprocess, "check_output") as remote:
+                    result = check_deps.run_check(item, checker, False)
+                    remote.assert_not_called()
+                    self.assertEqual(result.status, "PINNED")
+                    remote.return_value = (
+                        "abcdef123456\trefs/heads/main\n"
+                        "abc\trefs/tags/4.26.0\nabc\trefs/tags/4.27.0\n"
+                        "def\trefs/tags/1.59.1\n"
+                    )
+                    result = check_deps.run_check(item, checker, True)
+                self.assertEqual(result.status, "PINNED")
+                self.assertFalse(result.updatable)
+                self.assertIn("abcdef1234", result.note)
+                self.assertEqual(result.latest, "4.26.0" if item.name == "gtk4" else "1.59.1")
+                with self.assertRaises(ValueError):
+                    check_deps.update_manifest(check_deps.MANIFEST, [(item, "a" * 64)], True)
+
     def test_shared_update_reaches_both_targets(self):
-        [(item, _)] = check_deps.build_jobs("appimage", {"gtk4"})
-        item.latest = "4.99.1"
-        item.latest_url = "https://example.org/gtk-4.99.1.tar.xz"
+        [(item, _)] = check_deps.build_jobs("appimage", {"glib"})
+        item.latest = "2.99.1"
+        item.latest_url = "https://example.org/glib-2.99.1.tar.xz"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "manifest.py"
             original = check_deps.MANIFEST.read_text()
