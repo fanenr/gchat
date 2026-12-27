@@ -169,6 +169,12 @@ DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9
 |---|---|---|
 | [`01-macos-fix-quartz-ctfont-leak.patch`](../packaging/deps/patches/cairo/01-macos-fix-quartz-ctfont-leak.patch) | macOS | 移除 `cairo-quartz-font.c` 中对 `CTFontCreateWithGraphicsFont()` 结果多余的 `CFRetain()`，确保销毁缩放字体时释放其 `CTFontRef`。 |
 
+### Adwaita 图标主题补丁
+
+| 补丁 | 生效平台 | 作用 |
+|---|---|---|
+| [`01-remove-appearance-icon-raster-masks.patch`](../packaging/deps/patches/adwaita-icon-theme/01-remove-appearance-icon-raster-masks.patch) | macOS, Linux | 清理 `preferences-desktop-appearance-symbolic.svg` 中 9 个越界的 `1024×800` base64 PNG 遮罩，避免 `GtkSvg` 加载该 16×16 图标时解码 28 MiB 无用 RGBA 纹理。 |
+
 ### macOS 应用包
 
 `packaging/macos/recipes.py` 在 `.cache/macos/` 中构建面向 macOS 13.0（可通过 `--deployment-target` 或 `GCHAT_MACOS_DEPLOYMENT_TARGET` 覆盖）的独立 `arm64` 依赖前缀。该前缀直接链接 macOS 系统库（`libsqlite3`、`libz`、`libiconv`、`libffi`、`libxml2`、`libicucore`），启用原生 Quartz 与 CoreText 后端而不引入 X11 或 Fontconfig，将 PNG/JPEG/GIF 的 `gdk-pixbuf` 加载器编译为内置模块（不含 WebP），使用 GTK4 内置 `GtkSvg` 替代运行时 `librsvg`，并启用 `glib-networking` 的 OpenSSL TLS 模块。

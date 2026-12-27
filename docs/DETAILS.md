@@ -169,6 +169,12 @@ Each package has one cache entry under `installed/<package>/<input digest>/`. Th
 |---|---|---|
 | [`01-macos-fix-quartz-ctfont-leak.patch`](../packaging/deps/patches/cairo/01-macos-fix-quartz-ctfont-leak.patch) | macOS | Drop the redundant `CFRetain()` on `CTFontCreateWithGraphicsFont()` in `cairo-quartz-font.c` so finalizing scaled fonts releases their `CTFontRef` instead of leaking it. |
 
+### Adwaita Icon Theme patches
+
+| Patch | Platform | Purpose |
+|---|---|---|
+| [`01-remove-appearance-icon-raster-masks.patch`](../packaging/deps/patches/adwaita-icon-theme/01-remove-appearance-icon-raster-masks.patch) | macOS, Linux | Strip nine off-canvas `1024x800` base64 PNG masks from `preferences-desktop-appearance-symbolic.svg` so loading the 16x16 icon with `GtkSvg` does not decode 28 MiB of unused RGBA textures. |
+
 ### macOS app bundle
 
 `packaging/macos/recipes.py` builds an isolated `arm64` prefix in `.cache/macos/` targeting macOS 13.0 (`--deployment-target` or `GCHAT_MACOS_DEPLOYMENT_TARGET`). The prefix links macOS system libraries (`libsqlite3`, `libz`, `libiconv`, `libffi`, `libxml2`, `libicucore`), enables native Quartz and CoreText backends without X11 or Fontconfig, builds PNG/JPEG/GIF `gdk-pixbuf` loaders inline (without WebP), relies on GTK4's built-in `GtkSvg` instead of `librsvg`, and uses `glib-networking`'s OpenSSL module for TLS.
