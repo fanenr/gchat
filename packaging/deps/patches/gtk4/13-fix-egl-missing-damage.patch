@@ -1,0 +1,23 @@
+When EGL reports a buffer age that requires unavailable damage history,
+include the entire buffer in the accumulated region. Creating a separate
+rectangle region and discarding it leaks the region and loses the fallback.
+
+--- a/gdk/gdkglcontext.c
++++ b/gdk/gdkglcontext.c
+@@ -525,11 +525,11 @@ gdk_gl_context_real_get_damage (GdkGLContext *context)
+               if (context->old_updated_area[i] == NULL)
+                 {
+                   gdk_draw_context_get_buffer_size (draw_context, &buffer_width, &buffer_height);
+-                  cairo_region_create_rectangle (&(GdkRectangle) {
+-                                                     0, 0,
+-                                                     buffer_width,
+-                                                     buffer_height
+-                                                 });
++                  cairo_region_union_rectangle (damage, &(GdkRectangle) {
++                                                            0, 0,
++                                                            buffer_width,
++                                                            buffer_height
++                                                        });
+                   break;
+                 }
+               cairo_region_union (damage, context->old_updated_area[i]);
