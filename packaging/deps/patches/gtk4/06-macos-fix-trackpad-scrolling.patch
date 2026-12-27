@@ -1,7 +1,6 @@
 --- a/gdk/gdkevents.c
 +++ b/gdk/gdkevents.c
-@@ -629,7 +629,14 @@
-       if (event->event_type != GDK_SCROLL ||
+@@ -630,6 +630,13 @@
            gdk_scroll_event_get_direction (event) != GDK_SCROLL_SMOOTH)
          break;
  

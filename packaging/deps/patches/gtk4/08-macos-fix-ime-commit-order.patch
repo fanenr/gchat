@@ -1,7 +1,6 @@
 --- a/gtk/gtkimcontextquartz.c
 +++ b/gtk/gtkimcontextquartz.c
-@@ -305,7 +305,9 @@
-                               replace_len);
+@@ -306,6 +306,8 @@
        g_clear_pointer (&qc->preedit_str, g_free);
        g_object_set_data (G_OBJECT (surface), TIC_INSERT_TEXT, NULL);
 -      g_signal_emit_by_name (context, "commit", fixed_str);

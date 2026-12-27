@@ -35,8 +35,7 @@
  
    if (type == GDK_BUTTON_PRESS && ((state & BUTTON_MASK) == 0))
      gdk_macos_device_set_implicit_grab (pointer, GDK_SURFACE (surface));
-@@ -594,9 +601,19 @@
-   g_assert (nsevent != NULL);
+@@ -589,8 +596,18 @@
    g_assert (is_motion_event ([nsevent type]));
  
    seat = gdk_display_get_default_seat (GDK_DISPLAY (display));
