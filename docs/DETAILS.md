@@ -131,9 +131,13 @@ Startup loads metadata for all sessions and messages only for the active session
 
 The DMG and AppImage pin [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52), [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e), and [GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f) by full commit ID and archive checksum. The GTK snapshot includes fixes for selection highlighting, tooltip clipping and macOS clipboard refresh. GtkSourceView applies syntax highlighting before GTK validates visible lines so code cards display text on the first frame. Both platforms build LibSass and `sassc` from source to compile GTK theme SCSS to CSS. The packages do not need these tools at runtime.
 
-Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API. Changes to shared options invalidate both runtime caches.
+Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API.
 
-`packaging/deps/` downloads and verifies archives in `.cache/deps/downloads/` by default. It extracts sources, applies `packaging/deps/patches/<package>/*.patch` in filename order, runs each platform’s recipes in order and collects licenses. A package is marked complete with a stamp of its pin, patch filenames and contents only after its build and license collection succeed. An interrupted build resumes with the first incomplete package. Adding, editing or removing a package patch rebuilds only that package and the packages after it in build order. The two platforms share source archives, not compiled libraries.
+`packaging/deps/` downloads and verifies archives in `.cache/deps/downloads/` by default and applies `packaging/deps/patches/<package>/*.patch` in filename order. The platforms share source archives but cache compiled files separately.
+
+`packaging/deps/graph.py` lists build dependencies, including host tools, for each platform. Keep these declarations in sync with the recipes and build each package after its inputs. Changing a version, archive URL, checksum, patch name or content, or shared package option rebuilds only that package and its direct and indirect consumers. For example, upgrading GtkSourceView rebuilds only GtkSourceView. Patching GTK also rebuilds libadwaita and GtkSourceView.
+
+Each package has one cache entry under `installed/<package>/<input digest>/`. The builder publishes it only after installation, license collection and copying finish. If all entries match and the install prefix is complete, the builder reuses it. Otherwise it restores cached packages and builds missing ones in recipe order in a clean prefix. This keeps obsolete and partially installed files out of the package. Changes to the package list, build recipes or toolchain lock select a new build directory.
 
 `python3 packaging/deps dmg` and `python3 packaging/deps appimage` prefetch the selected archives without building. Pass `--cache DIR` to select a different archive directory.
 
@@ -178,7 +182,7 @@ The macOS build uses `-Oz` and `-dead_strip`. Before signing, the packager rewri
 
 The script builds and tests `gchat` with `-Dappimage=true`. `appimage.py` follows ELF dependencies from both the executable and the GIO module. It rejects libraries outside the source prefix except for system glibc components, sets relative search paths and checks imported glibc versions. The image includes licenses, source checksums, GTK settings schemas, Adwaita icons, GtkSourceView data, keyboard layouts and translations. `AppRun` is a shell launcher that resolves paths relative to the image. It does not require Python. The app uses native storage without a sandbox.
 
-`PIXI` and `APPIMAGETOOL` override tool paths. `--jobs` overrides `JOBS` (default 8). `--output` selects the output directory. Set `APPIMAGE_RUNTIME_FILE` to a local x86_64 Type 2 runtime to skip appimagetool’s runtime download. `.cache/appimage/` holds the SDK, build trees and per-package logs. Changes to source pins, recipes or the Pixi lock select a new build directory; changes to `packaging/deps/patches/<package>/*.patch` rebuild only that package and the packages after it in build order. Remove this cache to force a clean build without deleting the shared archives.
+`PIXI` and `APPIMAGETOOL` override tool paths. `--jobs` overrides `JOBS` (default 8). `--output` selects the output directory. Set `APPIMAGE_RUNTIME_FILE` to a local x86_64 Type 2 runtime to skip appimagetool’s runtime download. `.cache/appimage/` holds the SDK, build trees and per-package logs. Remove this cache to force a clean build without deleting the shared archives.
 
 ### Flatpak
 

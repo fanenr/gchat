@@ -293,7 +293,7 @@ def build_gchat(source, build_dir, env, run_tests):
     if ((build_dir / "build.ninja").exists() and
             stamp_path.is_file() and
             stamp_path.read_text(encoding="utf-8") == stamp):
-        run("meson", "setup", "--reconfigure", str(build_dir), str(source),
+        run("meson", "setup", "--reconfigure", "--clearcache", str(build_dir), str(source),
             "--buildtype=release", "-Db_lto=true", env=env)
     else:
         if build_dir.exists():

@@ -119,99 +119,161 @@ class NativeSourcesTest(unittest.TestCase):
                     deps.fetch_verified(pin, downloads)
                 self.assertEqual(dest.read_bytes(), b"corrupt")
 
+    def test_native_dependency_graphs(self):
+        linux_pins = {pin[0]: pin for pin in deps.manifest.APPIMAGE}
+        for packages, graph in (
+            (deps.manifest.MACOS_PACKAGES, deps.graph.MACOS),
+            ([linux_pins[name] for name in linux.RECIPES], deps.graph.LINUX),
+        ):
+            initial = deps.package_stamps(packages, graph)
+            self.assertEqual(initial.keys(), graph.keys())
+            for name, expected in (
+                ("gtksourceview5", {"gtksourceview5"}),
+                ("gtk4", {"gtk4", "libadwaita", "gtksourceview5"}),
+                ("cairo", {"cairo", "pango", "gtk4", "libadwaita", "gtksourceview5"}),
+                ("openssl", {"openssl", "glib-networking"}),
+            ):
+                with self.subTest(package=name, count=len(packages)):
+                    changed = [(name, "new", *p[2:]) if p[0] == name else p for p in packages]
+                    self.assertEqual(deps.runtime_key(packages), deps.runtime_key(changed))
+                    stamps = deps.package_stamps(changed, graph)
+                    self.assertEqual({k for k in stamps if initial[k] != stamps[k]}, expected)
+            with patch.dict(options.SHARED, {"libsass": ("sass", "changed")}):
+                stamps = deps.package_stamps(packages, graph)
+                self.assertEqual({k for k in stamps if initial[k] != stamps[k]},
+                                 {"libsass", "sassc", "gtk4", "libadwaita", "gtksourceview5"})
+
+    def test_invalid_dependency_graph(self):
+        with self.assertRaisesRegex(ValueError, "earlier packages"):
+            deps.package_stamps([("foo",), ("bar",)], {"foo": ("bar",), "bar": ()})
+        with self.assertRaisesRegex(ValueError, "Missing dependency"):
+            deps.package_stamps([("foo",)], {})
+
     def test_resume_only_completed_packages(self):
+        graph = {"first": (), "second": ("first",)}
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            packages = []
-            for name in ("first", "second"):
-                archive = work / f"{name}.tar"
-                with tarfile.open(archive, "w") as tar:
-                    license_file = tarfile.TarInfo(f"{name}/LICENSE")
-                    license_file.size = len(name)
-                    tar.addfile(license_file, BytesIO(name.encode()))
-                packages.append((name, "1", archive.as_uri(), deps.sha256_file(archive)))
-
+            prefix = work / "prefix"
+            pins = self.make_archives(work, graph)
             built = []
 
             def build(name, source, log):
                 built.append(name)
-                if built == ["first", "second"]:
+                if name == "first":
+                    (prefix / "library").write_text("first")
+                    (prefix / "link").symlink_to("library")
+                    return
+                self.assertTrue((prefix / "link").is_symlink())
+                self.assertEqual((prefix / "link").read_text(), "first")
+                self.assertFalse((prefix / "partial").exists())
+                if len(built) == 2:
+                    (prefix / "partial").touch()
+                    (prefix / "library").write_text("corrupted")
                     raise RuntimeError("interrupted")
 
             with self.assertRaisesRegex(RuntimeError, "interrupted"):
-                deps.build_all(work, packages, build, work)
-            deps.build_all(work, packages, build, work)
-            deps.build_all(work, packages, build, work)
+                deps.build_all(work, pins, build, requires=graph, downloads=work)
+            deps.build_all(work, pins, build, requires=graph, downloads=work)
             self.assertEqual(built, ["first", "second", "second"])
-            for name in ("first", "second"):
-                license_file = work / "prefix/share/gchat-licenses" / name / "1/LICENSE"
-                self.assertEqual(license_file.read_text(), name)
+            for name in graph:
+                license_file = prefix / "share/gchat-licenses" / name / "1/LICENSE"
+                self.assertEqual(license_file.read_text(), name + "\n")
 
-    def test_patch_invalidates_package_and_following(self):
-        packages = (
-            ("foo", "1", "https://example/foo.tar.xz", "0"),
-            ("bar", "1", "https://example/bar.tar.xz", "0"),
-            ("baz", "1", "https://example/baz.tar.xz", "0"),
-            ("qux", "1", "https://example/qux.tar.xz", "0"),
-        )
+    @staticmethod
+    def make_archives(work, graph):
+        pins = []
+        for name in graph:
+            archive = work / f"{name}.tar"
+            with tarfile.open(archive, "w") as tar:
+                license_file = tarfile.TarInfo(f"{name}/LICENSE")
+                content = (name + "\n").encode()
+                license_file.size = len(content)
+                tar.addfile(license_file, BytesIO(content))
+            pins.append((name, "1", archive.as_uri(), deps.sha256_file(archive)))
+        return pins
+
+    def test_upgrade_restores_clean_prefix(self):
+        graph = {"base": (), "other": (), "consumer": ("base",)}
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp) / "work"
-            patches = Path(tmp) / "patches"
-            (patches / "bar").mkdir(parents=True)
-            (patches / "bar/README.md").write_text("Notes\n", encoding="utf-8")
-            bar_patch = patches / "bar/02-second.patch"
-            bar_patch.write_text("v1\n", encoding="utf-8")
+            work = Path(tmp)
+            prefix = work / "prefix"
+            pins = self.make_archives(work, graph)
             built = []
-            patched = []
 
-            def fake_extract(_archive, dest):
-                dest.mkdir(parents=True, exist_ok=True)
-                return dest
+            def build(name, source, log):
+                built.append(name)
+                self.assertTrue((prefix / "sdk").exists())
+                if name == "base":
+                    self.assertFalse((prefix / "other").exists())
+                    (prefix / version).touch()
+                elif name == "consumer":
+                    self.assertTrue((prefix / "other").exists())
+                    self.assertTrue((prefix / version).exists())
+                (prefix / name).touch()
 
-            def run_build(fail_on=None):
+            for version in ("v1", "v2"):
+                pins[0] = ("base", version, *pins[0][2:])
+                deps.build_all(work, pins, build, requires=graph, downloads=work,
+                               prepare=lambda dest: (dest / "sdk").touch())
+            deps.build_all(work, pins, build, requires=graph, downloads=work,
+                           prepare=lambda dest: self.fail("Recreated unchanged prefix"))
+
+            self.assertEqual(built, ["base", "other", "consumer", "base", "consumer"])
+            self.assertFalse((prefix / "v1").exists())
+            licenses = prefix / "share/gchat-licenses/base"
+            self.assertFalse((licenses / "v1").exists())
+            self.assertTrue((licenses / "v2/LICENSE").exists())
+
+    def test_interrupted_cache_copy_is_not_reused(self):
+        graph = {"one": ()}
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            pins = self.make_archives(work, graph)
+            built = []
+
+            def build(name, source, log):
+                built.append(name)
+
+            with patch.object(deps.shutil, "copy2", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    deps.build_all(work, pins, build, requires=graph, downloads=work)
+            deps.build_all(work, pins, build, requires=graph, downloads=work)
+            self.assertEqual(built, ["one", "one"])
+            self.assertEqual(len(list((work / "installed/one").iterdir())), 1)
+
+    def test_patch_invalidates_only_consumers(self):
+        graph = {"foo": (), "bar": ("foo",), "baz": ("bar",), "qux": ("foo",)}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deps, "PATCHES", Path(tmp) / "patches"):
+            work = Path(tmp)
+            pins = self.make_archives(work, graph)
+            patches = deps.PATCHES / "bar"
+            patches.mkdir(parents=True)
+            built = []
+
+            def build(name, source, log):
+                built.append(name)
+
+            def run_build(expected, content):
                 built.clear()
-                patched.clear()
+                deps.build_all(work, pins, build, requires=graph, downloads=work)
+                self.assertEqual(built, expected)
+                license_file = work / "prefix/share/gchat-licenses/bar/1/LICENSE"
+                self.assertEqual(license_file.read_text(), content + "\n")
 
-                def build(name, _source, _log):
-                    built.append(name)
-                    if name == fail_on:
-                        raise deps.subprocess.CalledProcessError(1, name)
+            def write_patch(name, old, new):
+                (patches / name).write_text(
+                    f"--- a/LICENSE\n+++ b/LICENSE\n@@ -1 +1 @@\n-{old}\n+{new}\n")
 
-                def fake_run(cmd, **_kwargs):
-                    patched.append(Path(cmd[-1]).name)
-
-                with patch.object(deps, "PATCHES", patches), \
-                        patch.object(deps, "fetch_all",
-                                     side_effect=lambda pkgs, _dl: {p[0]: Path(p[0]) for p in pkgs}), \
-                        patch.object(deps, "extract", side_effect=fake_extract), \
-                        patch.object(deps, "copy_licenses"), \
-                        patch.object(deps.subprocess, "run", side_effect=fake_run):
-                    deps.build_all(work, packages, build)
-
-            run_build()
-            self.assertEqual(built, ["foo", "bar", "baz", "qux"])
-            self.assertEqual(patched, ["02-second.patch"])
-
-            run_build()
-            self.assertEqual(built, [])
-
-            (patches / "bar/01-first.patch").write_text("first\n", encoding="utf-8")
-            run_build()
-            self.assertEqual(built, ["bar", "baz", "qux"])
-            self.assertEqual(patched, ["01-first.patch", "02-second.patch"])
-
-            bar_patch.write_text("v2\n", encoding="utf-8")
-            with self.assertRaises(RuntimeError):
-                run_build(fail_on="baz")
-            self.assertEqual(built, ["bar", "baz"])
-
-            run_build()
-            self.assertEqual(built, ["baz", "qux"])
-
-            bar_patch.unlink()
-            run_build()
-            self.assertEqual(built, ["bar", "baz", "qux"])
-            self.assertEqual(patched, ["01-first.patch"])
+            run_build(list(graph), "bar")
+            (patches / "README.md").write_text("Notes\n")
+            run_build([], "bar")
+            write_patch("02-second.patch", "intermediate", "final")
+            write_patch("01-first.patch", "bar", "intermediate")
+            run_build(["bar", "baz"], "final")
+            write_patch("02-second.patch", "intermediate", "changed")
+            run_build(["bar", "baz"], "changed")
+            (patches / "02-second.patch").unlink()
+            run_build(["bar", "baz"], "intermediate")
 
 
 class ParseExpectedSha256Test(unittest.TestCase):

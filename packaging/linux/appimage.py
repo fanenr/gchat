@@ -127,7 +127,7 @@ def build_gchat(build, app, env, jobs):
     setup = ['meson', 'setup', build, ROOT, '--prefix=/usr', '--buildtype=plain',
              '-Ddebug=false', '-Dappimage=true', '-Db_lto=true', '--wrap-mode=nofallback']
     if (build / 'build.ninja').exists():
-        setup.append('--reconfigure')
+        setup.extend(('--reconfigure', '--clearcache'))
     subprocess.run(setup, check=True, env=env)
     subprocess.run(['meson', 'compile', '-C', build, '-j', str(jobs)], check=True, env=env)
     subprocess.run(['meson', 'test', '-C', build, '--print-errorlogs'], check=True,

@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: 2026 Arthur <arthur63@163.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Build inputs supplied by the native prefix, including host tools."""
+
+# Platform SDK libraries do not appear here. The recipe order must be a
+# topological order; every new package must declare its inputs, even if empty.
+SHARED = {
+    "pcre2": (),
+    "glib": ("pcre2",),
+    "pixman": ("glib",),
+    "libpng": (),
+    "cairo": ("pixman", "libpng", "glib"),
+    "fribidi": (),
+    "harfbuzz": ("glib", "libpng"),
+    "pango": ("glib", "fribidi", "harfbuzz", "cairo"),
+    "jpeg-turbo": (),
+    "gdk-pixbuf": ("glib", "libpng", "jpeg-turbo"),
+    "graphene": ("glib",),
+    "libepoxy": (),
+    "json-glib": ("glib",),
+    "md4c": (),
+    "libnghttp2": (),
+    "libpsl": (),
+    "libsoup": ("glib", "libnghttp2", "libpsl"),
+    "openssl": (),
+    "glib-networking": ("glib", "openssl"),
+    "adwaita-icon-theme": (),
+    "hicolor-icon-theme": (),
+    "libsass": (),
+    "sassc": ("libsass",),
+    "gtk4": ("pango", "gdk-pixbuf", "graphene", "libepoxy", "sassc"),
+    "libadwaita": ("gtk4",),
+    "gtksourceview5": ("gtk4",),
+}
+
+MACOS = {
+    **SHARED,
+    "gettext": (),
+    "glib": (*SHARED["glib"], "gettext"),
+}
+
+LINUX = {
+    **SHARED,
+    "zlib": (),
+    "libffi": (),
+    "libexpat": (),
+    "glib": (*SHARED["glib"], "zlib", "libffi"),
+    "libpng": ("zlib",),
+    "libfreetype": ("zlib", "libpng"),
+    "fontconfig": ("libfreetype", "libexpat"),
+    "libunistring": (),
+    "libidn2": ("libunistring",),
+    "libpsl": ("libidn2",),
+    "libxml2": ("zlib",),
+    "sqlite": (),
+    "libsoup": (*SHARED["libsoup"], "sqlite"),
+    "xorg-xorgproto": (),
+    "xorg-libxau": ("xorg-xorgproto",),
+    "xorg-libxdmcp": ("xorg-xorgproto",),
+    "libxcb": ("xorg-libxau", "xorg-libxdmcp"),
+    "xorg-libx11": ("libxcb",),
+    "xorg-libxext": ("xorg-libx11",),
+    "xorg-libxfixes": ("xorg-libx11",),
+    "xorg-libxrender": ("xorg-libx11",),
+    "xorg-libxrandr": ("xorg-libxext", "xorg-libxrender"),
+    "xorg-libxcursor": ("xorg-libxfixes", "xorg-libxrender"),
+    "xorg-libxdamage": ("xorg-libxfixes",),
+    "xorg-libxi": ("xorg-libxext", "xorg-libxfixes"),
+    "xorg-libxinerama": ("xorg-libxext",),
+    "libxkbcommon": (),
+    "wayland": ("libffi", "libexpat"),
+    "xkeyboard-config": (),
+    "libepoxy": ("xorg-libx11",),
+    "cairo": (*SHARED["cairo"], "fontconfig", "xorg-libxext", "xorg-libxrender"),
+    "harfbuzz": (*SHARED["harfbuzz"], "libfreetype"),
+    "gtk4": (*SHARED["gtk4"], "libxkbcommon", "wayland", "xorg-libxrandr",
+             "xorg-libxcursor", "xorg-libxdamage", "xorg-libxi", "xorg-libxinerama"),
+    "gtksourceview5": ("gtk4", "libxml2"),
+}

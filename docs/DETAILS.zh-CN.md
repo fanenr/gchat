@@ -131,9 +131,13 @@
 
 DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52)、[Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e) 和 [GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f) 的完整提交号与归档校验和。GTK 快照已包含文本选区、工具提示和 macOS 剪贴板刷新修复。GtkSourceView 在 GTK 校验可见文本行之前应用语法高亮，避免代码卡片首帧空白。两个平台从源码构建 LibSass 和 `sassc`，将 GTK 主题从 SCSS 编译为 CSS。安装包运行时不需要这些工具。
 
-两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
+两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。
 
-`packaging/deps/` 默认将源码归档下载到 `.cache/deps/downloads/` 并校验。它解压源码、按文件名顺序应用 `packaging/deps/patches/<包名>/*.patch`、按平台指定的顺序执行编译配方，并收集许可证。每项依赖在构建和许可证收集均成功后才写入包含其版本校验、补丁文件名及内容的完成标记。构建中断后，从首个未完成的依赖继续。新增、修改或删除某个包的补丁时，仅在现有前缀中重编该包及其构建顺序上的后续包。两个平台只共享源码归档，不共享编译产物。
+`packaging/deps/` 默认在 `.cache/deps/downloads/` 下载并校验源码归档，按文件名顺序应用 `packaging/deps/patches/<包名>/*.patch`。两个平台共享归档，分别缓存编译产物。
+
+`packaging/deps/graph.py` 声明各平台的构建依赖，包括构建工具。新增依赖或调整配方时，同步维护依赖关系，确保每个包排在其依赖之后。版本、归档地址、校验和、补丁名称或内容、单包共享编译选项发生变化时，只重编该包及直接或间接依赖它的包。例如，更新 GtkSourceView 只重编它自身，修改 GTK 补丁还会重编 libadwaita 和 GtkSourceView。
+
+每个包只保留一份缓存，路径为 `installed/<包名>/<输入摘要>/`。脚本在安装、收集许可证和复制文件全部完成后才启用该缓存。所有包的缓存均匹配且安装目录完整时，脚本直接复用安装目录。否则，脚本在干净的安装目录中按配方顺序恢复缓存并构建缺失的包，避免打包旧版文件或未安装完整的文件。包列表、构建配方或工具链锁文件变化时，脚本启用新的构建目录。
 
 运行 `python3 packaging/deps dmg` 或 `python3 packaging/deps appimage` 可只下载对应平台的源码，不执行编译。使用 `--cache DIR` 可指定其他归档目录。
 
@@ -178,7 +182,7 @@ macOS 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 
 
 脚本使用 `-Dappimage=true` 构建并测试 `gchat`。`appimage.py` 从可执行文件和 GIO 模块分别追踪 ELF 依赖。除系统 glibc 组件外，它拒绝源码构建目录之外的库，设置相对搜索路径，并检查导入的 glibc 符号版本。镜像包含许可证、源码校验和、GTK 设置 schema、Adwaita 图标、GtkSourceView 数据、键盘布局与翻译。`AppRun` 是根据镜像位置解析路径的 Shell 启动器，运行时不需要 Python。应用不使用沙箱，沿用原生版的存储路径。
 
-可用 `PIXI` 和 `APPIMAGETOOL` 指定工具路径。`--jobs` 可覆盖 `JOBS` 设置的并行度，默认为 8。`--output` 指定输出目录。将 `APPIMAGE_RUNTIME_FILE` 指向本地 x86_64 Type 2 runtime，可跳过 appimagetool 的运行时下载。`.cache/appimage/` 保存 SDK、构建目录和各依赖的日志。源码版本、构建配方或 Pixi 锁文件改变时，脚本启用新的构建目录；新增、修改或删除 `packaging/deps/patches/<包名>/*.patch` 时，仅重编该包及其构建顺序上的后续包。删除该缓存可强制从头构建，同时保留共享归档。
+可用 `PIXI` 和 `APPIMAGETOOL` 指定工具路径。`--jobs` 可覆盖 `JOBS` 设置的并行度，默认为 8。`--output` 指定输出目录。将 `APPIMAGE_RUNTIME_FILE` 指向本地 x86_64 Type 2 runtime，可跳过 appimagetool 的运行时下载。`.cache/appimage/` 保存 SDK、构建目录和各依赖的日志。删除该缓存可强制从头构建，同时保留共享归档。
 
 ### Flatpak
 

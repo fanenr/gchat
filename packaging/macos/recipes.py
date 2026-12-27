@@ -201,7 +201,6 @@ def ensure_prefix(cache_root, deployment_target=DEFAULT_DEPLOYMENT_TARGET):
     prefix = work / "prefix"
     env = build_env(prefix, deployment_target)
     check_tools(env)
-    write_system_pcs(prefix)
     jobs = os.cpu_count() or 8
 
     def build(name, source, log):
@@ -210,7 +209,8 @@ def ensure_prefix(cache_root, deployment_target=DEFAULT_DEPLOYMENT_TARGET):
     # A custom DMG cache is self-contained, including its source archives.
     downloads = (deps.DOWNLOADS if cache_root == deps.CACHE / "macos"
                  else cache_root / "downloads")
-    deps.build_all(work, MACOS_PACKAGES, build, downloads)
+    deps.build_all(work, MACOS_PACKAGES, build, requires=deps.graph.MACOS,
+                   downloads=downloads, prepare=write_system_pcs)
     certs = prefix / "share/ca-certificates/cacert.pem"
     certs.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(deps.fetch_verified(CACERT, downloads), certs)

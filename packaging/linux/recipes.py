@@ -92,20 +92,6 @@ def toolchain(cache, prefix, env):
     subprocess.run([env.get('PIXI') or 'pixi', 'install', '--locked',
                     '--manifest-path', project / 'pixi.toml'], check=True, env=env)
     sdk = project / '.pixi/envs/default'
-    for subdir in ('bin', 'lib', 'include', 'share/pkgconfig'):
-        (prefix / subdir).mkdir(parents=True, exist_ok=True)
-
-    # Import only graphics headers and build metadata, never host libraries.
-    for pc in ('shared-mime-info', 'libdrm'):
-        directory = subprocess.check_output(
-            ['pkg-config', '--variable=pcfiledir', pc], text=True, env=env).strip()
-        link = prefix / 'share/pkgconfig' / (pc + '.pc')
-        link.unlink(missing_ok=True)
-        link.symlink_to(Path(directory) / link.name)
-    for headers in ('EGL', 'KHR'):
-        shutil.copytree(Path('/usr/include') / headers, prefix / 'include' / headers,
-                        dirs_exist_ok=True)
-
     env = env.copy()
     for key in ('PKG_CONFIG_PATH', 'LD_LIBRARY_PATH', 'LIBRARY_PATH', 'CPATH',
                 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'PYTHONPATH'):
@@ -124,6 +110,20 @@ def toolchain(cache, prefix, env):
         CMAKE_PREFIX_PATH=str(prefix), XDG_DATA_DIRS=f'{prefix}/share:/usr/share',
     )
     return sdk, env
+
+
+def prepare_prefix(prefix, env):
+    for subdir in ('bin', 'lib', 'include', 'share/pkgconfig'):
+        (prefix / subdir).mkdir(parents=True, exist_ok=True)
+
+    # Import only graphics headers and build metadata, never host libraries.
+    for pc in ('shared-mime-info', 'libdrm'):
+        directory = subprocess.check_output(
+            ['pkg-config', '--variable=pcfiledir', pc], text=True, env=env).strip()
+        link = prefix / 'share/pkgconfig' / (pc + '.pc')
+        link.symlink_to(Path(directory) / link.name)
+    for headers in ('EGL', 'KHR'):
+        shutil.copytree(Path('/usr/include') / headers, prefix / 'include' / headers)
 
 
 def build_package(name, src, prefix, sdk, env, jobs, log):
@@ -177,16 +177,17 @@ def build_package(name, src, prefix, sdk, env, jobs, log):
         raise ValueError(f'Unknown build system for {name}: {system}')
 
 
-def ensure_prefix(cache, env, jobs):
+def ensure_prefix(cache, host_env, jobs):
     pins = {pkg[0]: pkg for pkg in deps.manifest.APPIMAGE}
     if RECIPES.keys() != pins.keys():
         raise ValueError(f'AppImage recipe mismatch: {RECIPES.keys() ^ pins.keys()}')
     work = cache / cache_key()
     prefix = work / 'prefix'
-    sdk, env = toolchain(cache, prefix, env)
+    sdk, env = toolchain(cache, prefix, host_env)
 
     def build(name, source, log):
         build_package(name, source, prefix, sdk, env, jobs, log)
 
-    deps.build_all(work, [pins[name] for name in RECIPES], build)
+    deps.build_all(work, [pins[name] for name in RECIPES], build,
+                   requires=deps.graph.LINUX, prepare=lambda p: prepare_prefix(p, host_env))
     return work, env

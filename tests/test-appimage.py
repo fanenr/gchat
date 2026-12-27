@@ -18,14 +18,18 @@ class AppImageTest(unittest.TestCase):
     def test_recipe_coverage(self):
         self.assertEqual(set(recipes.RECIPES), {pin[0] for pin in deps.manifest.APPIMAGE})
 
-    def test_cache_tracks_only_target_pins(self):
+    def test_cache_directory_tracks_package_set_not_versions(self):
         key = recipes.cache_key()
         with patch.object(deps.manifest, 'DMG', ()):
             self.assertEqual(recipes.cache_key(), key)
         with patch.object(deps.manifest, 'APPIMAGE', ()):
             self.assertNotEqual(recipes.cache_key(), key)
+        packages = list(deps.manifest.APPIMAGE)
+        packages[0] = (packages[0][0], '2', 'https://example/new.tar.gz', 'a' * 64)
+        with patch.object(deps.manifest, 'APPIMAGE', packages):
+            self.assertEqual(recipes.cache_key(), key)
         with patch.dict(recipes.SHARED, {'glib': ('meson',)}):
-            self.assertNotEqual(recipes.cache_key(), key)
+            self.assertEqual(recipes.cache_key(), key)
         with tempfile.TemporaryDirectory() as tmp:
             patches = Path(tmp) / 'patches'
             (patches / 'gtk4').mkdir(parents=True)
