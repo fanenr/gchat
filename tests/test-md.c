@@ -275,6 +275,7 @@ quote_style (void)
 typedef struct
 {
   guint           count;
+  guint           text_nodes;
   GdkRGBA         first_color;
   graphene_rect_t first_bounds;
   float           first_radius;
@@ -290,6 +291,9 @@ collect_color_nodes (GskRenderNode  *node,
     return;
   switch (gsk_render_node_get_node_type (node))
     {
+    case GSK_TEXT_NODE:
+      stats->text_nodes++;
+      return;
     case GSK_COLOR_NODE:
       if (!rounded_only || clip_radius > 0.0f)
         {
@@ -1026,6 +1030,24 @@ code_card_copy_button (GtkWidget *card)
 {
   GtkWidget *bar = gtk_widget_get_first_child (card);
   return gtk_widget_get_last_child (bar);
+}
+
+static void
+code_first_paint (void)
+{
+  if (md_lookup_language ("yaml") == NULL)
+    {
+      g_test_skip ("YAML language definition unavailable");
+      return;
+    }
+  g_autoptr (GtkWidget) card = g_object_ref_sink (
+      md_code_card ("yaml", "hosts:\n  example.org:\n    user: 'foo'\n"));
+  GtkWidget *view = code_card_source_view (card);
+  /* GtkSourceView can defer highlighting, but the first frame must contain
+     text even when the syntax engine has already parsed the buffer. */
+  drain_events ();
+  gtk_widget_allocate (view, 500, 180, -1, NULL);
+  g_assert_cmpuint (snapshot_colors (view, FALSE).text_nodes, >, 0);
 }
 
 static void
@@ -1844,6 +1866,42 @@ stream_edge_cases (void)
   g_assert_cmpuint (md_code_buffer_count (), ==, 0);
 }
 
+static void
+text_height_resize_settles (void)
+{
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (box), "Paragraph text");
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  g_assert_true (GTK_IS_TEXT_VIEW (view));
+
+  while (g_main_context_pending (NULL))
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
+
+  GtkAdjustment *adj = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view));
+  g_assert_nonnull (adj);
+
+  /* Changing upper schedules a deferred resize. */
+  g_object_set (adj, "lower", 0.0, "upper", 100.0, "page-size", 100.0, NULL);
+  g_assert_nonnull (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
+  while (g_main_context_pending (NULL))
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
+
+  /* Re-setting identical values still emits "changed" in GTK, but must not
+     requeue layout in an infinite allocation loop. */
+  g_object_set (adj, "lower", 0.0, "upper", 100.0, "page-size", 100.0, NULL);
+  g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
+
+  /* A subsequent height change still triggers layout invalidation. */
+  g_object_set (adj, "upper", 140.0, NULL);
+  g_assert_nonnull (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
+  while (g_main_context_pending (NULL))
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
+}
+
 int
 main (int    argc,
       char **argv)
@@ -2038,5 +2096,8 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/block-parity", stream_block_parity);
   g_test_add_func ("/markdown/stream/html-boundaries", stream_html_boundaries);
   g_test_add_func ("/markdown/stream/edge-cases", stream_edge_cases);
+  g_test_add_func ("/markdown/text-height-resize-settles",
+                   text_height_resize_settles);
+  g_test_add_func ("/markdown/code-first-paint", code_first_paint);
   return g_test_run ();
 }

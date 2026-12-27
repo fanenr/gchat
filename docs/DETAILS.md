@@ -101,6 +101,8 @@ Streaming and full rendering share the same code card. It hides one final line b
 
 Each session stores a normal draft and an edit draft separately. Editing displays only the history before the selected message. Sending the edit replaces that message and the subsequent history. Sending or cancelling the edit restores the normal draft. Each draft gets its own text buffer so an asynchronous paste affects only the original buffer.
 
+When switching sessions, `gchat` scrolls to the bottom after `GtkViewport` finishes positioning its child. This keeps the visible content in sync with the scrollbar.
+
 The input box coalesces changes to text, visible width and content height. It measures the text at the allocated width after the current GTK layout pass. The box grows from 92 to 210 logical pixels, then scrolls internally.
 
 Drafts save after 750 ms of inactivity. Switching sessions, sending, closing the window, or quitting saves immediately. If the save fails on close or quit, the window stays open. See [Storage](STORAGE.md#lifecycle-and-transactions) for transaction and attachment cleanup rules.
@@ -127,7 +129,7 @@ Startup loads metadata for all sessions and messages only for the active session
 
 `packaging/deps/manifest.py` records names, versions, URLs and SHA256 digests. `packaging/deps/options.py` defines the build system and common options for each shared source. Each platform supplies its toolchain, build order, installation prefix and platform-specific options. The DMG also needs gettext and a CA bundle. The AppImage adds Linux desktop libraries and builds several libraries that macOS supplies.
 
-The DMG and AppImage pin [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52) and [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e) by full commit ID and archive checksum. The GTK snapshot includes fixes for selection highlighting, tooltip clipping and macOS clipboard refresh. Both platforms build LibSass and `sassc` from source to compile GTK theme SCSS to CSS. The packages do not need these tools at runtime.
+The DMG and AppImage pin [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52), [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e), and [GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f) by full commit ID and archive checksum. The GTK snapshot includes fixes for selection highlighting, tooltip clipping and macOS clipboard refresh. GtkSourceView applies syntax highlighting before GTK validates visible lines so code cards display text on the first frame. Both platforms build LibSass and `sassc` from source to compile GTK theme SCSS to CSS. The packages do not need these tools at runtime.
 
 Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API. Changes to shared options invalidate both runtime caches.
 
@@ -148,6 +150,19 @@ Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, l
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz notifies widgets that preedit has cleared before committing text so search fields do not insert text using a stale preedit cursor. |
 | [`10-fix-gl-staging-buffer.patch`](../packaging/deps/patches/gtk4/10-fix-gl-staging-buffer.patch) | macOS, Linux | Skip GL binding and allocation for CPU-only staging buffers. Passing target zero raises `GL_INVALID_ENUM` and can leave the window black. |
 | [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | Remove `G_GNUC_PURE` from the `currentColor` constructor so LTO preserves the reference count increment and theme switches do not free the shared color. |
+| [`12-fix-gl-damage-region-leak.patch`](../packaging/deps/patches/gtk4/12-fix-gl-damage-region-leak.patch) | macOS, Linux | Free the temporary damage region returned by `get_damage()` in `gdk_gl_context_real_begin_frame()` so OpenGL frames do not leak a `cairo_region_t` per render. |
+
+### Pango patches
+
+| Patch | Platform | Purpose |
+|---|---|---|
+| [`01-macos-fix-coretext-font-leak.patch`](../packaging/deps/patches/pango/01-macos-fix-coretext-font-leak.patch) | macOS | Drop the extra reference on newly created `PangoCoreTextFont` instances, remove finalized fonts from `font_hash`, and release their `CTFontRef` and temporary `CGFontRef` so scaled fonts from animations do not accumulate for the process lifetime. |
+
+### Cairo patches
+
+| Patch | Platform | Purpose |
+|---|---|---|
+| [`01-macos-fix-quartz-ctfont-leak.patch`](../packaging/deps/patches/cairo/01-macos-fix-quartz-ctfont-leak.patch) | macOS | Drop the redundant `CFRetain()` on `CTFontCreateWithGraphicsFont()` in `cairo-quartz-font.c` so finalizing scaled fonts releases their `CTFontRef` instead of leaking it. |
 
 ### macOS app bundle
 
@@ -175,7 +190,7 @@ Flatpak uses GTK from the GNOME runtime, without the patches bundled in the DMG 
 
 `packaging/deps/check.py --target shared` checks the common pins once. `--target macos` and `--target appimage` include shared pins and the selected platform's extras. Linux-only entries show `MANUAL` and require manual review. The default `all` also checks the Flatpak manifest (`gnome-runtime` and `md4c`).
 
-GTK and Pango commit snapshots show as `PINNED` and never update automatically. Run `python3 packaging/deps/check.py --package gtk4 pango --include-mainline` to query the latest stable tags and `main` commits via Git. To upgrade, edit each version, commit archive URL and SHA256 in the manifest and review which patches are still needed.
+GTK, Pango, and GtkSourceView commit snapshots show as `PINNED` and never update automatically. Run `python3 packaging/deps/check.py --package gtk4 pango gtksourceview5 --include-mainline` to query the latest stable tags and branch tips (`main` for GTK and Pango, `master` for GtkSourceView) via Git. To upgrade, edit each version, commit archive URL and SHA256 in the manifest and review which patches are still needed.
 
 `--update` downloads new archives into `.cache/deps/downloads/`, verifies upstream checksums when published and updates the manifests. A shared update affects both native builds. Use `--dry-run` to preview changes. The checker tracks stable branches by default. `--include-mainline` and `--include-runtime` opt into cross-series and Flatpak runtime upgrades.
 

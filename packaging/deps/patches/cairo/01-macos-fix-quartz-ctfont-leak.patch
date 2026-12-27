@@ -1,0 +1,25 @@
+CTFontCreateWithGraphicsFont() returns an owned CTFontRef with retain count 1.
+Assigning it with CFRetain() gave every cairo_quartz_scaled_font_t an extra
+retain that _cairo_quartz_scaled_font_fini() never released, leaking the CTFont
+and its CoreText glyph caches.
+
+--- a/src/cairo-quartz-font.c
++++ b/src/cairo-quartz-font.c
+@@ -283,7 +283,7 @@
+     bbox = CTFontGetBoundingBox (ctFont);
+     fs_metrics.max_x_advance = CGRectGetMaxX(bbox);
+     fs_metrics.max_y_advance = 0.0;
+-    font->ctFont = CFRetain (ctFont);
++    font->ctFont = ctFont;
+     status = _cairo_scaled_font_set_metrics (&font->base, &fs_metrics);
+ #ifdef DEBUG
+     {
+@@ -299,6 +299,8 @@
+ 
+ FINISH:
+     if (status != CAIRO_STATUS_SUCCESS) {
++	if (font->ctFont)
++	    CFRelease (font->ctFont);
+ 	free (font);
+     } else {
+ 	*font_out = (cairo_scaled_font_t*) font;

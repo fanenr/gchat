@@ -11,8 +11,8 @@ typedef struct _MdStream MdStream;
 /* Apply the remote image policy to subsequently rendered Markdown. */
 void      md_set_auto_load_images       (gboolean enabled);
 
-/* Coalesce layout requests until GTK finishes allocating the text view. */
-void      md_defer_resize               (GtkWidget *widget);
+/* Requeue layout when view's vertical content height actually changes. */
+void      md_watch_text_height          (GtkTextView *view);
 
 /* Select the full paragraph (logical line) on triple-click in view. */
 void      md_attach_paragraph_selection (GtkTextView *view);

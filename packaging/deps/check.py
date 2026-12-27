@@ -535,16 +535,18 @@ def check_snapshot(item: CheckResult, repo: str, include_mainline: bool) -> Chec
     if not include_mainline:
         return item
 
+    branch = "master" if item.name == "gtksourceview5" else "main"
+    branch_ref = f"refs/heads/{branch}"
     try:
         refs = subprocess.check_output(
-            ["git", "ls-remote", "--refs", repo + ".git", "refs/heads/main", "refs/tags/*"],
+            ["git", "ls-remote", "--refs", repo + ".git", branch_ref, "refs/tags/*"],
             text=True, timeout=HTTP_TIMEOUT, stderr=subprocess.PIPE,
         )
         main = None
         stable = []
         for line in refs.splitlines():
             sha, ref = line.split()
-            if ref == "refs/heads/main":
+            if ref == branch_ref:
                 main = sha
             match = re.fullmatch(r"refs/tags/(\d+\.\d+\.\d+)", ref)
             if not match:
@@ -552,13 +554,13 @@ def check_snapshot(item: CheckResult, repo: str, include_mainline: bool) -> Chec
             version = match.group(1)
             major, minor, _ = parse_version(version)
             if major == parse_version(item.current)[0] and (
-                minor % 2 == 0 if item.name == "gtk4" else minor < 90
+                minor < 90 if item.name == "pango" else minor % 2 == 0
             ):
                 stable.append(version)
         if not main or not stable:
-            raise ValueError(f"Missing main branch or stable tags in {repo}")
+            raise ValueError(f"Missing {branch} branch or stable tags in {repo}")
         item.latest = max(stable, key=parse_version)
-        item.note = f"Latest stable shown; main: {main[:10]}; manual update only"
+        item.note = f"Latest stable shown; {branch}: {main[:10]}; manual update only"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         item.status = "ERROR"
         item.error = str(exc)
@@ -570,8 +572,10 @@ def run_check(
     checker: Optional[Callable[[str, bool], UpstreamInfo]],
     include_mainline: bool,
 ) -> CheckResult:
-    snapshot = re.fullmatch(r"(https://github.com/GNOME/(?:gtk|pango))/archive/[0-9a-f]{40}\.tar\.gz",
-                            item.current_url or "")
+    snapshot = re.fullmatch(
+        r"(https://github.com/GNOME/(?:gtk|pango|gtksourceview))/archive/[0-9a-f]{40}\.tar\.gz",
+        item.current_url or "",
+    )
     if snapshot:
         return check_snapshot(item, snapshot.group(1), include_mainline)
     if checker is None:
@@ -840,7 +844,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--include-mainline",
         action="store_true",
-        help="Compare pinned snapshots with stable tags and main via Git; track mainline for LTS packages",
+        help="Compare pinned snapshots with stable tags and upstream branches via Git; track mainline for LTS packages",
     )
     parser.add_argument(
         "--include-runtime",

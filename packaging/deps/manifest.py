@@ -166,9 +166,9 @@ SHARED = (
     ),
     (
         "gtksourceview5",
-        "5.22.1",
-        "https://download.gnome.org/sources/gtksourceview/5.22/gtksourceview-5.22.1.tar.xz",
-        "b06b636c44e6bd6381ba7f9f737953492b1ef493ab2b18985426192001bcc2b3",
+        "5.23.0-gbbd128dae3",
+        "https://github.com/GNOME/gtksourceview/archive/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f.tar.gz",
+        "71f67321ebaf2ec3f87f07bbff38318547c60b0997889ae2fd7b6f4a53714ca9",
     ),
 )
 

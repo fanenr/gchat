@@ -1233,9 +1233,7 @@ ensure_view (MdCtx *ctx)
   gtk_text_view_set_bottom_margin (GTK_TEXT_VIEW (view), 0);
   gtk_widget_set_vexpand (view, FALSE);
   gtk_widget_add_css_class (view, "msg-text");
-  g_signal_connect_object (
-      gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
-      G_CALLBACK (md_defer_resize), view, G_CONNECT_SWAPPED);
+  md_watch_text_height (GTK_TEXT_VIEW (view));
 
   GtkGesture *click = gtk_gesture_click_new ();
   gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (click),

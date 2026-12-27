@@ -1,0 +1,14 @@
+gdk_gl_context_real_begin_frame() obtains a newly allocated damage region from
+get_damage() and passes it to gdk_draw_context_frame_add_damage(), which does
+not take ownership. Free the temporary region to avoid leaking one per frame.
+
+--- a/gdk/gdkglcontext.c
++++ b/gdk/gdkglcontext.c
+@@ -778,6 +778,7 @@
+     }
+   context->old_updated_area[0] = cairo_region_copy (gdk_draw_context_frame_get_damage (frame));
+   gdk_draw_context_frame_add_damage (frame, damage);
++  cairo_region_destroy (damage);
+ 
+   gdk_draw_context_get_buffer_size (draw_context, &ww, &wh);
+ 

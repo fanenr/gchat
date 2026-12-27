@@ -130,6 +130,7 @@ guint              md_text_view_count          (void);
 /* Return a floating GtkWidget taking ownership of child. */
 GtkWidget         *md_hscroll_new              (GtkWidget        *child,
                                                 int               min_width);
+void               md_defer_resize             (GtkWidget        *widget);
 
 /* Code cards (md-widgets.c). */
 /* Return a borrowed GtkSourceLanguage, or NULL. */

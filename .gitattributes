@@ -1,5 +1,6 @@
 # Store and check out all text files with LF.
 * text=auto eol=lf
 
-# Unified diffs use a space as the prefix for empty context lines.
-packaging/deps/patches/*/*.patch whitespace=-blank-at-eol
+# Unified diffs prefix context lines with a space, including tab-indented
+# lines and empty lines at the end of the final hunk.
+packaging/deps/patches/*/*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

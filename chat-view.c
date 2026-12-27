@@ -852,9 +852,7 @@ thought_widget (const gchar *reasoning,
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
   gtk_text_buffer_set_enable_undo (buffer, FALSE);
   gtk_text_buffer_set_text (buffer, reasoning, -1);
-  g_signal_connect_object (
-      gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
-      G_CALLBACK (md_defer_resize), view, G_CONNECT_SWAPPED);
+  md_watch_text_height (GTK_TEXT_VIEW (view));
   md_attach_paragraph_selection (GTK_TEXT_VIEW (view));
   bind_disclosure (toggle, chevron, revealer);
 

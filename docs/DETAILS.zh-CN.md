@@ -101,6 +101,8 @@
 
 每个会话分别保存普通草稿和编辑草稿。编辑时只显示目标消息之前的历史，发送后才替换该消息及后续内容。发送或取消编辑后，输入框恢复普通草稿。切换草稿时更换文本缓冲区，异步粘贴只作用于原缓冲区。
 
+切换会话时，`gchat` 等待 `GtkViewport` 完成子控件定位后再滚到底部，确保可见内容与滚动条位置一致。
+
 输入框在文本、可视宽度或内容高度变化后合并测量请求，在 GTK 完成当前布局后按实际宽度重算高度。高度限制为 92 到 210 个逻辑像素，超过上限后在框内滚动。
 
 输入停顿 750 ms 后自动保存。切换会话、发送消息、关闭窗口或退出时立即保存。若保存失败，窗口保持打开。事务和附件清理规则见[存储](STORAGE.zh-CN.md#生命周期与事务)。
@@ -127,7 +129,7 @@
 
 `packaging/deps/manifest.py` 记录名称、版本、下载地址和 SHA256 校验和。`packaging/deps/options.py` 为共享源码指定构建系统与公共编译选项。两个平台分别维护工具链、构建顺序、安装前缀和平台专用选项。DMG 额外需要 gettext 和 CA 证书包。AppImage 还需要 Linux 桌面库，并自行构建部分 macOS 由系统提供的库。
 
-DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52) 和 [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e) 的完整提交号与归档校验和。GTK 快照已包含文本选区、工具提示和 macOS 剪贴板刷新修复。两个平台从源码构建 LibSass 和 `sassc`，将 GTK 主题从 SCSS 编译为 CSS。安装包运行时不需要这些工具。
+DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52)、[Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e) 和 [GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f) 的完整提交号与归档校验和。GTK 快照已包含文本选区、工具提示和 macOS 剪贴板刷新修复。GtkSourceView 在 GTK 校验可见文本行之前应用语法高亮，避免代码卡片首帧空白。两个平台从源码构建 LibSass 和 `sassc`，将 GTK 主题从 SCSS 编译为 CSS。安装包运行时不需要这些工具。
 
 两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。共享编译选项变化时，两个平台都会重建依赖。
 
@@ -148,6 +150,19 @@ DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz 在提交输入法文本前先通知控件清空预编辑状态，避免搜索框插入文本时仍使用旧的预编辑光标位置。 |
 | [`10-fix-gl-staging-buffer.patch`](../packaging/deps/patches/gtk4/10-fix-gl-staging-buffer.patch) | macOS, Linux | 仅在缓冲区有有效的 OpenGL 目标时调用绑定和分配函数，避免 CPU 暂存缓冲区触发 `GL_INVALID_ENUM` 并导致黑屏。 |
 | [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | 移除 `currentColor` 构造函数的 `G_GNUC_PURE` 标注，防止 LTO 优化掉引用计数递增操作，导致切换主题时错误释放共享颜色对象。 |
+| [`12-fix-gl-damage-region-leak.patch`](../packaging/deps/patches/gtk4/12-fix-gl-damage-region-leak.patch) | macOS, Linux | 在 `gdk_gl_context_real_begin_frame()` 中释放 `get_damage()` 返回的临时损坏区域，避免 OpenGL 每帧泄漏一个 `cairo_region_t`。 |
+
+### Pango 补丁
+
+| 补丁 | 生效平台 | 作用 |
+|---|---|---|
+| [`01-macos-fix-coretext-font-leak.patch`](../packaging/deps/patches/pango/01-macos-fix-coretext-font-leak.patch) | macOS | 移除新建 `PangoCoreTextFont` 时多余的引用计数，在销毁时从 `font_hash` 移除并释放 `CTFontRef` 与临时 `CGFontRef`，避免动画缩放产生的字体在整个进程生命周期内持续累积。 |
+
+### Cairo 补丁
+
+| 补丁 | 生效平台 | 作用 |
+|---|---|---|
+| [`01-macos-fix-quartz-ctfont-leak.patch`](../packaging/deps/patches/cairo/01-macos-fix-quartz-ctfont-leak.patch) | macOS | 移除 `cairo-quartz-font.c` 中对 `CTFontCreateWithGraphicsFont()` 结果多余的 `CFRetain()`，确保销毁缩放字体时释放其 `CTFontRef`。 |
 
 ### macOS 应用包
 
@@ -175,7 +190,7 @@ Flatpak 使用 GNOME 运行时提供的 GTK，不应用 DMG 和 AppImage 的 GTK
 
 `packaging/deps/check.py --target shared` 检查共享依赖，每项只检查一次。`--target macos` 和 `--target appimage` 包含共享依赖与所选平台的专用依赖。Linux 专用条目标为 `MANUAL`，需人工检查。默认的 `all` 还会检查 Flatpak 清单（`gnome-runtime` 与 `md4c`）。
 
-固定到提交的 GTK 和 Pango 显示为 `PINNED`，不参与自动更新。运行 `python3 packaging/deps/check.py --package gtk4 pango --include-mainline`，通过 Git 查询最新稳定标签和 `main` 的提交号。升级时手动更新清单中的版本、提交归档 URL 和 SHA256，并核对补丁是否仍需保留。
+固定到提交的 GTK、Pango 和 GtkSourceView 显示为 `PINNED`，不参与自动更新。运行 `python3 packaging/deps/check.py --package gtk4 pango gtksourceview5 --include-mainline`，通过 Git 查询最新稳定标签和主线提交号（GTK 和 Pango 使用 `main`，GtkSourceView 使用 `master`）。升级时手动更新清单中的版本、提交归档 URL 和 SHA256，并核对补丁是否仍需保留。
 
 `--update` 将新归档下载到 `.cache/deps/downloads/`，核对上游发布的校验和（如有），再更新清单。更新共享条目会同时影响两个原生安装包。用 `--dry-run` 预览变更。脚本默认跟踪稳定分支，使用 `--include-mainline` 和 `--include-runtime` 可分别允许跨主线和 Flatpak 运行时升级。
 

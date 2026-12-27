@@ -282,8 +282,8 @@ on_content_changed (GtkAdjustment *adj)
   gboolean streaming = app->request.phase == REQUEST_STREAMING;
   if (app->scroll.chat.follow)
     {
-      /* Ease downward growth during streaming; snap immediately on initial
-         layout or when collapsing content shrinks the range. */
+      /* GtkViewport emits changed after positioning its child. Setting the
+         value here can leave the child at the old offset until user input. */
       if (streaming && app->scroller != NULL &&
           gtk_widget_get_mapped (app->scroller) &&
           stick_bottom (&app->scroll.chat) > gtk_adjustment_get_value (adj))
@@ -293,7 +293,7 @@ on_content_changed (GtkAdjustment *adj)
       else
         {
           stick_stop_smooth (&app->scroll.chat);
-          stick_scroll (&app->scroll.chat);
+          stick_queue_scroll (&app->scroll.chat);
         }
     }
   update_chat_bar (adj, !(streaming && app->scroll.chat.follow));

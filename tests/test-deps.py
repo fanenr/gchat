@@ -60,8 +60,9 @@ class NativeSourcesTest(unittest.TestCase):
         self.assertCountEqual([item.name for item, _ in jobs], ["gnome-runtime", "md4c"])
 
     def test_snapshots_are_not_automatic_updates(self):
-        jobs = check_deps.build_jobs("shared", {"gtk4", "pango"})
-        self.assertEqual(len(jobs), 2)
+        stable = {"gtk4": "4.26.0", "pango": "1.59.1", "gtksourceview5": "5.22.1"}
+        jobs = check_deps.build_jobs("shared", set(stable))
+        self.assertEqual(len(jobs), len(stable))
         for item, checker in jobs:
             with self.subTest(package=item.name):
                 self.assertRegex(item.current_url, r"/archive/[0-9a-f]{40}\.tar\.gz$")
@@ -69,16 +70,19 @@ class NativeSourcesTest(unittest.TestCase):
                     result = check_deps.run_check(item, checker, False)
                     remote.assert_not_called()
                     self.assertEqual(result.status, "PINNED")
+                    branch = "master" if item.name == "gtksourceview5" else "main"
                     remote.return_value = (
-                        "abcdef123456\trefs/heads/main\n"
+                        f"abcdef123456\trefs/heads/{branch}\n"
                         "abc\trefs/tags/4.26.0\nabc\trefs/tags/4.27.0\n"
+                        "abc\trefs/tags/5.22.1\nabc\trefs/tags/5.23.0\n"
                         "def\trefs/tags/1.59.1\n"
                     )
                     result = check_deps.run_check(item, checker, True)
+                    self.assertIn(f"refs/heads/{branch}", remote.call_args.args[0])
                 self.assertEqual(result.status, "PINNED")
                 self.assertFalse(result.updatable)
                 self.assertIn("abcdef1234", result.note)
-                self.assertEqual(result.latest, "4.26.0" if item.name == "gtk4" else "1.59.1")
+                self.assertEqual(result.latest, stable[item.name])
                 with self.assertRaises(ValueError):
                     check_deps.update_manifest(check_deps.MANIFEST, [(item, "a" * 64)], True)
 

@@ -1,0 +1,91 @@
+PangoCoreTextFontMap stores weak font entries in font_hash (value_destroy_func
+is NULL), but pango_core_text_font_map_new_font_from_key() added an extra
+reference on newly created fonts so they were never finalized. Return the
+single reference from create_font(), remove finalized fonts from font_hash, and
+release their CTFontRef and temporary CGFontRef.
+
+--- a/pango/pangocairo-coretextfont.c
++++ b/pango/pangocairo-coretextfont.c
+@@ -273,7 +273,11 @@
+ 
+   font_id = CTFontCopyGraphicsFont (font_ref, NULL);
+   if (!font_id)
+-    return NULL;
++    {
++      CFRelease (font_ref);
++      return NULL;
++    }
++  CFRelease (font_id);
+ 
+   variations = pango_core_text_font_key_get_variations (key);
+ 
+--- a/pango/pangocoretext-fontmap.c
++++ b/pango/pangocoretext-fontmap.c
+@@ -1300,6 +1300,19 @@
+   g_hash_table_insert (ctfontmap->font_hash, key_copy, ctfont);
+ }
+ 
++void
++_pango_core_text_font_map_remove (PangoCoreTextFontMap *ctfontmap,
++                                  PangoCoreTextFont    *ctfont)
++{
++  PangoCoreTextFontKey *key = _pango_core_text_font_get_font_key (ctfont);
++
++  if (key)
++    {
++      _pango_core_text_font_set_font_key (ctfont, NULL);
++      g_hash_table_remove (ctfontmap->font_hash, key);
++    }
++}
++
+ static PangoCoreTextFont *
+ pango_core_text_font_map_new_font_from_key (PangoCoreTextFontMap *fontmap,
+                                             PangoCoreTextFontKey *key)
+@@ -1317,7 +1330,7 @@
+ 
+   pango_core_text_font_map_add (fontmap, key, font);
+ 
+-  return g_object_ref (font);
++  return font;
+ }
+ 
+ static PangoCoreTextFont *
+--- a/pango/pangocoretext-private.h
++++ b/pango/pangocoretext-private.h
+@@ -119,6 +119,8 @@
+ 
+ void                  _pango_core_text_font_set_font_map         (PangoCoreTextFont    *afont,
+                                                                   PangoCoreTextFontMap *fontmap);
++void                  _pango_core_text_font_map_remove           (PangoCoreTextFontMap *ctfontmap,
++                                                                  PangoCoreTextFont    *ctfont);
+ PangoCoreTextFace *   _pango_core_text_font_get_face             (PangoCoreTextFont    *font);
+ gpointer              _pango_core_text_font_get_context_key      (PangoCoreTextFont    *afont);
+ void                  _pango_core_text_font_set_context_key      (PangoCoreTextFont    *afont,
+--- a/pango/pangocoretext.c
++++ b/pango/pangocoretext.c
+@@ -48,16 +48,24 @@
+ {
+   PangoCoreTextFont *ctfont = (PangoCoreTextFont *)object;
+   PangoCoreTextFontPrivate *priv = ctfont->priv;
++  CTFontRef font_ref = priv->font_ref;
+ 
+   if (priv->fontmap)
+-    g_object_remove_weak_pointer (G_OBJECT (priv->fontmap), (gpointer *) &priv->fontmap);
++    {
++      _pango_core_text_font_map_remove (PANGO_CORE_TEXT_FONT_MAP (priv->fontmap), ctfont);
++      g_object_remove_weak_pointer (G_OBJECT (priv->fontmap), (gpointer *) &priv->fontmap);
++    }
+ 
+   if (priv->coverage)
+     g_object_unref (priv->coverage);
+ 
+   g_free (priv->features);
++  priv->font_ref = NULL;
+ 
+   G_OBJECT_CLASS (pango_core_text_font_parent_class)->finalize (object);
++
++  if (font_ref)
++    CFRelease (font_ref);
+ }
+ 
+ static const char *

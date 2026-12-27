@@ -2215,11 +2215,46 @@ static void
 layout_chat_scroller (int width,
                       int height)
 {
-  allocate_scroller (width, height);
-  while (g_main_context_iteration (NULL, FALSE))
+  /* Allow deferred text measurement and then the bottom scroll to settle. */
+  for (guint i = 0; i < 2; i++)
     {
+      allocate_scroller (width, height);
+      while (g_main_context_iteration (NULL, FALSE))
+        {
+        }
     }
   allocate_scroller (width, height);
+}
+
+static void
+session_layout (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  layout_chat_scroller (700, 350);
+
+  GtkWidget *viewport = gtk_scrolled_window_get_child (
+      GTK_SCROLLED_WINDOW (app->scroller));
+  GtkWidget *content = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+  app->chat = chat_new ("code", "Code");
+  g_ptr_array_add (app->chats, app->chat);
+  for (guint i = 0; i < 3; i++)
+    {
+      add_message ("user", "Example configuration");
+      add_message ("assistant", "```yaml\nhosts:\n  example.org:\n"
+                                "    user: foo\n    name: bar\n```");
+    }
+  render_chat ();
+
+  /* The adjustment alone can report the bottom while the viewport still
+     displays the top of the session. Check the actual child position. */
+  layout_chat_scroller (700, 350);
+  graphene_rect_t bounds;
+  g_assert_true (gtk_widget_compute_bounds (content, viewport, &bounds));
+  g_assert_cmpfloat (stick_bottom (&app->scroll.chat), >, 0);
+  g_assert_cmpfloat (-bounds.origin.y, ==, stick_bottom (&app->scroll.chat));
+  teardown ();
 }
 
 static void
@@ -4191,6 +4226,7 @@ main (int    argc,
   g_test_add_func ("/app/context/summary-response", summary_response);
   g_test_add_func ("/app/context/ui", context_ui);
   g_test_add_func ("/app/context/marker", context_marker);
+  g_test_add_func ("/app/session-layout", session_layout);
   g_test_add_func ("/app/latest-reminder", latest_reminder_payload);
   g_test_add_func ("/app/image-payload", image_payload);
   g_test_add_func ("/app/image-encoding-failure", image_encoding_failure);

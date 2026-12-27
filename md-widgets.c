@@ -438,6 +438,41 @@ md_defer_resize (GtkWidget *widget)
                    g_object_ref (widget), g_object_unref);
 }
 
+static void
+on_text_vadjustment_changed (GtkAdjustment *adj,
+                             gpointer       data)
+{
+  GtkWidget *view = data;
+  double upper = gtk_adjustment_get_upper (adj);
+  double *last = g_object_get_data (G_OBJECT (view), "md-vadj-upper");
+  if (last != NULL && *last == upper)
+    return;
+  if (last == NULL)
+    {
+      last = g_new (double, 1);
+      g_object_set_data_full (G_OBJECT (view), "md-vadj-upper", last, g_free);
+    }
+  *last = upper;
+  md_defer_resize (view);
+}
+
+/* GtkTextView updates vadjustment via g_object_set() on every allocation,
+   which emits "changed" even when upper is unchanged because GtkAdjustment
+   properties lack G_PARAM_EXPLICIT_NOTIFY. Requeue layout only when the
+   vertical content height actually changes. */
+void
+md_watch_text_height (GtkTextView *view)
+{
+  GtkAdjustment *adj = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view));
+  if (adj == NULL)
+    return;
+  double *last = g_new (double, 1);
+  *last = gtk_adjustment_get_upper (adj);
+  g_object_set_data_full (G_OBJECT (view), "md-vadj-upper", last, g_free);
+  g_signal_connect_object (adj, "changed",
+                           G_CALLBACK (on_text_vadjustment_changed), view, 0);
+}
+
 static GtkWidget *
 code_view (const gchar *lang)
 {
@@ -464,9 +499,6 @@ code_view (const gchar *lang)
   gtk_widget_add_css_class (view, "source-code");
   g_object_set (view, "left-margin", 16, "right-margin", 16, "top-margin", 16,
                 "bottom-margin", 16, NULL);
-  g_signal_connect_object (
-      gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view)), "changed",
-      G_CALLBACK (md_defer_resize), view, G_CONNECT_SWAPPED);
   md_attach_paragraph_selection (GTK_TEXT_VIEW (view));
   return view;
 }
@@ -608,6 +640,7 @@ md_code_card (const gchar *lang,
   g_object_set_data_full (G_OBJECT (card), "code-state", state,
                           code_card_state_free);
   gtk_box_append (GTK_BOX (card), horizontal_scroll_area (view));
+  md_watch_text_height (GTK_TEXT_VIEW (view));
   md_code_card_set_text (card, code, strlen (code), TRUE);
   return card;
 }
