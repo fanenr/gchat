@@ -4712,6 +4712,168 @@ bounded_stream_read_limit (void)
   g_clear_error (&fail.error);
 }
 
+static void
+user_image_layout (void)
+{
+  if (!setup_ui ())
+    return;
+  g_clear_pointer (&app->chat->messages, g_ptr_array_unref);
+  app->chat->messages = g_ptr_array_new_with_free_func (
+      (GDestroyNotify) message_unref);
+
+  g_autofree gchar *square_id = g_uuid_string_random ();
+  g_autofree gchar *square_path = image_path (square_id);
+  g_autofree gchar *wide_id = g_uuid_string_random ();
+  g_autofree gchar *wide_path = image_path (wide_id);
+  g_autofree gchar *dir = g_path_get_dirname (square_path);
+  g_assert_cmpint (g_mkdir_with_parents (dir, 0700), ==, 0);
+  g_autoptr (GdkPixbuf) square_px =
+      gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 240, 240);
+  gdk_pixbuf_fill (square_px, 0x336699ff);
+  g_autoptr (GError) error = NULL;
+  g_assert_true (gdk_pixbuf_save (square_px, square_path, "png", &error, NULL));
+  g_assert_no_error (error);
+  g_autoptr (GdkPixbuf) wide_px =
+      gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 320, 180);
+  gdk_pixbuf_fill (wide_px, 0x996633ff);
+  g_assert_true (gdk_pixbuf_save (wide_px, wide_path, "png", &error, NULL));
+  g_assert_no_error (error);
+
+  Message *with_text = message_new (MESSAGE_ROLE_USER, "Caption");
+  with_text->images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (with_text->images, g_strdup (square_id));
+  g_ptr_array_add (app->chat->messages, with_text);
+
+  Message *only_img = message_new (MESSAGE_ROLE_USER, "");
+  only_img->images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (only_img->images, g_strdup (wide_id));
+  g_ptr_array_add (app->chat->messages, only_img);
+
+  render_chat ();
+
+  GtkWidget *first = gtk_widget_get_first_child (app->messages);
+  GtkWidget *strip1 = gtk_widget_get_first_child (first);
+  GtkWidget *surface1 = gtk_widget_get_next_sibling (strip1);
+  g_assert_true (GTK_IS_FLOW_BOX (strip1));
+  g_assert_true (gtk_widget_has_css_class (strip1, "user-images"));
+  g_assert_cmpint (gtk_widget_get_halign (strip1), ==, GTK_ALIGN_END);
+  g_assert_true (gtk_widget_has_css_class (surface1, "user-bubble"));
+  g_assert_true (gtk_widget_get_visible (surface1));
+  GtkWidget *body1 = bubble_state (first)->body;
+  for (GtkWidget *child = gtk_widget_get_first_child (body1); child != NULL;
+       child = gtk_widget_get_next_sibling (child))
+    g_assert_false (gtk_widget_has_css_class (child, "user-image-tile"));
+  GtkWidget *tile1 = gtk_flow_box_child_get_child (
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (strip1), 0));
+  wait_for_thumb (tile1, GTK_TYPE_PICTURE, FALSE);
+  gint min_w, nat_w, min_h, nat_h;
+  gtk_widget_measure (tile1, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w,
+                      NULL, NULL);
+  gtk_widget_measure (tile1, GTK_ORIENTATION_VERTICAL, -1, &min_h, &nat_h, NULL,
+                      NULL);
+  g_assert_cmpint (min_w, ==, 96);
+  g_assert_cmpint (nat_w, ==, 96);
+  g_assert_cmpint (min_h, ==, 96);
+  g_assert_cmpint (nat_h, ==, 96);
+
+  GtkWidget *second = gtk_widget_get_next_sibling (first);
+  GtkWidget *strip2 = gtk_widget_get_first_child (second);
+  GtkWidget *surface2 = gtk_widget_get_next_sibling (strip2);
+  g_assert_true (gtk_widget_has_css_class (strip2, "user-images"));
+  g_assert_true (gtk_widget_has_css_class (surface2, "user-bubble"));
+  g_assert_false (gtk_widget_get_visible (surface2));
+  GtkWidget *tile2 = gtk_flow_box_child_get_child (
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (strip2), 0));
+  wait_for_thumb (tile2, GTK_TYPE_PICTURE, FALSE);
+  gtk_widget_measure (tile2, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w,
+                      NULL, NULL);
+  gtk_widget_measure (tile2, GTK_ORIENTATION_VERTICAL, -1, &min_h, &nat_h, NULL,
+                      NULL);
+  g_assert_cmpint (min_w, ==, 128);
+  g_assert_cmpint (nat_w, ==, 128);
+  g_assert_cmpint (min_h, ==, 72);
+  g_assert_cmpint (nat_h, ==, 72);
+
+  /* 1-5 images must leave zero trailing gap on the right and emit no GTK
+     warnings during measurement/allocation. */
+  for (guint count = 1; count <= 5; count++)
+    {
+      Message *msg = message_new (MESSAGE_ROLE_USER, "Grid");
+      msg->images = g_ptr_array_new_with_free_func (g_free);
+      for (guint j = 0; j < count; j++)
+        g_ptr_array_add (msg->images, g_strdup (square_id));
+      g_ptr_array_add (app->chat->messages, msg);
+    }
+  Message *mixed = message_new (MESSAGE_ROLE_USER, "Mixed");
+  mixed->images = g_ptr_array_new_with_free_func (g_free);
+  for (guint j = 0; j < 4; j++)
+    g_ptr_array_add (mixed->images, g_strdup (square_id));
+  g_ptr_array_add (mixed->images, g_strdup (wide_id));
+  g_ptr_array_add (app->chat->messages, mixed);
+  Message *missing = message_new (MESSAGE_ROLE_USER, "");
+  missing->images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (missing->images, g_uuid_string_random ());
+  g_ptr_array_add (app->chat->messages, missing);
+  render_chat ();
+
+  GtkWidget *cursor = gtk_widget_get_next_sibling (
+      gtk_widget_get_next_sibling (gtk_widget_get_first_child (app->messages)));
+  for (guint count = 1; count <= 5; count++)
+    {
+      GtkWidget *strip = gtk_widget_get_first_child (cursor);
+      guint cols = MIN (count, 4u);
+      gint expected_w = (gint) (cols * 96 + (cols - 1) * 6);
+      gint strip_min_w, strip_nat_w, strip_min_h, strip_nat_h;
+      gtk_widget_measure (strip, GTK_ORIENTATION_HORIZONTAL, -1, &strip_min_w,
+                          &strip_nat_w, NULL, NULL);
+      g_assert_cmpint (strip_nat_w, ==, expected_w);
+      gtk_widget_measure (strip, GTK_ORIENTATION_VERTICAL, expected_w,
+                          &strip_min_h, &strip_nat_h, NULL, NULL);
+      gtk_widget_allocate (strip, expected_w, strip_nat_h, -1, NULL);
+      GtkWidget *edge_tile = gtk_flow_box_child_get_child (
+          gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (strip),
+                                           (gint) count - 1));
+      graphene_rect_t bounds;
+      g_assert_true (gtk_widget_compute_bounds (edge_tile, strip, &bounds));
+      g_assert_cmpfloat_with_epsilon (bounds.origin.x + bounds.size.width,
+                                      (float) expected_w, 0.5f);
+      cursor = gtk_widget_get_next_sibling (cursor);
+    }
+
+  GtkWidget *mixed_strip = gtk_widget_get_first_child (cursor);
+  gint mixed_min_w, mixed_nat_w, mixed_min_h, mixed_nat_h;
+  gint mixed_expected_w = 4 * 128 + 3 * 6;
+  gtk_widget_measure (mixed_strip, GTK_ORIENTATION_HORIZONTAL, -1, &mixed_min_w,
+                      &mixed_nat_w, NULL, NULL);
+  g_assert_cmpint (mixed_nat_w, ==, mixed_expected_w);
+  gtk_widget_measure (mixed_strip, GTK_ORIENTATION_VERTICAL, mixed_expected_w,
+                      &mixed_min_h, &mixed_nat_h, NULL, NULL);
+  gtk_widget_allocate (mixed_strip, mixed_expected_w, mixed_nat_h, -1, NULL);
+  GtkWidget *mixed_last = gtk_flow_box_child_get_child (
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (mixed_strip), 4));
+  graphene_rect_t mixed_bounds;
+  g_assert_true (
+      gtk_widget_compute_bounds (mixed_last, mixed_strip, &mixed_bounds));
+  g_assert_cmpfloat_with_epsilon (
+      mixed_bounds.origin.x + mixed_bounds.size.width,
+      (float) mixed_expected_w, 0.5f);
+  cursor = gtk_widget_get_next_sibling (cursor);
+
+  GtkWidget *missing_strip = gtk_widget_get_first_child (cursor);
+  GtkWidget *missing_tile = gtk_flow_box_child_get_child (
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (missing_strip), 0));
+  GtkWidget *missing_icon = gtk_widget_get_first_child (missing_tile);
+  g_assert_true (GTK_IS_IMAGE (missing_icon));
+  g_assert_cmpstr (gtk_image_get_icon_name (GTK_IMAGE (missing_icon)), ==,
+                   "image-missing-symbolic");
+  g_assert_cmpstr (gtk_widget_get_tooltip_text (missing_tile), ==,
+                   _ ("Image unavailable"));
+
+  g_assert_cmpint (g_unlink (square_path), ==, 0);
+  g_assert_cmpint (g_unlink (wide_path), ==, 0);
+  teardown ();
+}
+
 int
 main (int    argc,
       char **argv)
@@ -4764,6 +4926,7 @@ main (int    argc,
   g_test_add_func ("/app/stop-preparation-for-close",
                    stop_preparation_for_close);
   g_test_add_func ("/app/image-payload-limits", image_payload_limits);
+  g_test_add_func ("/app/user-image-layout", user_image_layout);
   g_test_add_func ("/app/image-import", image_import);
   g_test_add_func ("/app/message-whitespace", message_whitespace);
   g_test_add_func ("/app/new-chat-reuse", new_chat_reuse);

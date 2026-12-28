@@ -679,6 +679,9 @@ thought_state (GtkWidget *revealer)
 
 #define IMAGE_RESULT_THUMB_WIDTH  120
 #define IMAGE_RESULT_THUMB_HEIGHT 96
+#define USER_IMAGE_MAX_WIDTH        128
+#define USER_IMAGE_MAX_HEIGHT       96
+#define USER_IMAGE_PLACEHOLDER_SIZE 96
 
 typedef struct
 {
@@ -792,6 +795,8 @@ typedef struct
 {
   GtkWidget *child;
   gchar     *url;
+  int        width;
+  int        height;
 } ImageThumbPrivate;
 
 G_DEFINE_TYPE_WITH_PRIVATE (ImageThumb, image_thumb, GTK_TYPE_WIDGET)
@@ -803,7 +808,7 @@ image_thumb_get_request_mode (GtkWidget *widget G_GNUC_UNUSED)
 }
 
 static void
-image_thumb_measure (GtkWidget      *widget G_GNUC_UNUSED,
+image_thumb_measure (GtkWidget      *widget,
                      GtkOrientation  orientation,
                      int             for_size G_GNUC_UNUSED,
                      int            *minimum,
@@ -811,9 +816,11 @@ image_thumb_measure (GtkWidget      *widget G_GNUC_UNUSED,
                      int            *minimum_baseline,
                      int            *natural_baseline)
 {
+  ImageThumbPrivate *priv =
+      image_thumb_get_instance_private (IMAGE_THUMB (widget));
   int size = orientation == GTK_ORIENTATION_HORIZONTAL
-                 ? IMAGE_RESULT_THUMB_WIDTH
-                 : IMAGE_RESULT_THUMB_HEIGHT;
+                 ? priv->width
+                 : priv->height;
   *minimum = size;
   *natural = size;
   if (minimum_baseline != NULL)
@@ -867,8 +874,23 @@ image_thumb_class_init (ImageThumbClass *klass)
 static void
 image_thumb_init (ImageThumb *self)
 {
-  gtk_widget_add_css_class (GTK_WIDGET (self), "image-result-thumb");
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (self);
+  priv->width = IMAGE_RESULT_THUMB_WIDTH;
+  priv->height = IMAGE_RESULT_THUMB_HEIGHT;
   gtk_widget_set_overflow (GTK_WIDGET (self), GTK_OVERFLOW_HIDDEN);
+}
+
+static void
+image_thumb_set_size (ImageThumb *self,
+                      int         width,
+                      int         height)
+{
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (self);
+  if (priv->width == width && priv->height == height)
+    return;
+  priv->width = width;
+  priv->height = height;
+  gtk_widget_queue_resize (GTK_WIDGET (self));
 }
 
 static void
@@ -998,6 +1020,7 @@ image_result_card (const ImageSearchResult *item,
   if (show_thumb)
     {
       ImageThumb *thumb = g_object_new (IMAGE_TYPE_THUMB, NULL);
+      gtk_widget_add_css_class (GTK_WIDGET (thumb), "image-result-thumb");
       gtk_widget_set_hexpand (GTK_WIDGET (thumb), TRUE);
       ImageThumbPrivate *priv = image_thumb_get_instance_private (thumb);
       if (item->image_url != NULL)
@@ -1874,6 +1897,75 @@ finish_reply_ui (void)
   invalidate_chat_gap_targets ();
 }
 
+static void
+user_image_apply_texture (GtkWidget  *widget,
+                          GdkTexture *texture)
+{
+  ImageThumb *thumb = IMAGE_THUMB (widget);
+  if (texture == NULL)
+    {
+      GtkWidget *icon = gtk_image_new_from_icon_name ("image-missing-symbolic");
+      gtk_image_set_pixel_size (GTK_IMAGE (icon), 24);
+      gtk_widget_add_css_class (icon, "dimmed");
+      gtk_widget_set_tooltip_text (GTK_WIDGET (thumb), _ ("Image unavailable"));
+      image_thumb_set_size (thumb, USER_IMAGE_PLACEHOLDER_SIZE,
+                            USER_IMAGE_PLACEHOLDER_SIZE);
+      image_thumb_set_child (thumb, icon);
+      return;
+    }
+  int width = gdk_texture_get_width (texture);
+  int height = gdk_texture_get_height (texture);
+  if (width > USER_IMAGE_MAX_WIDTH || height > USER_IMAGE_MAX_HEIGHT)
+    {
+      gdouble scale = MIN ((gdouble) USER_IMAGE_MAX_WIDTH / width,
+                           (gdouble) USER_IMAGE_MAX_HEIGHT / height);
+      width = MAX (1, (int) (width * scale + 0.5));
+      height = MAX (1, (int) (height * scale + 0.5));
+    }
+  image_thumb_set_size (thumb, width, height);
+  GtkWidget *picture = gtk_picture_new_for_paintable (GDK_PAINTABLE (texture));
+  gtk_picture_set_alternative_text (GTK_PICTURE (picture),
+                                    _ ("Attached image"));
+  gtk_picture_set_can_shrink (GTK_PICTURE (picture), TRUE);
+  gtk_picture_set_content_fit (GTK_PICTURE (picture),
+                               GTK_CONTENT_FIT_CONTAIN);
+  image_thumb_set_child (thumb, picture);
+}
+
+static GtkWidget *
+user_images_strip (GPtrArray *images)
+{
+  GtkWidget *strip = gtk_flow_box_new ();
+  gtk_widget_add_css_class (strip, "user-images");
+  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (strip), GTK_SELECTION_NONE);
+  gtk_flow_box_set_activate_on_single_click (GTK_FLOW_BOX (strip), FALSE);
+  /* Homogeneous columns avoid a GTK4 GtkFlowBox bug where right-aligned
+     mixed-width rows measure a child with the wrong column width. */
+  gtk_flow_box_set_homogeneous (GTK_FLOW_BOX (strip), TRUE);
+  gtk_flow_box_set_column_spacing (GTK_FLOW_BOX (strip), 6);
+  gtk_flow_box_set_row_spacing (GTK_FLOW_BOX (strip), 6);
+  gtk_flow_box_set_min_children_per_line (GTK_FLOW_BOX (strip), 1);
+  gtk_flow_box_set_max_children_per_line (GTK_FLOW_BOX (strip),
+                                          MIN (images->len, 4u));
+  gtk_widget_set_halign (strip, GTK_ALIGN_END);
+  for (guint j = 0; j < images->len; j++)
+    {
+      const gchar *id = g_ptr_array_index (images, j);
+      ImageThumb *tile = g_object_new (IMAGE_TYPE_THUMB, NULL);
+      gtk_widget_add_css_class (GTK_WIDGET (tile), "user-image-tile");
+      image_thumb_set_size (tile, USER_IMAGE_PLACEHOLDER_SIZE,
+                            USER_IMAGE_PLACEHOLDER_SIZE);
+      gtk_widget_set_halign (GTK_WIDGET (tile), GTK_ALIGN_END);
+      gtk_widget_set_valign (GTK_WIDGET (tile), GTK_ALIGN_END);
+      image_thumb_set_child (tile, gtk_label_new ("…"));
+      image_preview_load (GTK_WIDGET (tile), id, user_image_apply_texture);
+      gtk_flow_box_append (GTK_FLOW_BOX (strip), GTK_WIDGET (tile));
+      gtk_widget_set_focusable (gtk_widget_get_parent (GTK_WIDGET (tile)),
+                                FALSE);
+    }
+  return strip;
+}
+
 /* Prepended history reuses existing navigation rows and has no counter. */
 static GtkWidget *
 render_message_bubble (guint      index,
@@ -1883,27 +1975,30 @@ render_message_bubble (guint      index,
   Message *msg = g_ptr_array_index (app->chat->messages, index);
   GtkWidget *bubble = bubble_new_at (msg->role, after, turn == NULL);
   GtkBox *body = GTK_BOX (bubble_state (bubble)->body);
+  GtkWidget *surface = gtk_widget_get_parent (GTK_WIDGET (body));
+  gboolean has_text = msg->content != NULL && *msg->content != '\0';
+  gboolean has_images = msg->images != NULL && msg->images->len > 0;
   if (msg->role == MESSAGE_ROLE_USER)
     {
       if (turn != NULL)
         add_message_nav_row (bubble, msg->content, index, ++(*turn));
       else
         bind_message_nav_bubble (index, bubble);
-      if (msg->images != NULL)
+      if (has_images)
         {
-          for (guint j = 0; j < msg->images->len; j++)
-            {
-              const gchar *id = g_ptr_array_index (msg->images, j);
-              gtk_box_append (body, image_widget (id, FALSE));
-            }
+          gtk_box_insert_child_after (GTK_BOX (bubble),
+                                      user_images_strip (msg->images), NULL);
+          if (!has_text)
+            gtk_widget_set_visible (surface, FALSE);
         }
     }
   else if (msg->reasoning != NULL && *msg->reasoning)
     {
       gtk_box_append (body, thought_widget_for_message (msg, msg->duration));
     }
-  md_render (body, msg->content);
-  if (msg->role == MESSAGE_ROLE_USER)
+  if (has_text || !has_images)
+    md_render (body, msg->content);
+  if (msg->role == MESSAGE_ROLE_USER && has_text)
     layout_user_bubble (GTK_WIDGET (body), msg->content);
   finish_message_bubble (bubble, index);
   return bubble;

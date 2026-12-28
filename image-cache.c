@@ -250,13 +250,14 @@ preview_texture (GdkPixbuf *pixbuf,
 
 typedef struct
 {
-  GWeakRef     box;
-  gchar       *path, *key;
-  goffset      size;
-  gint64       mtime;
-  gboolean     thumbnail;
-  const gchar *mime;
-  gint         longest_side;
+  GWeakRef         box;
+  gchar           *path, *key;
+  goffset          size;
+  gint64           mtime;
+  gboolean         thumbnail;
+  const gchar     *mime;
+  gint             longest_side;
+  MdImageCallback  callback;
 } Preview;
 
 static void
@@ -323,21 +324,79 @@ preview_done (GObject      *source G_GNUC_UNUSED,
 {
   GTask *task = G_TASK (result);
   Preview *preview = g_task_get_task_data (task);
-  g_autoptr (GtkBox) box = g_weak_ref_get (&preview->box);
-  if (box == NULL || app == NULL || app->closing)
+  g_autoptr (GtkWidget) target = g_weak_ref_get (&preview->box);
+  if (target == NULL || app == NULL || app->closing)
     return;
   g_autoptr (GdkTexture) texture = g_task_propagate_pointer (task, NULL);
+  if (texture != NULL)
+    {
+      image_meta_cache_put (preview->path, preview->mime, preview->longest_side,
+                            preview->size, preview->mtime);
+      image_texture_cache_put (preview->key, texture, preview->size,
+                               preview->mtime);
+    }
+  if (preview->callback != NULL)
+    {
+      preview->callback (target, texture);
+      return;
+    }
+  GtkBox *box = GTK_BOX (target);
   clear_box_children (box);
   if (texture == NULL)
     {
       gtk_box_append (box, missing_preview (preview->thumbnail));
       return;
     }
-  image_meta_cache_put (preview->path, preview->mime, preview->longest_side,
-                        preview->size, preview->mtime);
-  image_texture_cache_put (preview->key, texture, preview->size,
-                           preview->mtime);
   gtk_box_append (box, preview_picture (texture));
+}
+
+static void
+start_preview_task (GtkWidget       *target,
+                    gchar           *path,
+                    gchar           *key,
+                    goffset          size,
+                    gint64           mtime,
+                    gboolean         thumbnail,
+                    MdImageCallback  callback)
+{
+  Preview *preview = g_new0 (Preview, 1);
+  g_weak_ref_init (&preview->box, target);
+  preview->thumbnail = thumbnail;
+  preview->path = path;
+  preview->key = key;
+  preview->size = size;
+  preview->mtime = mtime;
+  preview->callback = callback;
+  GCancellable *cancel = g_cancellable_new ();
+  g_object_set_data_full (G_OBJECT (target), "preview-cancel", cancel,
+                          image_cancel);
+  g_autoptr (GTask) task = g_task_new (NULL, cancel, preview_done, NULL);
+  g_task_set_task_data (task, preview, preview_free);
+  g_task_run_in_thread (task, preview_thread);
+}
+
+void
+image_preview_load (GtkWidget       *widget,
+                    const gchar     *id,
+                    MdImageCallback  callback)
+{
+  g_autofree gchar *path = image_path (id);
+  goffset size;
+  gint64 mtime;
+  if (!stat_image_file (path, &size, &mtime))
+    {
+      callback (widget, NULL);
+      return;
+    }
+  g_autofree gchar *key = g_strdup_printf ("%s:p", path);
+  g_autoptr (GdkTexture) texture = image_texture_cache_get (key, size, mtime);
+  if (texture != NULL)
+    {
+      callback (widget, texture);
+      return;
+    }
+  start_preview_task (widget, g_steal_pointer (&path), g_steal_pointer (&key),
+                      size, mtime, FALSE, callback);
 }
 
 GtkWidget *
@@ -363,19 +422,8 @@ image_widget (const gchar *id,
                                    ATTACHMENT_THUMB_SIZE);
     }
   gtk_box_append (GTK_BOX (box), gtk_label_new ("…"));
-  Preview *preview = g_new0 (Preview, 1);
-  g_weak_ref_init (&preview->box, box);
-  preview->thumbnail = thumbnail;
-  preview->path = g_steal_pointer (&path);
-  preview->key = g_steal_pointer (&key);
-  preview->size = size;
-  preview->mtime = mtime;
-  GCancellable *cancel = g_cancellable_new ();
-  g_object_set_data_full (G_OBJECT (box), "preview-cancel", cancel,
-                          image_cancel);
-  g_autoptr (GTask) task = g_task_new (NULL, cancel, preview_done, NULL);
-  g_task_set_task_data (task, preview, preview_free);
-  g_task_run_in_thread (task, preview_thread);
+  start_preview_task (box, g_steal_pointer (&path), g_steal_pointer (&key),
+                      size, mtime, thumbnail, NULL);
   return box;
 }
 

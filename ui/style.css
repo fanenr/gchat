@@ -7,6 +7,12 @@
   border-radius: 20px;
   padding: 10px 16px;
 }
+.user-images { margin-bottom: 4px; }
+.user-images > flowboxchild { padding: 0; }
+.user-image-tile {
+  border-radius: 12px;
+  background-color: alpha(@window_fg_color, .06);
+}
 
 .msg-actions-row { margin-top: 6px; }
 .compact-action { min-width: 16px; min-height: 16px; padding: 2px 3px; }

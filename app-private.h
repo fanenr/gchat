@@ -393,6 +393,12 @@ void           image_texture_cache_put (const gchar *key,
                                         GdkTexture  *texture,
                                         goffset      file_size,
                                         gint64       mtime);
+/* Load an uncropped attachment preview into widget on the main loop. Calls
+   callback synchronously on a cache hit or missing file, or asynchronously on
+   a cache miss (cancelling when widget is destroyed). Texture is borrowed. */
+void           image_preview_load      (GtkWidget       *widget,
+                                        const gchar     *id,
+                                        MdImageCallback  callback);
 /* Return a floating widget that cancels pending decoding on destruction. */
 GtkWidget     *image_widget            (const gchar *id,
                                         gboolean     thumbnail);
