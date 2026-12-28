@@ -1393,15 +1393,23 @@ font_size_reset_visible (GBinding     *binding G_GNUC_UNUSED,
 }
 
 static gboolean
-on_font_reflow (GtkWidget     *widget,
-                GdkFrameClock *clock G_GNUC_UNUSED,
-                gpointer       data)
+reflow_fonts (gpointer window)
 {
-  guint *frames = data;
-  if (--*frames)
-    return G_SOURCE_CONTINUE;
-  if (app != NULL && app->window == widget && !app->closing)
+  if (app != NULL && app->window == window && !app->closing)
     refresh_message_fonts ();
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean
+on_font_tick (GtkWidget     *window,
+              GdkFrameClock *clock G_GNUC_UNUSED,
+              gpointer       data G_GNUC_UNUSED)
+{
+  /* The tick precedes GTK's layout pass. Measure in the following idle
+     so Pango sees the new font even when the window was previously hidden. */
+  g_object_set_data (G_OBJECT (window), "font-tick-pending", NULL);
+  g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, reflow_fonts,
+                   g_object_ref (window), g_object_unref);
   return G_SOURCE_REMOVE;
 }
 
@@ -1409,13 +1417,12 @@ static void
 apply_font_setting (const FontSetting *setting)
 {
   refresh_font_css ();
-  if (setting == &FONT_SETTINGS[0] && app != NULL && app->window != NULL)
+  if (setting == &FONT_SETTINGS[0] && app != NULL && app->window != NULL &&
+      g_object_get_data (G_OBJECT (app->window), "font-tick-pending") == NULL)
     {
-      /* Wait for GTK to update font contexts before measuring list markers. */
-      g_autofree guint *frames = g_new (guint, 1);
-      *frames = 2;
-      gtk_widget_add_tick_callback (app->window, on_font_reflow,
-                                    g_steal_pointer (&frames), g_free);
+      g_object_set_data (G_OBJECT (app->window), "font-tick-pending",
+                         GINT_TO_POINTER (1));
+      gtk_widget_add_tick_callback (app->window, on_font_tick, NULL, NULL);
     }
 }
 

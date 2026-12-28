@@ -8,7 +8,8 @@
 
 #include <math.h>
 
-#define TABLE_MIN_COL_WIDTH 120
+/* Allow eight full-width glyphs at the default 14px size plus cell margins. */
+#define TABLE_MIN_COL_WIDTH 136
 #define MAX_QUOTE_BARS 8
 
 typedef struct
@@ -2289,7 +2290,7 @@ md_refresh_fonts (GtkBox *box)
                                GINT_TO_POINTER (margin + width));
         }
       while (gtk_text_iter_forward_line (&iter));
-      md_defer_resize (view);
+      gtk_widget_queue_resize (view);
     }
 }
 
@@ -2325,9 +2326,4 @@ md_render (GtkBox      *box,
 
   const gchar *input = text != NULL ? text : "";
   md_parse_into_ctx (&ctx, input, strlen (input));
-
-  /* A view inserted into a mapped container right after creation measures 0x0
-     in this frame; requeue the layout for the next frame, or the reply stays
-     blank. */
-  md_defer_resize (GTK_WIDGET (box));
 }

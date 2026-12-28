@@ -1428,9 +1428,7 @@ on_input_key (GtkEventControllerKey *controller,
   if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) &&
       !(state & GDK_SHIFT_MASK))
     {
-      /* This controller runs before the one GtkTextView installs (event
-         controllers run in the order they were added). Enter during composition
-         commits the text, so pass it on to the input method. */
+      /* Let the input method commit its composition before handling Enter. */
       if (app->preedit)
         return GDK_EVENT_PROPAGATE;
       if (request_busy ())
@@ -1861,6 +1859,8 @@ build_content (void)
       GTK_ACCESSIBLE (app->input), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
       _ ("Message DeepSeek. Enter to send, Shift+Enter for a new line"), -1);
   GtkEventController *keys = gtk_event_controller_key_new ();
+  /* Handle shortcuts before GtkTextView's bubble-phase IM controller. */
+  gtk_event_controller_set_propagation_phase (keys, GTK_PHASE_CAPTURE);
   g_signal_connect (keys, "key-pressed", G_CALLBACK (on_input_key), NULL);
   gtk_widget_add_controller (app->input, keys);
   g_signal_connect (app->input, "preedit-changed",

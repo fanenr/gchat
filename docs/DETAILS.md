@@ -83,6 +83,12 @@ Each assistant message stores its own usage snapshot. The independent `usage_eve
 
 `md4c` parses CommonMark and GFM extensions. Prose uses `GtkTextView`, tables use `GtkGrid`, and code cards use `GtkSourceView`. Dragging from a margin or gap selects text in a nearby widget. Clicking a blank area clears the selection.
 
+GTK lays out new and updated Markdown widgets. When a text view’s content height changes, `gchat` coalesces notifications for that view and requests a new measurement after layout. The horizontal table container measures wrapped rows at the available width. After a prose font change, `gchat` remeasures list markers and user bubbles once GTK updates the font contexts.
+
+For wide tables, `gchat` budgets 136 logical pixels per column, up to 32 columns, without stretching short tables beyond their natural width. This accommodates eight full-width characters at the default font size plus cell margins. The tallest cell sets the row height, including cells outside the viewport.
+
+On wide tables, `gchat` locks a horizontal swipe to that axis until the gesture ends. Small vertical movements do not scroll the session when the swipe reverses or reaches an edge. Discrete wheel events are evaluated individually.
+
 The GTK frame clock paces output at UTF-8 character boundaries. `md-stream.c` keeps completed blocks in place and updates the trailing prose or code card. For raw HTML, `md4c` identifies block boundaries using the same rules for indentation, lists, and quotes as the final render. Prose temporarily closes incomplete inline markers and shows a caret. New bubbles append without rebuilding history. `GtkRevealer` collapses reasoning, and the viewport follows the output smoothly.
 
 Streaming and full rendering share the same code card. It hides one final line break on screen but preserves it when copying. When the stream reparses the last block, it reuses code cards by language and tables by column count.
@@ -102,6 +108,8 @@ Streaming and full rendering share the same code card. It hides one final line b
 Each session stores a normal draft and an edit draft separately. Editing displays only the history before the selected message. Sending the edit replaces that message and the subsequent history. Sending or cancelling the edit restores the normal draft. Each draft gets its own text buffer so an asynchronous paste affects only the original buffer.
 
 When switching sessions, `gchat` scrolls to the bottom after `GtkViewport` finishes positioning its child. This keeps the visible content in sync with the scrollbar.
+
+When loading earlier messages, `gchat` records the first existing message’s position in the viewport. Navigation anchors the destination message instead. When the content height changes, `gchat` adjusts the scroll offset after layout using the anchor’s position. Scrolling manually or jumping to the latest message releases the anchor.
 
 The input box coalesces changes to text, visible width and content height. It measures the text at the allocated width after the current GTK layout pass. The box grows from 92 to 210 logical pixels, then scrolls internally.
 
@@ -210,6 +218,13 @@ GTK, Pango, and GtkSourceView commit snapshots show as `PINNED` and never update
 The regression suite in `tests/` runs against temporary directories with no external network access (`meson test -C build --print-errorlogs`, or `xvfb-run -a meson test -C build` when headless). On Apple silicon with GTK 4.22 or later, the icon tests check the dimensions of all ten PNG files and reject empty SVG input.
 
 The DMG and AppImage packagers set `GCHAT_TEST_BUNDLED_GTK=1` during tests to check that clearing a multiline selection after a heading removes all highlighting.
+
+These tests show windows and need a display that keeps delivering frames. Run them on an active desktop or a separate virtual display:
+
+```sh
+build/test-md -m slow -p /markdown/mapped-reply-layout
+build/test-app -m slow -p /app/mapped-font-reflow
+```
 
 ## Known limits
 

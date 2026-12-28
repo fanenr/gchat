@@ -75,6 +75,9 @@ popover.row-menu .row-menu-item label {
 .row-menu-danger:hover { background: alpha(@error_color, .12); }
 .row-menu-danger:active { background: alpha(@error_color, .18); }
 .message-nav-list.boxed-list { box-shadow: none; }
+.message-nav-list label {
+  font-family: "PingFang SC", "Noto Sans CJK SC", sans-serif;
+}
 .sidebar-group {
   min-height: 0;
   padding: 10px 16px 3px 16px;

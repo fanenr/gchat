@@ -1150,7 +1150,6 @@ stream_start_live_code (MdStream    *stream,
   stream->live_fence_char = fence_char;
   stream->live_fence_len = fence_len;
   stream->live_fence_indent = fence_indent;
-  md_defer_resize (GTK_WIDGET (stream->box));
 }
 
 static void
@@ -1284,7 +1283,6 @@ stream_commit_range (MdStream    *stream,
   stream->committed = end;
   stream->committed_last_block = ctx.last_block;
   stream->continuing_list = next_list_cont;
-  md_defer_resize (GTK_WIDGET (stream->box));
 }
 
 static void
@@ -1330,18 +1328,13 @@ stream_render_tail (MdStream    *stream,
       stream->tail_mark =
           gtk_text_buffer_create_mark (buffer, NULL, &start, TRUE);
       g_ptr_array_set_size (stream->tail_widgets, 0);
-      md_defer_resize (GTK_WIDGET (stream->box));
     }
-  else if (stream->tail_widgets->len > 0)
+  else if (reusing_view && stream->tail_widgets->len > 0)
     {
-      if (reusing_view)
-        {
-          GtkTextView *prev = stream->tail_view;
-          stream_drop_empty_tail_view (stream);
-          if (stream->tail_view == NULL && ctx.view == prev)
-            ctx.view = NULL;
-        }
-      md_defer_resize (GTK_WIDGET (stream->box));
+      GtkTextView *prev = stream->tail_view;
+      stream_drop_empty_tail_view (stream);
+      if (stream->tail_view == NULL && ctx.view == prev)
+        ctx.view = NULL;
     }
 
   restore_committed_selection (stream->tail_view, &saved);

@@ -183,57 +183,46 @@ md_lookup_language (const gchar *lang)
   return found;
 }
 
-/* Nested horizontal scrollers can steal vertical or diagonal trackpad scrolls
-   from the outer chat viewport. Capture scroll events and lock to horizontal
-   scrolling only when horizontal motion dominates. */
-typedef struct
+static gboolean
+horizontal_motion (double delta_x,
+                   double delta_y)
 {
-  GtkAdjustment *adjustment;
-  gboolean       horizontal;
-} HorizontalScroll;
-
-static void
-horizontal_scroll_reset (GtkEventControllerScroll *controller G_GNUC_UNUSED,
-                         HorizontalScroll         *scroll)
-{
-  scroll->horizontal = FALSE;
+  return fabs (delta_x) > fabs (delta_y) * 1.2;
 }
 
 static gboolean
-horizontal_scroll (GtkEventControllerScroll *controller G_GNUC_UNUSED,
-                   double                    delta_x,
-                   double                    delta_y,
-                   HorizontalScroll         *scroll)
+scroll_by (GtkEventControllerScroll *controller,
+           GtkAdjustment            *adjustment,
+           double                    delta_x)
 {
-  if (!scroll->horizontal && fabs (delta_x) > fabs (delta_y) * 1.2)
-    scroll->horizontal = TRUE;
-  if (!scroll->horizontal)
-    return GDK_EVENT_PROPAGATE;
+  /* Match GtkScrolledWindow's wheel step. Surface deltas are in pixels. */
+  GdkScrollUnit unit = gtk_event_controller_scroll_get_unit (controller);
+  if (unit == GDK_SCROLL_UNIT_WHEEL)
+    delta_x *= pow (gtk_adjustment_get_page_size (adjustment), 2.0 / 3.0);
 
-  gtk_adjustment_set_value (
-      scroll->adjustment,
-      gtk_adjustment_get_value (scroll->adjustment) + delta_x);
-  return GDK_EVENT_STOP;
+  double value = gtk_adjustment_get_value (adjustment);
+  gtk_adjustment_set_value (adjustment, value + delta_x);
+  return gtk_adjustment_get_value (adjustment) != value;
 }
 
-static void
-attach_horizontal_scroll (GtkWidget     *widget,
-                          GtkAdjustment *adjustment)
+static gboolean
+horizontal_scroll (GtkEventControllerScroll *controller,
+                   double                    delta_x,
+                   double                    delta_y,
+                   GtkAdjustment            *adjustment)
 {
-  HorizontalScroll *scroll = g_new0 (HorizontalScroll, 1);
-  scroll->adjustment = adjustment;
+  return horizontal_motion (delta_x, delta_y) &&
+         scroll_by (controller, adjustment, delta_x);
+}
+
+static GtkEventController *
+attach_horizontal_scroll (GtkWidget *widget)
+{
   GtkEventController *controller = gtk_event_controller_scroll_new (
       GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
   gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
-  g_signal_connect (controller, "scroll-begin",
-                    G_CALLBACK (horizontal_scroll_reset), scroll);
-  g_signal_connect (controller, "scroll", G_CALLBACK (horizontal_scroll),
-                    scroll);
-  g_signal_connect (controller, "scroll-end",
-                    G_CALLBACK (horizontal_scroll_reset), scroll);
-  g_object_set_data_full (G_OBJECT (widget), "horizontal-scroll", scroll,
-                          g_free);
   gtk_widget_add_controller (widget, controller);
+  return controller;
 }
 
 static GtkWidget *
@@ -246,8 +235,9 @@ horizontal_scroll_area (GtkWidget *child)
                                   GTK_POLICY_NEVER);
   gtk_scrolled_window_set_child (scroller, child);
   gtk_box_append (GTK_BOX (area), GTK_WIDGET (scroller));
-  attach_horizontal_scroll (area,
-                            gtk_scrolled_window_get_hadjustment (scroller));
+  g_signal_connect_object (attach_horizontal_scroll (area), "scroll",
+                           G_CALLBACK (horizontal_scroll),
+                           gtk_scrolled_window_get_hadjustment (scroller), 0);
   return area;
 }
 
@@ -265,6 +255,8 @@ typedef struct
 
   int            min_content_width;
   gboolean       allocating;
+  gboolean       swiping;
+  gboolean       horizontal;
 } MdHScrollPrivate;
 
 /* Horizontal-only scroll container that preserves height-for-width measurement.
@@ -395,6 +387,53 @@ md_hscroll_class_init (MdHScrollClass *klass)
 }
 
 static void
+table_swipe_begin (GtkEventControllerScroll *controller G_GNUC_UNUSED,
+                   MdHScroll                *self)
+{
+  MdHScrollPrivate *priv = md_hscroll_get_instance_private (self);
+  priv->swiping = TRUE;
+  priv->horizontal = FALSE;
+}
+
+static void
+table_swipe_end (GtkEventControllerScroll *controller G_GNUC_UNUSED,
+                 MdHScroll                *self)
+{
+  MdHScrollPrivate *priv = md_hscroll_get_instance_private (self);
+  priv->swiping = FALSE;
+  priv->horizontal = FALSE;
+}
+
+static gboolean
+table_scroll (GtkEventControllerScroll *controller,
+              double                    delta_x,
+              double                    delta_y,
+              MdHScroll                *self)
+{
+  MdHScrollPrivate *priv = md_hscroll_get_instance_private (self);
+  GtkAdjustment *adj = priv->hadjustment;
+  if (gtk_adjustment_get_upper (adj) <= gtk_adjustment_get_page_size (adj))
+    return GDK_EVENT_PROPAGATE;
+
+  /* Discrete wheels need not emit begin/end. Only latch continuous swipes:
+     at a reversal or an edge, vertical noise must not move the transcript. */
+  GdkEvent *event = gtk_event_controller_get_current_event (
+      GTK_EVENT_CONTROLLER (controller));
+  if (!priv->swiping || (event != NULL &&
+                         gdk_scroll_event_get_direction (event) !=
+                             GDK_SCROLL_SMOOTH))
+    {
+      return horizontal_scroll (controller, delta_x, delta_y, adj);
+    }
+  if (!priv->horizontal && !horizontal_motion (delta_x, delta_y))
+    return GDK_EVENT_PROPAGATE;
+
+  priv->horizontal = TRUE;
+  scroll_by (controller, adj, delta_x);
+  return GDK_EVENT_STOP;
+}
+
+static void
 md_hscroll_init (MdHScroll *self)
 {
   MdHScrollPrivate *priv = md_hscroll_get_instance_private (self);
@@ -402,7 +441,13 @@ md_hscroll_init (MdHScroll *self)
   priv->hadjustment = g_object_ref_sink (gtk_adjustment_new (0, 0, 0, 0, 0, 0));
   g_signal_connect (priv->hadjustment, "value-changed",
                     G_CALLBACK (md_hscroll_adjustment_changed), self);
-  attach_horizontal_scroll (GTK_WIDGET (self), priv->hadjustment);
+  GtkEventController *scroll = attach_horizontal_scroll (GTK_WIDGET (self));
+  g_signal_connect_object (scroll, "scroll-begin",
+                           G_CALLBACK (table_swipe_begin), self, 0);
+  g_signal_connect_object (scroll, "scroll-end", G_CALLBACK (table_swipe_end),
+                           self, 0);
+  g_signal_connect_object (scroll, "scroll", G_CALLBACK (table_scroll),
+                           self, 0);
 }
 
 GtkWidget *
@@ -425,41 +470,28 @@ resize_widget_cb (gpointer widget)
   return G_SOURCE_REMOVE;
 }
 
-/* The content height can change during size allocation; requeue the layout so
-   the measure cache really invalidates, coalescing bursts per widget. */
-void
-md_defer_resize (GtkWidget *widget)
-{
-  if (g_object_get_data (G_OBJECT (widget), "md-resize-pending") != NULL)
-    return;
-  g_object_set_data (G_OBJECT (widget), "md-resize-pending",
-                     GINT_TO_POINTER (1));
-  g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, resize_widget_cb,
-                   g_object_ref (widget), g_object_unref);
-}
-
 static void
-on_text_vadjustment_changed (GtkAdjustment *adj,
-                             gpointer       data)
+on_text_height_changed (GtkAdjustment *adj,
+                        GParamSpec    *pspec G_GNUC_UNUSED,
+                        GtkTextView   *view)
 {
-  GtkWidget *view = data;
   double upper = gtk_adjustment_get_upper (adj);
   double *last = g_object_get_data (G_OBJECT (view), "md-vadj-upper");
-  if (last != NULL && *last == upper)
+  if (*last == upper)
     return;
-  if (last == NULL)
-    {
-      last = g_new (double, 1);
-      g_object_set_data_full (G_OBJECT (view), "md-vadj-upper", last, g_free);
-    }
   *last = upper;
-  md_defer_resize (view);
+
+  /* GTK can change the height during allocation. Invalidate the measurement
+     cache once after allocation, even if the height changes several times. */
+  if (g_object_get_data (G_OBJECT (view), "md-resize-pending") != NULL)
+    return;
+  g_object_set_data (G_OBJECT (view), "md-resize-pending", GINT_TO_POINTER (1));
+  g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, resize_widget_cb,
+                   g_object_ref (view), g_object_unref);
 }
 
-/* GtkTextView updates vadjustment via g_object_set() on every allocation,
-   which emits "changed" even when upper is unchanged because GtkAdjustment
-   properties lack G_PARAM_EXPLICIT_NOTIFY. Requeue layout only when the
-   vertical content height actually changes. */
+/* GtkTextView sets upper during allocation. GtkAdjustment lacks explicit
+   notification for upper, so even identical values emit notify::upper. */
 void
 md_watch_text_height (GtkTextView *view)
 {
@@ -469,8 +501,8 @@ md_watch_text_height (GtkTextView *view)
   double *last = g_new (double, 1);
   *last = gtk_adjustment_get_upper (adj);
   g_object_set_data_full (G_OBJECT (view), "md-vadj-upper", last, g_free);
-  g_signal_connect_object (adj, "changed",
-                           G_CALLBACK (on_text_vadjustment_changed), view, 0);
+  g_signal_connect_object (adj, "notify::upper",
+                           G_CALLBACK (on_text_height_changed), view, 0);
 }
 
 static GtkWidget *

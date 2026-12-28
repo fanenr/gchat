@@ -2033,7 +2033,7 @@ message_navigation_rows (void)
 
   GtkListBox *list = GTK_LIST_BOX (app->message_nav_list);
   g_autoptr (GtkWidget) placeholder = g_object_ref (app->message_nav_empty);
-  g_autoptr (GString) question = g_string_new ("  例子\n");
+  g_autoptr (GString) question = g_string_new ("  例子｜导航\n");
   for (guint i = 0; i < 120; i++)
     g_string_append (question, "正文");
   g_string_append (question, "Needle [a.*]");
@@ -2060,7 +2060,11 @@ message_navigation_rows (void)
   GtkLabel *label = GTK_LABEL (gtk_list_box_row_get_child (second));
   const gchar *preview = gtk_label_get_text (label);
   g_assert_true (g_utf8_validate (preview, -1, NULL));
-  g_assert_true (g_str_has_prefix (preview, "2. 例子 正文"));
+  g_assert_true (g_str_has_prefix (preview, "2. 例子｜导航 正文"));
+#ifdef __APPLE__
+  PangoLayout *layout = gtk_label_get_layout (label);
+  g_assert_cmpint (pango_layout_get_unknown_glyphs_count (layout), ==, 0);
+#endif
   g_assert_true (g_str_has_suffix (preview, "…"));
   label = GTK_LABEL (gtk_list_box_row_get_child (third));
   g_assert_cmpstr (gtk_label_get_text (label), ==, "3. No text");
@@ -2115,6 +2119,48 @@ message_navigation_rows (void)
 }
 
 static void
+wide_table_spacing (void)
+{
+  if (!setup_ui ())
+    return;
+  g_autoptr (GString) table = g_string_new ("Before\n\n|");
+  for (int i = 0; i < 12; i++)
+    g_string_append (table, i == 9 ? "时间计划与里程碑安排说明|"
+                                   : "适用场景与目标用户说明|");
+  g_string_append (table, "\n|");
+  for (int i = 0; i < 12; i++)
+    g_string_append (table, "---|");
+  g_string_append (table, "\n|");
+  for (int i = 0; i < 12; i++)
+    g_string_append (table, i == 9
+                                ? "第20行时间计划里程碑安排说明|"
+                                : "第20行适用场景目标用户说明|");
+  g_string_append (table, "\n\nAfter");
+  add_message ("assistant", table->str);
+  render_chat ();
+  gtk_widget_realize (app->window);
+  allocate_scroller (600, 450);
+  GtkWidget *body = bubble_state (last_message_bubble (app->messages))->body;
+  GtkWidget *before = gtk_widget_get_first_child (body);
+  GtkWidget *area = gtk_widget_get_next_sibling (before);
+  GtkWidget *card = gtk_widget_get_first_child (area);
+  GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (card));
+  /* An offscreen column used to wrap to a third line and leave an extra
+     line of blank space below every visible cell. */
+  GtkWidget *first = gtk_grid_get_child_at (grid, 0, 2);
+  GtkWidget *tenth = gtk_grid_get_child_at (grid, 9, 2);
+  g_assert_cmpint (gtk_widget_get_height (first), >, 0);
+  g_assert_cmpint (gtk_widget_get_height (first), ==,
+                   gtk_widget_get_height (tenth));
+  graphene_rect_t rect;
+  g_assert_true (gtk_widget_compute_bounds (first, area, &rect));
+  float bottom = gtk_widget_get_height (area) - rect.origin.y -
+                 rect.size.height;
+  g_assert_cmpfloat (bottom, ==, gtk_widget_get_margin_bottom (first));
+  teardown ();
+}
+
+static void
 message_navigation_jump (void)
 {
   if (!setup_ui ())
@@ -2150,6 +2196,10 @@ message_navigation_jump (void)
 
   gtk_editable_set_text (GTK_EDITABLE (app->message_nav_search), "jump target");
   g_signal_emit_by_name (app->message_nav_search, "activate");
+  allocate_scroller (600, 450);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
   g_assert_false (app->scroll.chat.follow);
   GtkWidget *marker = app->summary_marker;
   g_assert_true (GTK_IS_BOX (marker));
@@ -2162,6 +2212,15 @@ message_navigation_jump (void)
   g_assert_cmpfloat (bounds.origin.y, >, 12);
   g_assert_cmpfloat (gtk_adjustment_get_value (app->scroll.chat.adj), ==,
                      bounds.origin.y - 12);
+
+  /* Manual scrolling wins even if a navigation update is pending. */
+  scroll_to_message (bubble);
+  gtk_adjustment_set_value (app->scroll.chat.adj, 1);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  g_assert_null (app->history.anchor);
+  g_assert_cmpfloat (gtk_adjustment_get_value (app->scroll.chat.adj), ==, 1);
 
   on_message_nav_latest (NULL, NULL);
   while (g_main_context_iteration (NULL, FALSE))
@@ -2709,6 +2768,40 @@ settings_preferences_and_feedback (void)
 }
 
 static void
+mapped_font_reflow (void)
+{
+  if (!setup_ui ())
+    return;
+  render_chat ();
+  gtk_window_present (GTK_WINDOW (app->window));
+  GtkWidget *first = gtk_widget_get_first_child (app->messages);
+  GtkWidget *body = bubble_state (first)->body;
+  int initial = 0;
+  gtk_widget_get_size_request (body, &initial, NULL);
+  g_assert_cmpint (initial, >, 0);
+
+  g_autoptr (GtkBuilder) builder =
+      gtk_builder_new_from_resource ("/cc/arthur63/gchat/settings.ui");
+  setup_font_settings (builder, &FONT_SETTINGS[0]);
+  AdwSpinRow *size = ADW_SPIN_ROW (
+      gtk_builder_get_object (builder, "message_font_size"));
+  double saved = adw_spin_row_get_value (size);
+  adw_spin_row_set_value (size, 18);
+  adw_spin_row_set_value (size, 24);
+  int width = initial;
+  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  while (width == initial && g_get_monotonic_time () < deadline)
+    {
+      if (!g_main_context_iteration (NULL, FALSE))
+        g_usleep (1000);
+      gtk_widget_get_size_request (body, &width, NULL);
+    }
+  g_assert_cmpint (width, >, initial);
+  adw_spin_row_set_value (size, saved);
+  teardown ();
+}
+
+static void
 config_and_font_helpers (void)
 {
   g_autofree gchar *previous_env = g_strdup (g_getenv ("DEEPSEEK_API_KEY"));
@@ -3097,7 +3190,7 @@ windowed_and_lru (void)
     g_main_context_iteration (NULL, TRUE);
   g_assert_cmpuint (app->history.rendered_from, ==,
                     total - 2 * CHAT_RENDER_WINDOW);
-  g_assert_cmpuint (app->history.preserve_scroll_source, !=, 0);
+  g_assert_nonnull (app->history.anchor);
   queue_earlier_messages ();
   while (app->history.earlier_load_source != 0)
     g_main_context_iteration (NULL, TRUE);
@@ -3595,14 +3688,15 @@ preserve_scroll_nav_and_meta_lru (void)
   if (!setup_ui ())
     return;
 
+  render_chat ();
   /* Manual scrolling and jumping to the bottom release the anchor. */
   preserve_scroll_position ();
   on_value_changed (app->scroll.chat.adj);
-  g_assert_cmpuint (app->history.preserve_scroll_source, ==, 0);
+  g_assert_null (app->history.anchor);
 
   preserve_scroll_position ();
   scroll_bottom ();
-  g_assert_cmpuint (app->history.preserve_scroll_source, ==, 0);
+  g_assert_null (app->history.anchor);
 
   /* sync_message_nav must respect an active search filter on append. */
   render_chat ();
@@ -3623,15 +3717,35 @@ preserve_scroll_nav_and_meta_lru (void)
   ChatSelection *sel =
       g_object_get_data (G_OBJECT (viewport), "chat-blank-selection");
   g_assert_nonnull (sel);
+  GtkWidget *tail = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_size_request (tail, -1, 500);
+  gtk_box_append (GTK_BOX (app->messages), tail);
+  allocate_scroller (600, 180);
+  GtkAdjustment *adj = app->scroll.chat.adj;
+  gtk_adjustment_set_value (adj, 10.0);
   sel->active = TRUE;
   sel->anchor.y = 40.0f;
-  GtkAdjustment *adj = app->scroll.chat.adj;
-  gtk_adjustment_set_upper (adj, 200.0);
-  gtk_adjustment_set_value (adj, 10.0);
   preserve_scroll_position ();
-  gtk_adjustment_set_upper (adj, 350.0);
-  on_content_changed (adj);
-  g_assert_cmpfloat_with_epsilon (sel->anchor.y, 190.0f, 0.5f);
+  g_assert_nonnull (app->history.anchor);
+  GtkWidget *head = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_size_request (head, -1, 150);
+  gtk_box_prepend (GTK_BOX (app->messages), head);
+  allocate_scroller (600, 180);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  double offset = gtk_adjustment_get_value (adj);
+  g_assert_cmpfloat (offset, >=, 160);
+  g_assert_cmpfloat_with_epsilon (sel->anchor.y, offset + 30, 0.5f);
+
+  /* Growth below the anchor must not move the viewport or the selection. */
+  gtk_widget_set_size_request (tail, -1, 650);
+  allocate_scroller (600, 180);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  g_assert_cmpfloat (gtk_adjustment_get_value (adj), ==, offset);
+  g_assert_cmpfloat_with_epsilon (sel->anchor.y, offset + 30, 0.5f);
   sel->active = FALSE;
   teardown ();
 }
@@ -3940,6 +4054,42 @@ malformed_stream (void)
 }
 
 static void
+input_key_capture (void)
+{
+  if (!setup_ui ())
+    return;
+
+  g_autoptr (GListModel) controllers =
+      gtk_widget_observe_controllers (app->input);
+  gboolean found = FALSE;
+  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
+    {
+      g_autoptr (GtkEventController) key =
+          g_list_model_get_item (controllers, i);
+      if (!GTK_IS_EVENT_CONTROLLER_KEY (key) ||
+          gtk_event_controller_get_propagation_phase (key) != GTK_PHASE_CAPTURE)
+        {
+          continue;
+        }
+      gboolean handled = FALSE;
+      g_signal_emit_by_name (app->input, "preedit-changed", "ni");
+      g_signal_emit_by_name (key, "key-pressed", GDK_KEY_Return, 0, 0,
+                             &handled);
+      g_assert_false (handled);
+      g_signal_emit_by_name (app->input, "preedit-changed", "");
+      g_signal_emit_by_name (key, "key-pressed", GDK_KEY_Return, 0,
+                             GDK_SHIFT_MASK, &handled);
+      g_assert_false (handled);
+      g_signal_emit_by_name (key, "key-pressed", GDK_KEY_Return, 0, 0,
+                             &handled);
+      g_assert_true (handled);
+      found = TRUE;
+    }
+  g_assert_true (found);
+  teardown ();
+}
+
+static void
 choice_shortcuts (void)
 {
   if (!setup_ui ())
@@ -4242,6 +4392,7 @@ main (int    argc,
   g_test_add_func ("/app/edit-and-fork", edit_and_fork);
   g_test_add_func ("/app/history-search", history_search);
   g_test_add_func ("/app/message-navigation/rows", message_navigation_rows);
+  g_test_add_func ("/app/wide-table-spacing", wide_table_spacing);
   g_test_add_func ("/app/message-navigation/jump", message_navigation_jump);
   g_test_add_func ("/app/model-chip-hit-area", model_chip_hit_area);
   g_test_add_func ("/app/blank-selection/margins-and-gaps",
@@ -4252,6 +4403,8 @@ main (int    argc,
   g_test_add_func ("/app/settings/preferences-and-feedback",
                    settings_preferences_and_feedback);
   g_test_add_func ("/app/config-and-font-helpers", config_and_font_helpers);
+  if (g_test_slow ())
+    g_test_add_func ("/app/mapped-font-reflow", mapped_font_reflow);
   g_test_add_func ("/app/usage/parse-and-format", usage_parse_and_format);
   g_test_add_func ("/app/usage/stream-and-ui", usage_stream_and_ui);
   g_test_add_func ("/app/usage/lock-retry", usage_lock_retry);
@@ -4269,6 +4422,7 @@ main (int    argc,
   g_test_add_func ("/app/balance/key-change-cancels-stale-fetch",
                    balance_key_change_cancels_stale_fetch);
   g_test_add_func ("/app/sse-stream/malformed", malformed_stream);
+  g_test_add_func ("/app/input-key-capture", input_key_capture);
   g_test_add_func ("/app/choice-shortcuts", choice_shortcuts);
   g_test_add_func ("/app/model-calibration-reset", model_calibration_reset);
   g_test_add_func ("/app/send-save-failure", send_save_failure);

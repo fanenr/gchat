@@ -497,62 +497,11 @@ on_message_nav_search_changed (GtkEditable *entry G_GNUC_UNUSED,
 
 static void prepend_earlier_messages (guint target_from);
 
-typedef struct
-{
-  GtkWidget *bubble; /* Owned ref until deferred jump finishes. */
-  guint      frames_left;
-} DeferredJump;
-
-static void
-deferred_jump_free (gpointer data)
-{
-  DeferredJump *jump = data;
-  g_clear_object (&jump->bubble);
-  g_free (jump);
-}
-
 void
 cancel_history_scroll (void)
 {
   g_clear_handle_id (&app->history.earlier_load_source, g_source_remove);
-  g_clear_handle_id (&app->history.preserve_scroll_source, g_source_remove);
-  if (app->history.deferred_jump_tick != 0)
-    {
-      gtk_widget_remove_tick_callback (app->scroller,
-                                       app->history.deferred_jump_tick);
-      app->history.deferred_jump_tick = 0;
-    }
-}
-
-static void
-jump_to_chat_widget (GtkWidget *widget)
-{
-  GtkWidget *viewport = gtk_scrolled_window_get_child (
-      GTK_SCROLLED_WINDOW (app->scroller));
-  GtkWidget *content = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
-  graphene_rect_t bounds;
-  if (!gtk_widget_compute_bounds (widget, content, &bounds))
-    return;
-
-  stick_set_value (&app->scroll.chat, bounds.origin.y - 12);
-}
-
-static gboolean
-deferred_jump_tick (GtkWidget     *widget G_GNUC_UNUSED,
-                    GdkFrameClock *clock G_GNUC_UNUSED,
-                    gpointer       data)
-{
-  DeferredJump *jump = data;
-  if (!app->scroll.chat.follow &&
-      gtk_widget_get_parent (jump->bubble) == app->messages)
-    {
-      jump_to_chat_widget (jump->bubble);
-      if (--jump->frames_left > 0)
-        return G_SOURCE_CONTINUE;
-    }
-
-  app->history.deferred_jump_tick = 0;
-  return G_SOURCE_REMOVE;
+  g_clear_weak_pointer (&app->history.anchor);
 }
 
 void
@@ -568,41 +517,11 @@ on_message_nav_activate (GtkListBox    *list G_GNUC_UNUSED,
   cancel_history_scroll ();
   stick_stop_smooth (&app->scroll.chat);
   app->scroll.chat.follow = FALSE;
-  gboolean prepended = state->bubble == NULL;
-  if (prepended)
-    {
-      prepend_earlier_messages (state->index > 4 ? state->index - 4 : 0);
-      /* Force one allocation while unmapped (e.g., in headless tests) so
-         the prepended bubble has bounds for the immediate jump below. */
-      if (!gtk_widget_get_mapped (app->scroller))
-        {
-          int width = gtk_widget_get_width (app->scroller);
-          int height = gtk_widget_get_height (app->scroller);
-          if (width > 0 && height > 0)
-            {
-              gtk_widget_measure (app->scroller, GTK_ORIENTATION_HORIZONTAL,
-                                  -1, NULL, NULL, NULL, NULL);
-              gtk_widget_measure (app->scroller, GTK_ORIENTATION_VERTICAL,
-                                  width, NULL, NULL, NULL, NULL);
-              gtk_widget_allocate (app->scroller, width, height, -1, NULL);
-            }
-        }
-    }
-  GtkWidget *bubble = state->bubble;
+  if (state->bubble == NULL)
+    prepend_earlier_messages (state->index > 4 ? state->index - 4 : 0);
   gtk_menu_button_popdown (GTK_MENU_BUTTON (app->message_nav));
-  if (bubble == NULL)
-    return;
-  jump_to_chat_widget (bubble);
-  /* Prepended bubbles settle their wrapped heights over a few frames; retry
-     the jump across three frame ticks so the target stays anchored. */
-  if (prepended && gtk_widget_get_mapped (app->scroller))
-    {
-      DeferredJump *jump = g_new0 (DeferredJump, 1);
-      jump->bubble = g_object_ref (bubble);
-      jump->frames_left = 3;
-      app->history.deferred_jump_tick = gtk_widget_add_tick_callback (
-          app->scroller, deferred_jump_tick, jump, deferred_jump_free);
-    }
+  if (state->bubble != NULL)
+    scroll_to_message (state->bubble);
 }
 
 void

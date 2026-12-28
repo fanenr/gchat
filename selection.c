@@ -122,6 +122,8 @@ stick_on_value_changed (Stick *stick)
   stick->follow = bottom - gtk_adjustment_get_value (stick->adj) < 2;
 }
 
+static void restore_scroll_position (void);
+
 static gboolean
 stick_scroll_cb (gpointer data)
 {
@@ -134,6 +136,8 @@ stick_scroll_cb (gpointer data)
       stick_stop_smooth (stick);
       stick_scroll (stick);
     }
+  else if (stick == &app->scroll.chat && app->history.anchor != NULL)
+    restore_scroll_position ();
   return G_SOURCE_REMOVE;
 }
 
@@ -218,22 +222,41 @@ on_chat_bar_enter (GtkEventControllerMotion *motion G_GNUC_UNUSED,
 }
 
 static gboolean
-release_scroll_anchor (gpointer data G_GNUC_UNUSED)
+message_bounds (GtkWidget       *bubble,
+                graphene_rect_t *bounds)
 {
-  app->history.preserve_scroll_source = 0;
-  return G_SOURCE_REMOVE;
+  GtkWidget *viewport = gtk_scrolled_window_get_child (
+      GTK_SCROLLED_WINDOW (app->scroller));
+  GtkWidget *content = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+  return gtk_widget_get_parent (bubble) == app->messages &&
+         gtk_widget_compute_bounds (bubble, content, bounds);
 }
 
-/* Keep the same content in view while prepended bubbles settle. */
+/* Track an existing bubble rather than total height: images and streaming
+   text below the viewport can grow independently of prepended history. */
 void
 preserve_scroll_position (void)
 {
-  GtkAdjustment *adj = app->scroll.chat.adj;
-  app->history.earlier_anchor_upper = gtk_adjustment_get_upper (adj);
-  app->history.earlier_anchor_value = gtk_adjustment_get_value (adj);
-  g_clear_handle_id (&app->history.preserve_scroll_source, g_source_remove);
-  app->history.preserve_scroll_source =
-      g_timeout_add (200, release_scroll_anchor, NULL);
+  GtkWidget *bubble = gtk_widget_get_first_child (app->messages);
+  if (bubble != NULL && bubble == app->summary_marker)
+    bubble = gtk_widget_get_next_sibling (bubble);
+  graphene_rect_t bounds;
+  if (bubble == NULL || !message_bounds (bubble, &bounds))
+    return;
+
+  g_set_weak_pointer (&app->history.anchor, bubble);
+  app->history.anchor_offset =
+      bounds.origin.y - gtk_adjustment_get_value (app->scroll.chat.adj);
+}
+
+void
+scroll_to_message (GtkWidget *bubble)
+{
+  g_set_weak_pointer (&app->history.anchor, bubble);
+  app->history.anchor_offset = 12;
+  /* Newly prepended bubbles get their first position during allocation. */
+  if (gtk_widget_get_height (bubble) > 0)
+    stick_queue_scroll (&app->scroll.chat);
 }
 
 static ChatSelection *
@@ -259,23 +282,33 @@ shift_chat_selection_anchor (gdouble delta)
     }
 }
 
+static void
+restore_scroll_position (void)
+{
+  graphene_rect_t bounds;
+  if (!message_bounds (app->history.anchor, &bounds))
+    {
+      g_clear_weak_pointer (&app->history.anchor);
+      return;
+    }
+
+  GtkAdjustment *adj = app->scroll.chat.adj;
+  double value = gtk_adjustment_get_value (adj);
+  stick_set_value (&app->scroll.chat,
+                   bounds.origin.y - app->history.anchor_offset);
+  double delta = gtk_adjustment_get_value (adj) - value;
+  if (delta != 0)
+    shift_chat_selection_anchor (delta);
+}
+
 void
 on_content_changed (GtkAdjustment *adj)
 {
   if (app == NULL || app->closing)
     return;
-  if (app->history.preserve_scroll_source != 0)
+  if (app->history.anchor != NULL && !app->scroll.chat.follow)
     {
-      gdouble upper = gtk_adjustment_get_upper (adj);
-      gdouble delta = upper - app->history.earlier_anchor_upper;
-      if (delta > 0.5)
-        {
-          stick_set_value (&app->scroll.chat,
-                           app->history.earlier_anchor_value + delta);
-          app->history.earlier_anchor_upper = upper;
-          app->history.earlier_anchor_value = gtk_adjustment_get_value (adj);
-          shift_chat_selection_anchor (delta);
-        }
+      stick_queue_scroll (&app->scroll.chat);
       update_chat_bar (adj, FALSE);
       return;
     }
@@ -307,7 +340,7 @@ on_value_changed (GtkAdjustment *adj)
   update_chat_bar (adj, !app->scroll.chat.setting);
   if (app->scroll.chat.setting)
     return;
-  g_clear_handle_id (&app->history.preserve_scroll_source, g_source_remove);
+  g_clear_weak_pointer (&app->history.anchor);
   stick_on_value_changed (&app->scroll.chat);
   if (!app->scroll.chat.follow && gtk_adjustment_get_value (adj) < 320.0)
     queue_earlier_messages ();

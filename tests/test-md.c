@@ -9,6 +9,7 @@
 #include "md-private.h"
 
 #include <adwaita.h>
+#include <math.h>
 #include <stdlib.h>
 
 void
@@ -652,7 +653,7 @@ table_height_matches_grid (void)
   g_assert_cmpint (gtk_widget_get_request_mode (area), ==,
                    GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH);
 
-  static const int widths[] = { 680, 500 };
+  static const int widths[] = { 680, 560, 500 };
   for (guint i = 0; i < G_N_ELEMENTS (widths); i++)
     {
       int w = widths[i];
@@ -665,7 +666,11 @@ table_height_matches_grid (void)
       int card_min = 0, card_nat = 0;
       gtk_widget_measure (area, GTK_ORIENTATION_VERTICAL, w, &area_min,
                           &area_nat, NULL, NULL);
-      gtk_widget_measure (card, GTK_ORIENTATION_VERTICAL, w, &card_min,
+      /* A scrolling card can be wider than its viewport. Compare heights
+         at the width GTK actually allocated to the wrapped cells. */
+      int card_width = gtk_widget_get_width (card);
+      g_assert_cmpint (card_width, >=, w);
+      gtk_widget_measure (card, GTK_ORIENTATION_VERTICAL, card_width, &card_min,
                           &card_nat, NULL, NULL);
       g_assert_cmpint (area_min, ==, card_min);
       g_assert_cmpint (area_nat, ==, card_nat);
@@ -718,21 +723,42 @@ table_wide_horizontal_scroll (void)
     }
   g_assert_nonnull (scroll);
   gboolean handled = FALSE;
-  g_signal_emit_by_name (scroll, "scroll", 80.0, 0.0, &handled);
+  g_signal_emit_by_name (scroll, "scroll", 1.0, 0.0, &handled);
   g_assert_true (handled);
   gtk_widget_allocate (box, 500, box_nat, -1, NULL);
   graphene_rect_t card_bounds;
   g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
-  g_assert_cmpfloat (card_bounds.origin.x, ==, -80.0f);
+  g_assert_cmpfloat (card_bounds.origin.x, ==, -round (pow (500, 2.0 / 3.0)));
+  g_signal_emit_by_name (scroll, "scroll", 0.0, 1.0, &handled);
+  g_assert_false (handled);
 
   /* The right edge stops at the viewport, and vertical gestures propagate. */
   g_signal_emit_by_name (scroll, "scroll", 10000.0, 0.0, &handled);
   gtk_widget_allocate (box, 500, box_nat, -1, NULL);
   g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
   g_assert_cmpfloat (card_bounds.origin.x + card_bounds.size.width, ==, 500);
-  g_signal_emit_by_name (scroll, "scroll-end");
+  g_signal_emit_by_name (scroll, "scroll", 1.0, 0.0, &handled);
+  g_assert_false (handled);
   g_signal_emit_by_name (scroll, "scroll", 0.0, 80.0, &handled);
   g_assert_false (handled);
+
+  /* A horizontal swipe can reverse at the edge with only vertical noise
+     in the intervening event. None of it should scroll the transcript. */
+  g_signal_emit_by_name (scroll, "scroll-begin");
+  g_signal_emit_by_name (scroll, "scroll", 1.0, 0.2, &handled);
+  g_assert_true (handled);
+  g_signal_emit_by_name (scroll, "scroll", 0.0, -0.3, &handled);
+  g_assert_true (handled);
+  g_signal_emit_by_name (scroll, "scroll", -1.0, 0.1, &handled);
+  g_assert_true (handled);
+  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
+  g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
+  g_assert_cmpfloat (card_bounds.origin.x + card_bounds.size.width, >, 500);
+  g_signal_emit_by_name (scroll, "scroll-end");
+  g_signal_emit_by_name (scroll, "scroll-begin");
+  g_signal_emit_by_name (scroll, "scroll", 0.1, 1.0, &handled);
+  g_assert_false (handled);
+  g_signal_emit_by_name (scroll, "scroll-end");
 
   window_box_destroy (window, box);
 }
@@ -1866,6 +1892,57 @@ stream_edge_cases (void)
   g_assert_cmpuint (md_code_buffer_count (), ==, 0);
 }
 
+/* Let GTK allocate new children in an already mapped container. Calling
+   allocate_box here would hide a missing layout invalidation. */
+static void
+wait_for_height (GtkWidget *widget,
+                 int        previous)
+{
+  g_test_message ("Waiting for %s to grow past %d",
+                  G_OBJECT_TYPE_NAME (widget), previous);
+  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  while (gtk_widget_get_height (widget) <= previous &&
+         g_get_monotonic_time () < deadline)
+    {
+      if (!g_main_context_iteration (NULL, FALSE))
+        g_usleep (1000);
+    }
+  g_assert_cmpint (gtk_widget_get_height (widget), >, previous);
+}
+
+static void
+mapped_reply_layout (void)
+{
+  GtkWidget *window = NULL;
+  GtkWidget *box = window_box_new (&window);
+  gtk_widget_set_valign (box, GTK_ALIGN_START);
+  GtkWidget *label = gtk_label_new ("Earlier message");
+  gtk_box_append (GTK_BOX (box), label);
+  gtk_window_set_default_size (GTK_WINDOW (window), 400, 400);
+  gtk_window_present (GTK_WINDOW (window));
+  wait_for_height (label, 0);
+  g_assert_true (gtk_widget_get_mapped (box));
+
+  md_render (GTK_BOX (box), "New reply");
+  GtkWidget *view = gtk_widget_get_last_child (box);
+  wait_for_height (view, 0);
+
+  MdStream *stream = md_stream_new (GTK_BOX (box));
+  const gchar *text = "First\n\nSecond\n\nThird\n\nFourth\n\nFifth\n\n"
+                      "```c\nint i;\nint j;\n";
+  md_stream_update (stream, "First", 5, TRUE);
+  view = gtk_widget_get_last_child (box);
+  wait_for_height (view, 0);
+  int height = gtk_widget_get_height (view);
+  md_stream_update (stream, text, strlen (text), TRUE);
+  wait_for_height (view, height);
+  GtkWidget *card = gtk_widget_get_next_sibling (view);
+  g_assert_nonnull (card);
+  wait_for_height (card, 0);
+  md_stream_finish (stream, text);
+  window_box_destroy (window, box);
+}
+
 static void
 text_height_resize_settles (void)
 {
@@ -1889,16 +1966,21 @@ text_height_resize_settles (void)
     g_main_context_iteration (NULL, FALSE);
   g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
 
-  /* Re-setting identical values still emits "changed" in GTK, but must not
+  /* Re-setting identical values still emits notify::upper in GTK, but must not
      requeue layout in an infinite allocation loop. */
   g_object_set (adj, "lower", 0.0, "upper", 100.0, "page-size", 100.0, NULL);
   g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
 
-  /* A subsequent height change still triggers layout invalidation. */
+  /* Other changes to the adjustment do not invalidate text height. */
+  gtk_adjustment_set_page_size (adj, 80.0);
+  g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
+
+  /* Coalesce height changes and remember the latest value. */
+  g_object_set (adj, "upper", 120.0, NULL);
   g_object_set (adj, "upper", 140.0, NULL);
   g_assert_nonnull (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
-  while (g_main_context_pending (NULL))
-    g_main_context_iteration (NULL, FALSE);
+  drain_events ();
+  g_object_set (adj, "upper", 140.0, NULL);
   g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
 }
 
@@ -2096,6 +2178,8 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/block-parity", stream_block_parity);
   g_test_add_func ("/markdown/stream/html-boundaries", stream_html_boundaries);
   g_test_add_func ("/markdown/stream/edge-cases", stream_edge_cases);
+  if (g_test_slow ())
+    g_test_add_func ("/markdown/mapped-reply-layout", mapped_reply_layout);
   g_test_add_func ("/markdown/text-height-resize-settles",
                    text_height_resize_settles);
   g_test_add_func ("/markdown/code-first-paint", code_first_paint);

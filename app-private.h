@@ -130,9 +130,10 @@ typedef struct
 
 typedef struct
 {
-  guint   earlier_load_source, preserve_scroll_source, deferred_jump_tick;
-  guint   rendered_from;
-  gdouble earlier_anchor_upper, earlier_anchor_value;
+  guint      earlier_load_source;
+  guint      rendered_from;
+  GtkWidget *anchor; /* Weak pointer to the anchored message. */
+  gdouble    anchor_offset;
 } HistoryState;
 
 typedef struct
@@ -449,6 +450,7 @@ void            on_chat_focus_changed           (GtkWindow  *window,
 void            on_content_changed              (GtkAdjustment *adj);
 void            on_value_changed                (GtkAdjustment *adj);
 void            preserve_scroll_position        (void);
+void            scroll_to_message               (GtkWidget *bubble);
 void            queue_input_fit                 (void);
 void            refresh_input                   (gboolean reuse_context);
 void            scroll_bottom                   (void);

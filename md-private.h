@@ -126,11 +126,10 @@ void               md_register_text_view       (GtkTextView      *view);
 guint              md_code_buffer_count        (void);
 guint              md_text_view_count          (void);
 
-/* Horizontal scroll container & layout helpers (md-widgets.c). */
+/* Horizontal scroll container (md-widgets.c). */
 /* Return a floating GtkWidget taking ownership of child. */
 GtkWidget         *md_hscroll_new              (GtkWidget        *child,
                                                 int               min_width);
-void               md_defer_resize             (GtkWidget        *widget);
 
 /* Code cards (md-widgets.c). */
 /* Return a borrowed GtkSourceLanguage, or NULL. */
