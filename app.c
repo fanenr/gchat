@@ -138,17 +138,6 @@ static const Choice EFFORTS[4] = { { "none", N_ ("Off") },
 
 App *app;
 
-static gboolean
-grab_input_focus (gpointer data G_GNUC_UNUSED)
-{
-  if (app == NULL)
-    return G_SOURCE_REMOVE;
-  app->focus_source = 0;
-  if (!app->closing && app->input != NULL)
-    gtk_widget_grab_focus (app->input);
-  return G_SOURCE_REMOVE;
-}
-
 void
 clear_box_children (GtkBox *box)
 {
@@ -1599,7 +1588,6 @@ cancel_ui_updates (void)
   cancel_scroll_updates ();
   g_clear_handle_id (&app->layout.fit_source, g_source_remove);
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
-  g_clear_handle_id (&app->focus_source, g_source_remove);
 }
 
 gboolean
@@ -1927,6 +1915,7 @@ build_shell (void)
                                       build_content ());
   adw_application_window_set_content (ADW_APPLICATION_WINDOW (app->window),
                                       app->toasts);
+  gtk_window_set_focus (GTK_WINDOW (app->window), app->input);
 }
 
 static void
@@ -2112,10 +2101,6 @@ activate (GtkApplication *gtk_app,
   update_send_state ();
   gtk_window_present (GTK_WINDOW (app->window));
   fit_input_height ();
-  gtk_widget_grab_focus (app->input);
-  /* Initial window presentation can override the immediate focus request; grab
-     focus again once startup layout goes idle. */
-  app->focus_source = g_idle_add (grab_input_focus, NULL);
 
   if (app->api_key == NULL)
     prompt_api_key ();

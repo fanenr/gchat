@@ -111,6 +111,8 @@ GTK 负责新增和更新 Markdown 控件时的布局。文本视图的内容高
 
 加载更早的消息时，`gchat` 记录原首条消息相对视口的位置。消息导航也用目标消息作为锚点。内容高度变化后，`gchat` 在布局完成后按锚点位置修正滚动偏移。手动滚动或跳到最新消息会解除锚定。
 
+`gchat` 在显示窗口前将初始焦点设为消息输入框。API 密钥对话框将初始焦点设为密码输入框。关闭对话框后，libadwaita 恢复原来的焦点。
+
 输入框在文本、可视宽度或内容高度变化后合并测量请求，在 GTK 完成当前布局后按实际宽度重算高度。高度限制为 92 到 210 个逻辑像素，超过上限后在框内滚动。
 
 输入停顿 750 ms 后自动保存。切换会话、发送消息、关闭窗口或退出时立即保存。若保存失败，窗口保持打开。事务和附件清理规则见[存储](STORAGE.zh-CN.md#生命周期与事务)。
@@ -137,7 +139,7 @@ GTK 负责新增和更新 Markdown 控件时的布局。文本视图的内容高
 
 `packaging/deps/manifest.py` 记录名称、版本、下载地址和 SHA256 校验和。`packaging/deps/options.py` 为共享源码指定构建系统与公共编译选项。两个平台分别维护工具链、构建顺序、安装前缀和平台专用选项。DMG 额外需要 gettext 和 CA 证书包。AppImage 还需要 Linux 桌面库，并自行构建部分 macOS 由系统提供的库。
 
-DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52)、[Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e) 和 [GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f) 的完整提交号与归档校验和。GTK 快照已包含文本选区、工具提示和 macOS 剪贴板刷新修复。GtkSourceView 在 GTK 校验可见文本行之前应用语法高亮，避免代码卡片首帧空白。两个平台从源码构建 LibSass 和 `sassc`，将 GTK 主题从 SCSS 编译为 CSS。安装包运行时不需要这些工具。
+DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52)、[Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e)、[GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f) 和 [glib-networking `28d3e4be11`](https://github.com/GNOME/glib-networking/commit/28d3e4be115c70a897335c8ba2d8a75370b11072) 的完整提交号与归档校验和。GTK 快照已包含文本选区、工具提示和 macOS 剪贴板刷新修复。GtkSourceView 在 GTK 校验可见文本行之前应用语法高亮，避免代码卡片首帧空白。glib-networking 已包含 [macOS OpenSSL 编译修复](https://gitlab.gnome.org/GNOME/glib-networking/-/merge_requests/293)，无需放宽编译检查。两个平台从源码构建 LibSass 和 `sassc`，将 GTK 主题从 SCSS 编译为 CSS。安装包运行时不需要这些工具。
 
 两端均对 `gchat`、GLib、HarfBuzz、GTK、libadwaita 和 GtkSourceView 启用链接时优化（LTO）。OpenSSL 关闭 QUIC、SSL 跟踪、TLS 压缩和旧式 ENGINE 接口。
 
@@ -158,7 +160,8 @@ DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9
 | [`03-macos-keep-gl-shaders-cached.patch`](../packaging/deps/patches/gtk4/03-macos-keep-gl-shaders-cached.patch) | macOS | 保留已编译的 GL 着色器程序，避免 OpenGL-on-Metal 驱动在反复重编译后累积管线变体。 |
 | [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | 仅允许当前聚焦的输入上下文更新 Quartz 输入法光标位置，避免切换焦点后候选框错位。 |
 | [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | 按事件顺序跟踪按键状态，避免触控板或鼠标快速点击时，GTK 提前读到松开状态而取消点击。 |
-| [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | 按 1:1 使用触控板滚动增量。GDK 单独传递停止事件，避免合并事件时丢失手势边界。GTK 负责惯性滚动。 |
+| [`06-macos-preserve-scroll-stops.patch`](../packaging/deps/patches/gtk4/06-macos-preserve-scroll-stops.patch) | macOS | GDK 在合并连续滚动事件时单独保留停止事件，避免跨手势合并位移。 |
+| [`07-macos-trackpad-scale.patch`](../packaging/deps/patches/gtk4/07-macos-trackpad-scale.patch) | macOS | GtkScrolledWindow 按 1:1 使用 AppKit 提供的精确滚动增量和惯性初速度。离散滚轮步长不变。 |
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz 在提交输入法文本前先通知控件清空预编辑状态，避免搜索框插入文本时仍使用旧的预编辑光标位置。 |
 | [`10-fix-gl-staging-buffer.patch`](../packaging/deps/patches/gtk4/10-fix-gl-staging-buffer.patch) | macOS, Linux | 仅在缓冲区有有效的 OpenGL 目标时调用绑定和分配函数，避免 CPU 暂存缓冲区触发 `GL_INVALID_ENUM` 并导致黑屏。 |
 | [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | 移除 `currentColor` 构造函数的 `G_GNUC_PURE` 标注，防止 LTO 优化掉引用计数递增操作，导致切换主题时错误释放共享颜色对象。 |
@@ -209,7 +212,7 @@ Flatpak 使用 GNOME 运行时提供的 GTK，不应用 DMG 和 AppImage 的 GTK
 
 `packaging/deps/check.py --target shared` 检查共享依赖，每项只检查一次。`--target macos` 和 `--target appimage` 包含共享依赖与所选平台的专用依赖。Linux 专用条目标为 `MANUAL`，需人工检查。默认的 `all` 还会检查 Flatpak 清单（`gnome-runtime` 与 `md4c`）。
 
-固定到提交的 GTK、Pango 和 GtkSourceView 显示为 `PINNED`，不参与自动更新。运行 `python3 packaging/deps/check.py --package gtk4 pango gtksourceview5 --include-mainline`，通过 Git 查询最新稳定标签和主线提交号（GTK 和 Pango 使用 `main`，GtkSourceView 使用 `master`）。升级时手动更新清单中的版本、提交归档 URL 和 SHA256，并核对补丁是否仍需保留。
+固定到提交的 GTK、Pango、GtkSourceView 和 glib-networking 显示为 `PINNED`，不参与自动更新。运行 `python3 packaging/deps/check.py --package gtk4 pango gtksourceview5 glib-networking --include-mainline`，通过 Git 查询最新稳定标签和主线提交号（GTK 和 Pango 使用 `main`，GtkSourceView 和 glib-networking 使用 `master`）。升级时手动更新清单中的版本、提交归档 URL 和 SHA256，并核对补丁是否仍需保留。
 
 `--update` 将新归档下载到 `.cache/deps/downloads/`，核对上游发布的校验和（如有），再更新清单。更新共享条目会同时影响两个原生安装包。用 `--dry-run` 预览变更。脚本默认跟踪稳定分支，使用 `--include-mainline` 和 `--include-runtime` 可分别允许跨主线和 Flatpak 运行时升级。
 
@@ -224,6 +227,7 @@ DMG 和 AppImage 打包脚本在测试时设置 `GCHAT_TEST_BUNDLED_GTK=1`，额
 ```sh
 build/test-md -m slow -p /markdown/mapped-reply-layout
 build/test-app -m slow -p /app/mapped-font-reflow
+build/test-app -m slow -p /app/startup-focus
 ```
 
 ## 已知限制

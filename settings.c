@@ -54,6 +54,7 @@ prompt_api_key (void)
   gtk_password_entry_set_show_peek_icon (GTK_PASSWORD_ENTRY (entry), TRUE);
   gtk_widget_set_size_request (entry, 320, -1);
   adw_alert_dialog_set_extra_child (ADW_ALERT_DIALOG (dialog), entry);
+  adw_dialog_set_focus (dialog, entry);
   adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog), "cancel",
                                   _ ("Later"), "save", _ ("Save"), NULL);
   adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "save",

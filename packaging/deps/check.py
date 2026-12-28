@@ -535,7 +535,7 @@ def check_snapshot(item: CheckResult, repo: str, include_mainline: bool) -> Chec
     if not include_mainline:
         return item
 
-    branch = "master" if item.name == "gtksourceview5" else "main"
+    branch = "master" if item.name in {"glib-networking", "gtksourceview5"} else "main"
     branch_ref = f"refs/heads/{branch}"
     try:
         refs = subprocess.check_output(
@@ -573,7 +573,8 @@ def run_check(
     include_mainline: bool,
 ) -> CheckResult:
     snapshot = re.fullmatch(
-        r"(https://github.com/GNOME/(?:gtk|pango|gtksourceview))/archive/[0-9a-f]{40}\.tar\.gz",
+        r"(https://github.com/GNOME/(?:glib-networking|gtk|pango|gtksourceview))"
+        r"/archive/[0-9a-f]{40}\.tar\.gz",
         item.current_url or "",
     )
     if snapshot:

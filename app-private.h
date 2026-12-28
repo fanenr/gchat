@@ -190,7 +190,7 @@ typedef struct
   gboolean      web_enabled, auto_title, confirm_delete_chat, latest_reminder;
   gboolean      auto_load_images;
 
-  guint         focus_source, draft_save_source;
+  guint         draft_save_source;
   gdouble       context_fraction;
   guint64       chat_use_seq;
   ContextCache  context_cache;

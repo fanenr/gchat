@@ -2768,6 +2768,41 @@ settings_preferences_and_feedback (void)
 }
 
 static void
+startup_focus (void)
+{
+  if (!setup_ui ())
+    return;
+
+  GtkWindow *window = GTK_WINDOW (app->window);
+  rebuild_sidebar ();
+  render_chat ();
+  g_assert_true (gtk_window_get_focus (window) == app->input);
+  gtk_window_present (window);
+  g_assert_true (gtk_window_get_focus (window) == app->input);
+
+  /* Startup must not take focus back from the first-run dialog. */
+  prompt_api_key ();
+  AdwDialog *dialog = adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (window));
+  g_assert_nonnull (dialog);
+  GtkWidget *entry =
+      adw_alert_dialog_get_extra_child (ADW_ALERT_DIALOG (dialog));
+  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  while (gtk_window_get_focus (window) == NULL &&
+         g_get_monotonic_time () < deadline)
+    {
+      if (!g_main_context_iteration (NULL, FALSE))
+        g_usleep (1000);
+    }
+  GtkWidget *focus = gtk_window_get_focus (window);
+  g_assert_nonnull (focus);
+  g_assert_true (focus == entry || gtk_widget_is_ancestor (focus, entry));
+  adw_dialog_force_close (dialog);
+  g_assert_true (gtk_window_get_focus (window) == app->input);
+  teardown ();
+}
+
+static void
 mapped_font_reflow (void)
 {
   if (!setup_ui ())
@@ -4404,7 +4439,10 @@ main (int    argc,
                    settings_preferences_and_feedback);
   g_test_add_func ("/app/config-and-font-helpers", config_and_font_helpers);
   if (g_test_slow ())
-    g_test_add_func ("/app/mapped-font-reflow", mapped_font_reflow);
+    {
+      g_test_add_func ("/app/startup-focus", startup_focus);
+      g_test_add_func ("/app/mapped-font-reflow", mapped_font_reflow);
+    }
   g_test_add_func ("/app/usage/parse-and-format", usage_parse_and_format);
   g_test_add_func ("/app/usage/stream-and-ui", usage_stream_and_ui);
   g_test_add_func ("/app/usage/lock-retry", usage_lock_retry);

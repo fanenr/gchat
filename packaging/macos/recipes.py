@@ -156,9 +156,6 @@ def build_package(name, src, prefix, target, env, jobs, log):
     options.extend(PLATFORM_OPTIONS.get(name, ()))
     if name == "gtk4":
         env = dict(env, CPPFLAGS=env["CPPFLAGS"] + " -DG_DISABLE_ASSERT -DG_DISABLE_CAST_CHECKS")
-    elif name == "glib-networking":
-        # Clang reports declarations in SDK headers under -Werror=declaration-after-statement.
-        env = dict(env, CFLAGS=env["CFLAGS"] + " -Wno-error=declaration-after-statement")
 
     if system == "sass":
         deps.build_sass_tool(name, prefix, env, jobs, run)
@@ -185,13 +182,6 @@ def build_package(name, src, prefix, target, env, jobs, log):
         run("make", "install_sw")
     else:
         raise ValueError(f"Unknown build system for {name}: {system}")
-
-    if name == "glib":
-        # GLib's generated pkg-config file omits the prefix libdir before -lintl.
-        pc = prefix / "lib/pkgconfig/glib-2.0.pc"
-        text = pc.read_text(encoding="utf-8")
-        if f"-L{prefix}/lib" not in text and "-lintl" in text:
-            pc.write_text(text.replace("-lintl", f"-L{prefix}/lib -lintl"), encoding="utf-8")
 
 
 def ensure_prefix(cache_root, deployment_target=DEFAULT_DEPLOYMENT_TARGET):

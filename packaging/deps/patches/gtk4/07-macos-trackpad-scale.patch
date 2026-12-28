@@ -1,0 +1,13 @@
+--- a/gtk/gtkscrolledwindow.c
++++ b/gtk/gtkscrolledwindow.c
+@@ -199,5 +199,10 @@
+ #define UNDERSHOOT_SIZE 40
+ 
++#ifdef GDK_WINDOWING_MACOS
++/* AppKit already reports precise scrolling deltas in logical points. */
++#define MAGIC_SCROLL_FACTOR 1.0
++#else
+ #define MAGIC_SCROLL_FACTOR 2.5
++#endif
+ 
+ typedef struct _GtkScrolledWindowClass         GtkScrolledWindowClass;

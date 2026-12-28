@@ -111,6 +111,8 @@ When switching sessions, `gchat` scrolls to the bottom after `GtkViewport` finis
 
 When loading earlier messages, `gchat` records the first existing message’s position in the viewport. Navigation anchors the destination message instead. When the content height changes, `gchat` adjusts the scroll offset after layout using the anchor’s position. Scrolling manually or jumping to the latest message releases the anchor.
 
+`gchat` sets the initial focus on the message input before presenting the window. The API key dialog sets its own initial focus on the password entry. Libadwaita restores the previous focus when the dialog closes.
+
 The input box coalesces changes to text, visible width and content height. It measures the text at the allocated width after the current GTK layout pass. The box grows from 92 to 210 logical pixels, then scrolls internally.
 
 Drafts save after 750 ms of inactivity. Switching sessions, sending, closing the window, or quitting saves immediately. If the save fails on close or quit, the window stays open. See [Storage](STORAGE.md#lifecycle-and-transactions) for transaction and attachment cleanup rules.
@@ -137,7 +139,7 @@ Startup loads metadata for all sessions and messages only for the active session
 
 `packaging/deps/manifest.py` records names, versions, URLs and SHA256 digests. `packaging/deps/options.py` defines the build system and common options for each shared source. Each platform supplies its toolchain, build order, installation prefix and platform-specific options. The DMG also needs gettext and a CA bundle. The AppImage adds Linux desktop libraries and builds several libraries that macOS supplies.
 
-The DMG and AppImage pin [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52), [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e), and [GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f) by full commit ID and archive checksum. The GTK snapshot includes fixes for selection highlighting, tooltip clipping and macOS clipboard refresh. GtkSourceView applies syntax highlighting before GTK validates visible lines so code cards display text on the first frame. Both platforms build LibSass and `sassc` from source to compile GTK theme SCSS to CSS. The packages do not need these tools at runtime.
+The DMG and AppImage pin [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9fae511e7704325280fa6e5a3ad2d48a6bb5ed52), [Pango 1.59.0](https://github.com/GNOME/pango/commit/a9c6ec8cdd188a2cfecd7f2144fb0b4e6c02425e), [GtkSourceView 5.23.0](https://github.com/GNOME/gtksourceview/commit/bbd128dae3338c1285dbf02c5f5c0bce31bdfb0f), and [glib-networking `28d3e4be11`](https://github.com/GNOME/glib-networking/commit/28d3e4be115c70a897335c8ba2d8a75370b11072) by full commit ID and archive checksum. The GTK snapshot includes fixes for selection highlighting, tooltip clipping and macOS clipboard refresh. GtkSourceView applies syntax highlighting before GTK validates visible lines so code cards display text on the first frame. The glib-networking snapshot includes the [macOS OpenSSL build fix](https://gitlab.gnome.org/GNOME/glib-networking/-/merge_requests/293) and keeps strict compiler checks enabled. Both platforms build LibSass and `sassc` from source to compile GTK theme SCSS to CSS. The packages do not need these tools at runtime.
 
 Both builds use link-time optimization (LTO) for `gchat`, GLib, HarfBuzz, GTK, libadwaita and GtkSourceView. OpenSSL omits QUIC, SSL tracing, TLS compression and the legacy ENGINE API.
 
@@ -158,7 +160,8 @@ Each package has one cache entry under `installed/<package>/<input digest>/`. Th
 | [`03-macos-keep-gl-shaders-cached.patch`](../packaging/deps/patches/gtk4/03-macos-keep-gl-shaders-cached.patch) | macOS | Keep compiled GL shader programs alive so the OpenGL-on-Metal driver does not accumulate pipeline variants across recompilations. |
 | [`04-macos-fix-ime-candidate-position.patch`](../packaging/deps/patches/gtk4/04-macos-fix-ime-candidate-position.patch) | macOS | Let only the focused input context update the Quartz IME cursor position so the candidate window follows focus changes. |
 | [`05-macos-fix-missed-clicks.patch`](../packaging/deps/patches/gtk4/05-macos-fix-missed-clicks.patch) | macOS | Track button state in event order so GTK does not cancel a fast trackpad or mouse click by reading the release state too early. |
-| [`06-macos-fix-trackpad-scrolling.patch`](../packaging/deps/patches/gtk4/06-macos-fix-trackpad-scrolling.patch) | macOS | Use trackpad deltas at a 1:1 scale. GDK delivers stop events separately to preserve gesture boundaries during event compression. GTK handles inertia. |
+| [`06-macos-preserve-scroll-stops.patch`](../packaging/deps/patches/gtk4/06-macos-preserve-scroll-stops.patch) | macOS | Keep stop events separate so GDK does not combine motion from different gestures. |
+| [`07-macos-trackpad-scale.patch`](../packaging/deps/patches/gtk4/07-macos-trackpad-scale.patch) | macOS | Use a 1:1 scale for precise AppKit deltas and the resulting initial kinetic velocity in GtkScrolledWindow. Discrete wheel steps are unchanged. |
 | [`08-macos-fix-ime-commit-order.patch`](../packaging/deps/patches/gtk4/08-macos-fix-ime-commit-order.patch) | macOS | Quartz notifies widgets that preedit has cleared before committing text so search fields do not insert text using a stale preedit cursor. |
 | [`10-fix-gl-staging-buffer.patch`](../packaging/deps/patches/gtk4/10-fix-gl-staging-buffer.patch) | macOS, Linux | Skip GL binding and allocation for CPU-only staging buffers. Passing target zero raises `GL_INVALID_ENUM` and can leave the window black. |
 | [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | Remove `G_GNUC_PURE` from the `currentColor` constructor so LTO preserves the reference count increment and theme switches do not free the shared color. |
@@ -209,7 +212,7 @@ Flatpak uses GTK from the GNOME runtime, without the patches bundled in the DMG 
 
 `packaging/deps/check.py --target shared` checks the common pins once. `--target macos` and `--target appimage` include shared pins and the selected platform's extras. Linux-only entries show `MANUAL` and require manual review. The default `all` also checks the Flatpak manifest (`gnome-runtime` and `md4c`).
 
-GTK, Pango, and GtkSourceView commit snapshots show as `PINNED` and never update automatically. Run `python3 packaging/deps/check.py --package gtk4 pango gtksourceview5 --include-mainline` to query the latest stable tags and branch tips (`main` for GTK and Pango, `master` for GtkSourceView) via Git. To upgrade, edit each version, commit archive URL and SHA256 in the manifest and review which patches are still needed.
+GTK, Pango, GtkSourceView, and glib-networking commit snapshots show as `PINNED` and never update automatically. Run `python3 packaging/deps/check.py --package gtk4 pango gtksourceview5 glib-networking --include-mainline` to query the latest stable tags and branch tips (`main` for GTK and Pango, `master` for GtkSourceView and glib-networking) via Git. To upgrade, edit each version, commit archive URL and SHA256 in the manifest and review which patches are still needed.
 
 `--update` downloads new archives into `.cache/deps/downloads/`, verifies upstream checksums when published and updates the manifests. A shared update affects both native builds. Use `--dry-run` to preview changes. The checker tracks stable branches by default. `--include-mainline` and `--include-runtime` opt into cross-series and Flatpak runtime upgrades.
 
@@ -224,6 +227,7 @@ These tests show windows and need a display that keeps delivering frames. Run th
 ```sh
 build/test-md -m slow -p /markdown/mapped-reply-layout
 build/test-app -m slow -p /app/mapped-font-reflow
+build/test-app -m slow -p /app/startup-focus
 ```
 
 ## Known limits

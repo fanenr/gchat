@@ -123,9 +123,9 @@ SHARED = (
     ),
     (
         "glib-networking",
-        "2.90.1",
-        "https://download.gnome.org/sources/glib-networking/2.90/glib-networking-2.90.1.tar.xz",
-        "ea95636590098355a05e3027579dba1a9a950b05e456b2488ea03d82e4b6c18a",
+        "2.90.1-g28d3e4be11",
+        "https://github.com/GNOME/glib-networking/archive/28d3e4be115c70a897335c8ba2d8a75370b11072.tar.gz",
+        "0c760e7f957eb96b9758b6bbeefa632423ae9bd358bdfd92eb412ef069c8df98",
     ),
     (
         "adwaita-icon-theme",

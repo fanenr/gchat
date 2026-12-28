@@ -60,9 +60,14 @@ class NativeSourcesTest(unittest.TestCase):
         self.assertCountEqual([item.name for item, _ in jobs], ["gnome-runtime", "md4c"])
 
     def test_snapshots_are_not_automatic_updates(self):
-        stable = {"gtk4": "4.26.0", "pango": "1.59.1", "gtksourceview5": "5.22.1"}
-        jobs = check_deps.build_jobs("shared", set(stable))
-        self.assertEqual(len(jobs), len(stable))
+        snapshots = {
+            "glib-networking": ("master", "2.90.1"),
+            "gtk4": ("main", "4.26.0"),
+            "pango": ("main", "1.59.1"),
+            "gtksourceview5": ("master", "5.22.1"),
+        }
+        jobs = check_deps.build_jobs("shared", set(snapshots))
+        self.assertEqual(len(jobs), len(snapshots))
         for item, checker in jobs:
             with self.subTest(package=item.name):
                 self.assertRegex(item.current_url, r"/archive/[0-9a-f]{40}\.tar\.gz$")
@@ -70,9 +75,10 @@ class NativeSourcesTest(unittest.TestCase):
                     result = check_deps.run_check(item, checker, False)
                     remote.assert_not_called()
                     self.assertEqual(result.status, "PINNED")
-                    branch = "master" if item.name == "gtksourceview5" else "main"
+                    branch, stable = snapshots[item.name]
                     remote.return_value = (
                         f"abcdef123456\trefs/heads/{branch}\n"
+                        "abc\trefs/tags/2.90.1\nabc\trefs/tags/2.91.0\n"
                         "abc\trefs/tags/4.26.0\nabc\trefs/tags/4.27.0\n"
                         "abc\trefs/tags/5.22.1\nabc\trefs/tags/5.23.0\n"
                         "def\trefs/tags/1.59.1\n"
@@ -82,7 +88,7 @@ class NativeSourcesTest(unittest.TestCase):
                 self.assertEqual(result.status, "PINNED")
                 self.assertFalse(result.updatable)
                 self.assertIn("abcdef1234", result.note)
-                self.assertEqual(result.latest, stable[item.name])
+                self.assertEqual(result.latest, stable)
                 with self.assertRaises(ValueError):
                     check_deps.update_manifest(check_deps.MANIFEST, [(item, "a" * 64)], True)
 
