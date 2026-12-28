@@ -95,7 +95,9 @@ Streaming and full rendering share the same code card. It hides one final line b
 
 **Remote images.** HTTPS images outside tables load when you click **Load image** by default. The button shows the alt text when present. Its tooltip shows the URL. Automatic loading applies to subsequently rendered images and is independent of web search. Image requests carry no API credentials and do not follow redirects. External links allow only `http`, `https`, and `mailto`.
 
-**Local attachments.** `deepseek-flash` accepts PNG, JPEG, and GIF from the file picker or clipboard, plus WebP when a `gdk-pixbuf` loader is available. Imports save the original file under a UUID and reuse decoded pixels for the thumbnail. On a preview cache miss, a worker reads and decodes the image. Destroying the widget cancels the task.
+**Local attachments.** `deepseek-flash` accepts PNG, JPEG, and GIF from the file picker or clipboard, plus WebP when a `gdk-pixbuf` loader is available. Imports save the original file under a UUID and reuse decoded pixels for the thumbnail. On a preview cache miss, a worker reads and decodes the image. Destroying the widget cancels the task. Sent messages display images above the text bubble (within 128 × 96 logical pixels, uncropped) and hide the empty bubble when there is no text.
+
+**Image viewer.** Clicking a sent attachment, draft thumbnail, loaded image search thumbnail, or loaded Markdown remote image opens a full-window dark overlay preview. Right-clicking any of these thumbnails opens a context menu with **Copy** and **Save**. The preview shows the existing texture immediately and asynchronously loads a higher-resolution copy (up to 2,048 px on the long side, preserving aspect ratio) without replacing the thumbnail cache. The overlay also offers copy and save actions (saving local attachments preserves the original file format and bytes; remote images save as PNG). Multi-image messages and search grids support `Left`/`Right` arrow navigation and a counter; clicking the backdrop or pressing `Escape` closes the preview.
 
 | Scope | Limits |
 | --- | --- |

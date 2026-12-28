@@ -139,7 +139,7 @@ typedef struct
 typedef struct
 {
   /* App owns the window and borrows the widgets in its tree. */
-  GtkWidget    *window, *toasts, *split;
+  GtkWidget    *window, *toasts, *shell_overlay, *split, *viewer;
   GtkWidget    *sidebar_list, *search;
   GtkWidget    *messages, *scroller, *chat_bar, *input, *input_frame, *send,
                *stack, *placeholder;
@@ -393,6 +393,11 @@ void           image_texture_cache_put (const gchar *key,
                                         GdkTexture  *texture,
                                         goffset      file_size,
                                         gint64       mtime);
+/* Load a high-resolution attachment (up to IMAGE_VIEWER_MAX_SIDE) into widget
+   on the main loop without modifying thumbnail caches. Texture is borrowed. */
+void           image_full_load         (GtkWidget       *widget,
+                                        const gchar     *id,
+                                        MdImageCallback  callback);
 /* Load an uncropped attachment preview into widget on the main loop. Calls
    callback synchronously on a cache hit or missing file, or asynchronously on
    a cache miss (cancelling when widget is destroyed). Texture is borrowed. */

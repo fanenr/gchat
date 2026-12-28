@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 16:55+0800\n"
+"POT-Creation-Date: 2026-12-28 19:06+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -38,7 +38,7 @@ msgstr ""
 msgid "Context compressed. Original messages were kept"
 msgstr ""
 
-#: app.c:314 chat-view.c:944 chat-view.c:953
+#: app.c:314 chat-view.c:1610 chat-view.c:1618
 msgid "Retry"
 msgstr ""
 
@@ -68,135 +68,135 @@ msgstr ""
 msgid "Yesterday"
 msgstr ""
 
-#: app.c:430 app.c:721 app.c:826 ui/sidebar.blp:45
+#: app.c:430 app.c:726 app.c:831 ui/sidebar.blp:45
 msgid "New chat"
 msgstr ""
 
-#: app.c:594
+#: app.c:599
 msgid "Rename conversation"
 msgstr ""
 
-#: app.c:603 app.c:724 settings.c:320 settings.c:1225 ui/content.blp:176
+#: app.c:608 app.c:729 settings.c:320 settings.c:1225 ui/content.blp:176
 msgid "Cancel"
 msgstr ""
 
-#: app.c:603 settings.c:59 settings.c:321
+#: app.c:608 settings.c:59 settings.c:321
 msgid "Save"
 msgstr ""
 
-#: app.c:638
+#: app.c:643
 #, c-format
 msgid "%s (Copy)"
 msgstr ""
 
-#: app.c:639 app.c:798
+#: app.c:644 app.c:803
 msgid "Copy"
 msgstr ""
 
-#: app.c:720
+#: app.c:725
 #, c-format
 msgid "Delete “%s” and all its messages and drafts? This cannot be undone"
 msgstr ""
 
-#: app.c:723
+#: app.c:728
 msgid "Delete conversation?"
 msgstr ""
 
-#: app.c:725 app.c:810
+#: app.c:730 app.c:815
 msgid "Delete"
 msgstr ""
 
-#: app.c:796
+#: app.c:801
 msgid "Unpin"
 msgstr ""
 
-#: app.c:796
+#: app.c:801
 msgid "Pin"
 msgstr ""
 
-#: app.c:799
+#: app.c:804
 msgid "Rename"
 msgstr ""
 
-#: app.c:832
+#: app.c:837
 msgid "Delete conversation"
 msgstr ""
 
-#: app.c:859
+#: app.c:864
 msgid "Right-click for conversation menu"
 msgstr ""
 
-#: app.c:909
+#: app.c:914
 msgid "Pinned"
 msgstr ""
 
-#: app.c:1161 settings.c:266 settings.c:268 settings.c:675 settings.c:742
+#: app.c:1166 settings.c:266 settings.c:268 settings.c:675 settings.c:742
 msgid "Failed to save setting"
 msgstr ""
 
-#: app.c:1290
+#: app.c:1295
 msgid "Model"
 msgstr ""
 
-#: app.c:1303
+#: app.c:1308
 msgid "Reasoning level"
 msgstr ""
 
-#: app.c:1426
+#: app.c:1431
 msgid "Compressing context. Click ■ to stop"
 msgstr ""
 
-#: app.c:1427 image-cache.c:736 image-cache.c:787
+#: app.c:1432 image-cache.c:810 image-cache.c:861
 msgid "Generating. Click ■ to stop"
 msgstr ""
 
-#: app.c:1631 net.c:469
+#: app.c:1636 net.c:469
 msgid "Failed to save conversation"
 msgstr ""
 
-#: app.c:1668
+#: app.c:1673
 #, c-format
 msgid "New chat (%s+N)"
 msgstr ""
 
-#: app.c:1669
+#: app.c:1674
 #, c-format
 msgid "Search conversations (%s+F)"
 msgstr ""
 
-#: app.c:1670
+#: app.c:1675
 #, c-format
 msgid "Settings (%s+,)"
 msgstr ""
 
-#: app.c:1676 ui/sidebar.blp:52
+#: app.c:1681 ui/sidebar.blp:52
 msgid "Search conversations"
 msgstr ""
 
-#: app.c:1682
+#: app.c:1687
 msgid "No conversations found"
 msgstr ""
 
-#: app.c:1773
+#: app.c:1778
 #, c-format
 msgid "Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"
 msgstr ""
 
-#: app.c:1784
+#: app.c:1789
 #, c-format
 msgid "Enter to send · Shift+Enter for a new line · %s+N for a new chat"
 msgstr ""
 
-#: app.c:1848
+#: app.c:1853
 msgid "Message DeepSeek. Enter to send, Shift+Enter for a new line"
 msgstr ""
 
-#: app.c:2140
+#: app.c:2132
 #, c-format
 msgid "Unable to open conversation database: %s\n"
 msgstr ""
 
-#: chat-view.c:65
+#: chat-view.c:65 chat-view.c:949
 msgid "Copied"
 msgstr ""
 
@@ -240,133 +240,165 @@ msgstr ""
 msgid "No text"
 msgstr ""
 
-#: chat-view.c:637
+#: chat-view.c:908
+msgid "Image saved"
+msgstr ""
+
+#: chat-view.c:908 chat-view.c:926
+msgid "Failed to save image"
+msgstr ""
+
+#: chat-view.c:973 chat-view.c:1084
+msgid "Save image"
+msgstr ""
+
+#: chat-view.c:1077
+msgid "Open source"
+msgstr ""
+
+#: chat-view.c:1082
+msgid "Copy image"
+msgstr ""
+
+#: chat-view.c:1086
+msgid "Close preview"
+msgstr ""
+
+#: chat-view.c:1101
+msgid "Previous image"
+msgstr ""
+
+#: chat-view.c:1109
+msgid "Next image"
+msgstr ""
+
+#: chat-view.c:1225
 #, c-format
 msgid "Remove image %u"
 msgstr ""
 
-#: chat-view.c:945 chat-view.c:948 chat-view.c:954 image-cache.c:311
-#: image-cache.c:315 md-widgets.c:786
+#: chat-view.c:1611 chat-view.c:1613 chat-view.c:1619 chat-view.c:2575
+#: image-cache.c:318 image-cache.c:322 md-widgets.c:809
 msgid "Image unavailable"
 msgstr ""
 
-#: chat-view.c:1010 md-widgets.c:868
+#: chat-view.c:1669 md-widgets.c:919
 msgid "Load image"
 msgstr ""
 
-#: chat-view.c:1023
+#: chat-view.c:1682
 msgid "Image preview unavailable"
 msgstr ""
 
-#: chat-view.c:1166
+#: chat-view.c:1825
 msgid "Thought"
 msgstr ""
 
-#: chat-view.c:1167
+#: chat-view.c:1826
 #, c-format
 msgid "Thought (%.0f s)"
 msgstr ""
 
-#: chat-view.c:1168
+#: chat-view.c:1827
 #, c-format
 msgid "Thought (%.1f s)"
 msgstr ""
 
-#: chat-view.c:1340
+#: chat-view.c:1999
 #, c-format
 msgid "Sources (%u)"
 msgstr ""
 
-#: chat-view.c:1434
+#: chat-view.c:2094
 #, c-format
 msgid "Image results (%u)"
 msgstr ""
 
-#: chat-view.c:1455
+#: chat-view.c:2115
 msgid "The response was interrupted and may be incomplete"
 msgstr ""
 
-#: chat-view.c:1456 net.c:937
+#: chat-view.c:2116 net.c:937
 msgid "Output limit reached. The response was truncated"
 msgstr ""
 
-#: chat-view.c:1486
+#: chat-view.c:2146
 msgid "Messages before compression are read-only"
 msgstr ""
 
-#: chat-view.c:1661
+#: chat-view.c:2321
 #, c-format
 msgid "%s (Fork)"
 msgstr ""
 
-#: chat-view.c:1662
+#: chat-view.c:2322
 msgid "Fork"
 msgstr ""
 
-#: chat-view.c:1706
+#: chat-view.c:2366
 msgid "Fork conversation"
 msgstr ""
 
-#: chat-view.c:1783
+#: chat-view.c:2443
 #, c-format
 msgid "Context compressed · %u message"
 msgid_plural "Context compressed · %u messages"
 msgstr[0] ""
 msgstr[1] ""
 
-#: chat-view.c:1809
+#: chat-view.c:2469
 msgid "Context summary"
 msgstr ""
 
-#: chat-view.c:1841
+#: chat-view.c:2501
 msgid "Edit and resend"
 msgstr ""
 
-#: chat-view.c:1848
+#: chat-view.c:2508
 msgid "Regenerate"
 msgstr ""
 
-#: chat-view.c:1854
+#: chat-view.c:2514
 msgid "Delete message"
+msgstr ""
+
+#: chat-view.c:2594 image-cache.c:307
+msgid "Attached image"
 msgstr ""
 
 #: image-cache.c:63
 msgid "Images"
 msgstr ""
 
-#: image-cache.c:300
-msgid "Attached image"
-msgstr ""
-
-#: image-cache.c:586 image-decode.c:160
+#: image-cache.c:660 image-decode.c:172
 msgid "Image dimensions are too large"
 msgstr ""
 
-#: image-cache.c:598
+#: image-cache.c:672
 msgid "Unable to encode clipboard image"
 msgstr ""
 
-#: image-cache.c:628 net.c:1365
+#: image-cache.c:702 net.c:1365
 msgid "A request can contain at most 600 images"
 msgstr ""
 
-#: image-cache.c:677 image-cache.c:792 net.c:2656 net.c:2707 net.c:2829
+#: image-cache.c:751 image-cache.c:866 net.c:2656 net.c:2707 net.c:2829
 msgid "Wait for images to finish loading"
 msgstr ""
 
-#: image-cache.c:682
+#: image-cache.c:756
 msgid "Select images"
 msgstr ""
 
-#: image-cache.c:770
+#: image-cache.c:844
 msgid "Only local image files can be pasted"
 msgstr ""
 
-#: image-decode.c:27 image-decode.c:114
+#: image-decode.c:27 image-decode.c:122
 msgid "Image exceeds the 8 MiB limit"
 msgstr ""
 
-#: image-decode.c:143 image-decode.c:167
+#: image-decode.c:151 image-decode.c:179
 msgid "Unsupported image format"
 msgstr ""
 
@@ -378,11 +410,11 @@ msgstr ""
 msgid "Copy code"
 msgstr ""
 
-#: md-widgets.c:861
+#: md-widgets.c:912
 msgid "Image"
 msgstr ""
 
-#: md-widgets.c:867
+#: md-widgets.c:918
 #, c-format
 msgid "Load image: %s"
 msgstr ""

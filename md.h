@@ -23,6 +23,11 @@ void       md_load_image_into            (GtkWidget       *widget,
                                           const gchar     *url,
                                           MdImageCallback  callback);
 
+/* Fetch url up to lightbox resolution without credentials or redirects. */
+void       md_load_image_full_into       (GtkWidget       *widget,
+                                          const gchar     *url,
+                                          MdImageCallback  callback);
+
 /* Return a floating container for a remote image loaded on demand or
    automatically according to md_set_auto_load_images (). */
 GtkWidget *md_image_widget               (const gchar     *url,
@@ -64,3 +69,13 @@ void       md_refresh_fonts              (GtkBox      *box);
 
 /* The app implements this to report copy results and similar notices. */
 void       app_toast                     (const gchar *msg);
+
+/* The app implements this to open a remote image in the lightbox viewer. */
+void       app_open_image_url            (const gchar *url,
+                                          GdkTexture  *preview);
+
+/* The app implements this to open a Copy/Save menu for a remote image. */
+void       app_show_image_menu           (GtkWidget   *widget,
+                                          gdouble      x,
+                                          gdouble      y,
+                                          GdkTexture  *texture);

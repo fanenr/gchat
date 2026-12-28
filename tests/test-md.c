@@ -17,6 +17,20 @@ app_toast (const gchar *msg G_GNUC_UNUSED)
 {
 }
 
+void
+app_open_image_url (const gchar *url G_GNUC_UNUSED,
+                    GdkTexture  *preview G_GNUC_UNUSED)
+{
+}
+
+void
+app_show_image_menu (GtkWidget  *widget G_GNUC_UNUSED,
+                     gdouble     x G_GNUC_UNUSED,
+                     gdouble     y G_GNUC_UNUSED,
+                     GdkTexture *texture G_GNUC_UNUSED)
+{
+}
+
 typedef struct
 {
   const gchar *markdown, *text, *tag;
@@ -1028,6 +1042,50 @@ remote_image_policy (void)
       g_object_ref_sink (md_image_widget (url, "test", TRUE));
   g_assert_nonnull (g_object_get_data (G_OBJECT (automatic), "image-cancel"));
   md_set_auto_load_images (FALSE);
+}
+
+static GdkPixbuf *
+timeout_loader (const gchar  *url G_GNUC_UNUSED,
+                GCancellable *cancel)
+{
+  while (!g_cancellable_is_cancelled (cancel))
+    g_usleep (1000);
+  return NULL;
+}
+
+static gboolean
+md_wait_timed_out (gpointer data)
+{
+  gboolean *timed_out = data;
+  *timed_out = TRUE;
+  g_main_context_wakeup (NULL);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+image_timeout_restores_button (void)
+{
+  md_set_auto_load_images (FALSE);
+  md_set_image_loader (timeout_loader);
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (md_image_widget ("https://127.0.0.1:1/slow.png",
+                                          "slow", TRUE));
+  GtkWidget *button = gtk_widget_get_first_child (box);
+  g_signal_emit_by_name (button, "clicked");
+  g_assert_false (gtk_widget_get_sensitive (button));
+  GCancellable *cancel = g_object_get_data (G_OBJECT (box), "image-cancel");
+  g_assert_nonnull (cancel);
+  /* Simulate md_image_timed_out () cancelling the active request. */
+  g_cancellable_cancel (cancel);
+
+  gboolean timed_out = FALSE;
+  guint timeout = g_timeout_add (2000, md_wait_timed_out, &timed_out);
+  while (!timed_out && !gtk_widget_get_sensitive (button))
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (timed_out);
+  g_source_remove (timeout);
+  g_assert_true (gtk_widget_get_sensitive (button));
+  md_set_image_loader (NULL);
 }
 
 static void
@@ -2157,6 +2215,8 @@ main (int    argc,
   g_test_add_func ("/markdown/image/urls", image_urls);
   g_test_add_func ("/markdown/image/pixel-limit", image_pixel_limit);
   g_test_add_func ("/markdown/image/timeout", image_timeout);
+  g_test_add_func ("/markdown/image/timeout-restores-button",
+                   image_timeout_restores_button);
   g_test_add_func ("/markdown/image/cancel", image_cancel_on_destroy);
   g_test_add_func ("/markdown/image/policy", remote_image_policy);
   g_test_add_func ("/markdown/language-aliases", language_aliases);

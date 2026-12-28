@@ -46,14 +46,19 @@ image_dimensions_valid (ImageSource source,
 typedef struct
 {
   ImageSource source;
+  gint        max_width;
+  gint        max_height;
   gint        longest_side;
 } ImageDimensions;
 
 static void
-preview_size (gint *width,
-              gint *height)
+fit_image_size (gint *width,
+                gint *height,
+                gint  max_width,
+                gint  max_height)
 {
-  gdouble scale = MIN (320.0 / *width, 240.0 / *height);
+  gdouble scale = MIN ((gdouble) max_width / *width,
+                       (gdouble) max_height / *height);
   if (scale < 1.0)
     {
       *width = MAX (1, (gint) (*width * scale));
@@ -76,7 +81,8 @@ image_size_prepared (GdkPixbufLoader *loader,
       return;
     }
   dimensions->longest_side = MAX (width, height);
-  preview_size (&width, &height);
+  fit_image_size (&width, &height, dimensions->max_width,
+                  dimensions->max_height);
   gdk_pixbuf_loader_set_size (loader, width, height);
 }
 
@@ -99,11 +105,13 @@ image_format_available (const gchar *name)
 }
 
 GdkPixbuf *
-decode_image (GBytes       *bytes,
-              ImageSource   source,
-              const gchar **mime,
-              gint         *longest_side,
-              GError      **error)
+decode_image_scaled (GBytes       *bytes,
+                     ImageSource   source,
+                     gint          max_width,
+                     gint          max_height,
+                     const gchar **mime,
+                     gint         *longest_side,
+                     GError      **error)
 {
   gsize length;
   const guint8 *data = g_bytes_get_data (bytes, &length);
@@ -147,7 +155,11 @@ decode_image (GBytes       *bytes,
       gdk_pixbuf_loader_new_with_type (expected, error);
   if (loader == NULL)
     return NULL;
-  ImageDimensions dimensions = { .source = source };
+  ImageDimensions dimensions = {
+    .source = source,
+    .max_width = max_width,
+    .max_height = max_height,
+  };
   g_signal_connect (loader, "size-prepared", G_CALLBACK (image_size_prepared),
                     &dimensions);
   gboolean written = gdk_pixbuf_loader_write (loader, data, length, error);
@@ -175,7 +187,7 @@ decode_image (GBytes       *bytes,
   /* Some loaders only approximate the requested decode size. */
   gint width = gdk_pixbuf_get_width (pixbuf);
   gint height = gdk_pixbuf_get_height (pixbuf);
-  preview_size (&width, &height);
+  fit_image_size (&width, &height, max_width, max_height);
   if (width != gdk_pixbuf_get_width (pixbuf) ||
       height != gdk_pixbuf_get_height (pixbuf))
     {
@@ -183,6 +195,17 @@ decode_image (GBytes       *bytes,
                                       GDK_INTERP_BILINEAR);
     }
   return g_object_ref (pixbuf);
+}
+
+GdkPixbuf *
+decode_image (GBytes       *bytes,
+              ImageSource   source,
+              const gchar **mime,
+              gint         *longest_side,
+              GError      **error)
+{
+  return decode_image_scaled (bytes, source, 320, 240, mime, longest_side,
+                              error);
 }
 
 GdkTexture *

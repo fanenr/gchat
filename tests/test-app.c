@@ -4874,6 +4874,385 @@ user_image_layout (void)
   teardown ();
 }
 
+static GMutex stale_lock;
+static GCond stale_cond;
+static gboolean stale_entered;
+static gboolean stale_release;
+static gboolean stale_done;
+static gboolean fast_block;
+static gboolean fast_entered;
+static gboolean fast_release;
+
+static void
+on_object_finalized (gpointer  data,
+                     GObject  *where_the_object_was G_GNUC_UNUSED)
+{
+  g_atomic_int_set ((gint *) data, 1);
+  g_main_context_wakeup (NULL);
+}
+
+static GdkPixbuf *
+viewer_fake_loader (const gchar  *url,
+                    GCancellable *cancel G_GNUC_UNUSED)
+{
+  if (g_strcmp0 (url, "https://127.0.0.1:1/viewer.png") == 0)
+    return gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 500, 300);
+  if (g_strcmp0 (url, "https://127.0.0.1:1/fast.png") == 0)
+    {
+      gboolean block;
+      g_mutex_lock (&stale_lock);
+      block = fast_block;
+      if (block)
+        {
+          fast_entered = TRUE;
+          g_cond_broadcast (&stale_cond);
+          gint64 end = g_get_monotonic_time () + 2 * G_USEC_PER_SEC;
+          while (!fast_release)
+            g_assert_true (g_cond_wait_until (&stale_cond, &stale_lock, end));
+        }
+      g_mutex_unlock (&stale_lock);
+      return gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, block ? 500 : 320,
+                             block ? 300 : 200);
+    }
+  if (g_strcmp0 (url, "https://127.0.0.1:1/slow.png") == 0)
+    {
+      g_mutex_lock (&stale_lock);
+      stale_entered = TRUE;
+      g_cond_broadcast (&stale_cond);
+      gint64 end = g_get_monotonic_time () + 2 * G_USEC_PER_SEC;
+      while (!stale_release)
+        g_assert_true (g_cond_wait_until (&stale_cond, &stale_lock, end));
+      stale_done = TRUE;
+      g_cond_broadcast (&stale_cond);
+      g_mutex_unlock (&stale_lock);
+      return gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 900, 700);
+    }
+  return NULL;
+}
+
+static GtkEventController *
+find_key_controller (GtkWidget *widget)
+{
+  g_autoptr (GListModel) controllers =
+      gtk_widget_observe_controllers (widget);
+  guint n = g_list_model_get_n_items (controllers);
+  for (guint i = 0; i < n; i++)
+    {
+      g_autoptr (GtkEventController) ctrl =
+          g_list_model_get_item (controllers, i);
+      if (GTK_IS_EVENT_CONTROLLER_KEY (ctrl))
+        return ctrl;
+    }
+  return NULL;
+}
+
+static GtkGesture *
+find_click_gesture (GtkWidget *widget,
+                    guint      button)
+{
+  g_autoptr (GListModel) controllers =
+      gtk_widget_observe_controllers (widget);
+  guint n = g_list_model_get_n_items (controllers);
+  for (guint i = 0; i < n; i++)
+    {
+      g_autoptr (GtkEventController) ctrl =
+          g_list_model_get_item (controllers, i);
+      if (GTK_IS_GESTURE_CLICK (ctrl) &&
+          gtk_gesture_single_get_button (GTK_GESTURE_SINGLE (ctrl)) == button)
+        {
+          return GTK_GESTURE (ctrl);
+        }
+    }
+  return NULL;
+}
+
+static void
+wait_for_picture_size (GtkPicture *picture,
+                       gint        width,
+                       gint        height)
+{
+  gboolean timed_out = FALSE;
+  guint timeout = g_timeout_add (2000, wait_timed_out, &timed_out);
+  while (!timed_out)
+    {
+      GdkPaintable *paintable = gtk_picture_get_paintable (picture);
+      if (GDK_IS_TEXTURE (paintable) &&
+          gdk_texture_get_width (GDK_TEXTURE (paintable)) == width &&
+          gdk_texture_get_height (GDK_TEXTURE (paintable)) == height)
+        {
+          g_source_remove (timeout);
+          return;
+        }
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_not_reached ();
+}
+
+static void
+image_viewer_test (void)
+{
+  if (!setup_ui ())
+    return;
+  g_clear_pointer (&app->chat->messages, g_ptr_array_unref);
+  app->chat->messages = g_ptr_array_new_with_free_func (
+      (GDestroyNotify) message_unref);
+
+  g_autofree gchar *id1 = g_uuid_string_random ();
+  g_autofree gchar *path1 = image_path (id1);
+  g_autofree gchar *id2 = g_uuid_string_random ();
+  g_autofree gchar *path2 = image_path (id2);
+  g_autofree gchar *dir = g_path_get_dirname (path1);
+  g_assert_cmpint (g_mkdir_with_parents (dir, 0700), ==, 0);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GdkPixbuf) px1 =
+      gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 600, 400);
+  gdk_pixbuf_fill (px1, 0x224488ff);
+  g_assert_true (gdk_pixbuf_save (px1, path1, "png", &error, NULL));
+  g_assert_no_error (error);
+  g_autoptr (GdkPixbuf) px2 =
+      gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 400, 600);
+  gdk_pixbuf_fill (px2, 0x884422ff);
+  g_assert_true (gdk_pixbuf_save (px2, path2, "png", &error, NULL));
+  g_assert_no_error (error);
+
+  Message *msg = message_new (MESSAGE_ROLE_USER, "Two photos");
+  msg->images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (msg->images, g_strdup (id1));
+  g_ptr_array_add (msg->images, g_strdup (id2));
+  g_ptr_array_add (app->chat->messages, msg);
+  render_chat ();
+
+  GtkWidget *bubble = gtk_widget_get_first_child (app->messages);
+  GtkWidget *strip = gtk_widget_get_first_child (bubble);
+  GtkWidget *tile0 = gtk_flow_box_child_get_child (
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (strip), 0));
+  wait_for_thumb (tile0, GTK_TYPE_PICTURE, FALSE);
+  GtkWidget *pic0 = gtk_widget_get_first_child (tile0);
+  GtkWidget *viewport =
+      gtk_widget_get_ancestor (app->messages, GTK_TYPE_VIEWPORT);
+  g_assert_true (widget_blocks_blank_selection (pic0, viewport));
+  GtkGesture *menu_gesture = find_click_gesture (pic0, GDK_BUTTON_SECONDARY);
+  g_assert_nonnull (menu_gesture);
+  g_signal_emit_by_name (menu_gesture, "pressed", 1, 10.0, 10.0);
+  GtkWidget *popover =
+      g_object_get_data (G_OBJECT (app->shell_overlay), "image-menu");
+  g_assert_nonnull (popover);
+  g_assert_true (gtk_widget_has_css_class (popover, "row-menu"));
+  GtkWidget *menu_box = gtk_popover_get_child (GTK_POPOVER (popover));
+  GtkWidget *copy_item = gtk_widget_get_first_child (menu_box);
+  GtkWidget *save_item = gtk_widget_get_next_sibling (copy_item);
+  g_assert_nonnull (copy_item);
+  g_assert_nonnull (save_item);
+  g_assert_null (gtk_widget_get_next_sibling (save_item));
+  g_signal_emit_by_name (popover, "closed");
+  g_assert_null (g_object_get_data (G_OBJECT (app->shell_overlay),
+                                    "image-menu"));
+
+  GtkGesture *click = find_click_gesture (pic0, GDK_BUTTON_PRIMARY);
+  g_assert_nonnull (click);
+  g_signal_emit_by_name (click, "released", 1, 10.0, 10.0);
+
+  GtkWidget *scrim = app->viewer;
+  g_assert_nonnull (scrim);
+  g_assert_true (gtk_widget_has_css_class (scrim, "image-viewer-scrim"));
+  GtkPicture *viewer_pic =
+      GTK_PICTURE (gtk_overlay_get_child (GTK_OVERLAY (scrim)));
+  GtkWidget *bar = gtk_widget_get_next_sibling (GTK_WIDGET (viewer_pic));
+  GtkWidget *counter = gtk_widget_get_next_sibling (bar);
+  GtkWidget *prev = gtk_widget_get_next_sibling (counter);
+  GtkWidget *next = gtk_widget_get_next_sibling (prev);
+  GtkWidget *open_link = gtk_widget_get_first_child (bar);
+  GtkWidget *copy_btn = gtk_widget_get_next_sibling (open_link);
+  GtkWidget *save_btn = gtk_widget_get_next_sibling (copy_btn);
+  g_assert_false (gtk_widget_get_sensitive (app->split));
+  g_assert_true (gtk_widget_get_visible (counter));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (counter)), ==, "1 / 2");
+  g_assert_false (gtk_widget_get_sensitive (prev));
+  g_assert_true (gtk_widget_get_sensitive (next));
+  g_assert_false (gtk_widget_get_visible (open_link));
+  g_assert_false (gtk_widget_get_sensitive (copy_btn));
+  g_assert_true (gtk_widget_get_sensitive (save_btn));
+  wait_for_picture_size (viewer_pic, 600, 400);
+  g_assert_true (gtk_widget_get_sensitive (copy_btn));
+
+  g_signal_emit_by_name (next, "clicked");
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (counter)), ==, "2 / 2");
+  g_assert_true (gtk_widget_get_sensitive (prev));
+  g_assert_false (gtk_widget_get_sensitive (next));
+  wait_for_picture_size (viewer_pic, 400, 600);
+
+  GtkEventController *keys = find_key_controller (scrim);
+  g_assert_nonnull (keys);
+  gboolean handled = FALSE;
+  g_signal_emit_by_name (keys, "key-pressed", GDK_KEY_Left, 0u, 0, &handled);
+  g_assert_true (handled);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (counter)), ==, "1 / 2");
+  handled = FALSE;
+  g_signal_emit_by_name (keys, "key-pressed", GDK_KEY_Right, 0u, 0, &handled);
+  g_assert_true (handled);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (counter)), ==, "2 / 2");
+  handled = FALSE;
+  g_signal_emit_by_name (keys, "key-pressed", GDK_KEY_Escape, 0u, 0, &handled);
+  g_assert_true (handled);
+  g_assert_null (app->viewer);
+  g_assert_true (gtk_widget_get_sensitive (app->split));
+
+  /* Remote viewer upgrades the texture via md_load_image_full_into (). */
+  md_set_image_loader (viewer_fake_loader);
+  app_open_image_url ("https://127.0.0.1:1/viewer.png", NULL);
+  GtkWidget *remote = app->viewer;
+  g_assert_nonnull (remote);
+  g_assert_false (gtk_widget_get_sensitive (app->split));
+  GtkPicture *remote_pic =
+      GTK_PICTURE (gtk_overlay_get_child (GTK_OVERLAY (remote)));
+  GtkWidget *remote_bar = gtk_widget_get_next_sibling (GTK_WIDGET (remote_pic));
+  GtkWidget *remote_copy = gtk_widget_get_next_sibling (
+      gtk_widget_get_first_child (remote_bar));
+  GtkWidget *remote_save = gtk_widget_get_next_sibling (remote_copy);
+  GtkWidget *remote_counter = gtk_widget_get_next_sibling (remote_bar);
+  g_assert_false (gtk_widget_get_visible (remote_counter));
+  g_assert_false (gtk_widget_get_sensitive (remote_copy));
+  g_assert_false (gtk_widget_get_sensitive (remote_save));
+  wait_for_picture_size (remote_pic, 500, 300);
+  g_assert_true (gtk_widget_get_sensitive (remote_copy));
+  g_assert_true (gtk_widget_get_sensitive (remote_save));
+  g_signal_emit_by_name (gtk_widget_get_last_child (remote_bar), "clicked");
+  g_assert_null (app->viewer);
+  g_assert_true (gtk_widget_get_sensitive (app->split));
+
+  /* Stale slow remote load must not overwrite the current image after step. */
+  g_mutex_lock (&stale_lock);
+  stale_entered = FALSE;
+  stale_release = FALSE;
+  stale_done = FALSE;
+  fast_block = FALSE;
+  fast_entered = FALSE;
+  fast_release = FALSE;
+  g_mutex_unlock (&stale_lock);
+  md_set_auto_load_images (TRUE);
+  add_message ("user", "Search");
+  begin_reply (FALSE);
+  GtkWidget *search_body = app->reply.body;
+  process_sse_event (
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{"
+      "\"content\":\"Done\",\"server_tool_calls\":["
+      "{\"index\":0,\"calls\":[{\"kind\":\"image_search\","
+      "\"type\":\"deepseek_web_search\",\"sources\":["
+      "{\"image_url\":\"https://127.0.0.1:1/fast.png\"},"
+      "{\"image_url\":\"https://127.0.0.1:1/slow.png\"}]}]}]}}]}");
+  end_stream ();
+  GtkWidget *sroot = gtk_widget_get_last_child (search_body);
+  g_signal_emit_by_name (gtk_widget_get_first_child (sroot), "clicked");
+  GtkWidget *sgrid = gtk_revealer_get_child (
+      GTK_REVEALER (gtk_widget_get_last_child (sroot)));
+  GtkWidget *sthumb0 = gtk_widget_get_first_child (
+      gtk_flow_box_child_get_child (
+          gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (sgrid), 0)));
+  GtkWidget *sthumb1 = gtk_widget_get_first_child (
+      gtk_flow_box_child_get_child (
+          gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (sgrid), 1)));
+  wait_for_thumb (sthumb0, GTK_TYPE_PICTURE, FALSE);
+  g_mutex_lock (&stale_lock);
+  stale_release = TRUE;
+  g_cond_broadcast (&stale_cond);
+  g_mutex_unlock (&stale_lock);
+  wait_for_thumb (sthumb1, GTK_TYPE_PICTURE, FALSE);
+  g_mutex_lock (&stale_lock);
+  stale_entered = FALSE;
+  stale_release = FALSE;
+  stale_done = FALSE;
+  fast_block = TRUE;
+  fast_entered = FALSE;
+  fast_release = FALSE;
+  g_mutex_unlock (&stale_lock);
+
+  GtkGesture *sclick =
+      find_click_gesture (gtk_widget_get_first_child (sthumb1),
+                          GDK_BUTTON_PRIMARY);
+  g_assert_nonnull (sclick);
+  g_signal_emit_by_name (sclick, "released", 1, 10.0, 10.0);
+  g_mutex_lock (&stale_lock);
+  gint64 deadline = g_get_monotonic_time () + 2 * G_USEC_PER_SEC;
+  while (!stale_entered)
+    g_assert_true (g_cond_wait_until (&stale_cond, &stale_lock, deadline));
+  g_mutex_unlock (&stale_lock);
+  GtkWidget *stale_scrim = app->viewer;
+  GtkPicture *stale_pic =
+      GTK_PICTURE (gtk_overlay_get_child (GTK_OVERLAY (stale_scrim)));
+  GObject *slow_cancel = g_object_get_data (G_OBJECT (stale_pic),
+                                            "image-cancel");
+  g_assert_nonnull (slow_cancel);
+  gint stale_finalized = 0;
+  g_object_weak_ref (slow_cancel, on_object_finalized, &stale_finalized);
+  GtkWidget *stale_bar = gtk_widget_get_next_sibling (GTK_WIDGET (stale_pic));
+  GtkWidget *stale_copy = gtk_widget_get_next_sibling (
+      gtk_widget_get_first_child (stale_bar));
+  GtkWidget *stale_save = gtk_widget_get_next_sibling (stale_copy);
+  GtkWidget *stale_prev = gtk_widget_get_next_sibling (
+      gtk_widget_get_next_sibling (stale_bar));
+  g_signal_emit_by_name (stale_prev, "clicked");
+  g_mutex_lock (&stale_lock);
+  deadline = g_get_monotonic_time () + 2 * G_USEC_PER_SEC;
+  while (!fast_entered)
+    g_assert_true (g_cond_wait_until (&stale_cond, &stale_lock, deadline));
+  g_mutex_unlock (&stale_lock);
+  g_assert_false (gtk_widget_get_sensitive (stale_copy));
+  g_assert_false (gtk_widget_get_sensitive (stale_save));
+
+  /* Release the cancelled slow load while fast full-res is still blocked; its
+     completion must not clear full_loading or re-enable copy/save. */
+  g_mutex_lock (&stale_lock);
+  stale_release = TRUE;
+  g_cond_broadcast (&stale_cond);
+  deadline = g_get_monotonic_time () + 2 * G_USEC_PER_SEC;
+  while (!stale_done)
+    g_assert_true (g_cond_wait_until (&stale_cond, &stale_lock, deadline));
+  g_mutex_unlock (&stale_lock);
+  gboolean stale_timed_out = FALSE;
+  guint stale_timeout = g_timeout_add (2000, wait_timed_out, &stale_timed_out);
+  while (!g_atomic_int_get (&stale_finalized) && !stale_timed_out)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (stale_timed_out);
+  g_source_remove (stale_timeout);
+  g_assert_false (gtk_widget_get_sensitive (stale_copy));
+  g_assert_false (gtk_widget_get_sensitive (stale_save));
+
+  g_mutex_lock (&stale_lock);
+  fast_release = TRUE;
+  g_cond_broadcast (&stale_cond);
+  g_mutex_unlock (&stale_lock);
+  wait_for_picture_size (stale_pic, 500, 300);
+  g_assert_true (gtk_widget_get_sensitive (stale_copy));
+  g_assert_true (gtk_widget_get_sensitive (stale_save));
+  g_signal_emit_by_name (gtk_widget_get_last_child (stale_bar), "clicked");
+  g_assert_null (app->viewer);
+  g_assert_true (gtk_widget_get_sensitive (app->split));
+  md_set_auto_load_images (FALSE);
+  md_set_image_loader (NULL);
+
+  /* Local full-res failure keeps Copy disabled instead of copying a preview. */
+  g_assert_cmpint (g_unlink (path1), ==, 0);
+  g_assert_cmpint (g_unlink (path2), ==, 0);
+  bubble = gtk_widget_get_first_child (app->messages);
+  strip = gtk_widget_get_first_child (bubble);
+  tile0 = gtk_flow_box_child_get_child (
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (strip), 0));
+  pic0 = gtk_widget_get_first_child (tile0);
+  click = find_click_gesture (pic0, GDK_BUTTON_PRIMARY);
+  g_assert_nonnull (click);
+  g_signal_emit_by_name (click, "released", 1, 10.0, 10.0);
+  GtkWidget *missing_scrim = app->viewer;
+  g_assert_nonnull (missing_scrim);
+  GtkWidget *missing_bar = gtk_widget_get_next_sibling (
+      gtk_overlay_get_child (GTK_OVERLAY (missing_scrim)));
+  GtkWidget *missing_copy = gtk_widget_get_next_sibling (
+      gtk_widget_get_first_child (missing_bar));
+  g_assert_false (gtk_widget_get_sensitive (missing_copy));
+
+  /* Teardown with the viewer still open must not touch disposed app->split. */
+  teardown ();
+}
+
 int
 main (int    argc,
       char **argv)
@@ -4927,6 +5306,7 @@ main (int    argc,
                    stop_preparation_for_close);
   g_test_add_func ("/app/image-payload-limits", image_payload_limits);
   g_test_add_func ("/app/user-image-layout", user_image_layout);
+  g_test_add_func ("/app/image-viewer", image_viewer_test);
   g_test_add_func ("/app/image-import", image_import);
   g_test_add_func ("/app/message-whitespace", message_whitespace);
   g_test_add_func ("/app/new-chat-reuse", new_chat_reuse);

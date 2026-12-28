@@ -712,6 +712,8 @@ md_image_url_allowed (const gchar *url)
 /* Remote images use a separate session without API credentials. */
 static GdkPixbuf *
 load_remote_image (const gchar  *url,
+                   gint          max_width,
+                   gint          max_height,
                    GCancellable *cancel)
 {
   g_autoptr (SoupSession) session = soup_session_new ();
@@ -734,7 +736,8 @@ load_remote_image (const gchar  *url,
   g_autoptr (GBytes) bytes = image_read_stream (stream, cancel, NULL);
   if (bytes == NULL)
     return NULL;
-  return decode_image (bytes, IMAGE_REMOTE, NULL, NULL, NULL);
+  return decode_image_scaled (bytes, IMAGE_REMOTE, max_width, max_height, NULL,
+                              NULL, NULL);
 }
 
 static MdImageLoader image_loader;
@@ -753,9 +756,45 @@ image_load_thread (GTask        *task,
 {
   ImageRequest *request = task_data;
   MdImageLoader loader = g_atomic_pointer_get (&image_loader);
-  GdkPixbuf *pixbuf = loader != NULL ? loader (request->url, cancel)
-                                     : load_remote_image (request->url, cancel);
+  GdkPixbuf *pixbuf =
+      loader != NULL
+          ? loader (request->url, cancel)
+          : load_remote_image (request->url, request->max_width,
+                               request->max_height, cancel);
   g_task_return_pointer (task, pixbuf, g_object_unref);
+}
+
+static void
+on_remote_picture_clicked (GtkGestureClick *gesture G_GNUC_UNUSED,
+                           gint             n_press G_GNUC_UNUSED,
+                           gdouble          x G_GNUC_UNUSED,
+                           gdouble          y G_GNUC_UNUSED,
+                           gpointer         data)
+{
+  GtkPicture *picture = GTK_PICTURE (data);
+  const gchar *url = g_object_get_data (G_OBJECT (picture), "image-url");
+  GdkPaintable *paintable = gtk_picture_get_paintable (picture);
+  GdkTexture *texture = GDK_IS_TEXTURE (paintable)
+                            ? GDK_TEXTURE (paintable)
+                            : NULL;
+  if (url != NULL)
+    app_open_image_url (url, texture);
+}
+
+static void
+on_remote_picture_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
+                        gint             n_press G_GNUC_UNUSED,
+                        gdouble          x,
+                        gdouble          y,
+                        gpointer         data)
+{
+  GtkPicture *picture = GTK_PICTURE (data);
+  GdkPaintable *paintable = gtk_picture_get_paintable (picture);
+  if (GDK_IS_TEXTURE (paintable))
+    {
+      app_show_image_menu (GTK_WIDGET (picture), x, y,
+                           GDK_TEXTURE (paintable));
+    }
 }
 
 static void
@@ -768,8 +807,12 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
   g_clear_handle_id (&request->timeout, g_source_remove);
   g_autoptr (GdkPixbuf) pixbuf = g_task_propagate_pointer (task, NULL);
   g_autoptr (GtkWidget) box = g_weak_ref_get (&request->widget);
-  if (box == NULL)
-    return;
+  /* Ignore superseded requests, but let the active request handle timeout. */
+  if (box == NULL ||
+      g_object_get_data (G_OBJECT (box), "image-cancel") != request->cancel)
+    {
+      return;
+    }
   g_autoptr (GdkTexture) texture =
       pixbuf != NULL ? image_texture (pixbuf) : NULL;
   if (request->callback != NULL)
@@ -796,6 +839,19 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
                                GTK_CONTENT_FIT_SCALE_DOWN);
   gtk_widget_set_size_request (picture, gdk_texture_get_width (texture),
                                gdk_texture_get_height (texture));
+  gtk_widget_set_cursor_from_name (picture, "pointer");
+  g_object_set_data_full (G_OBJECT (picture), "image-url",
+                          g_strdup (request->url), g_free);
+  GtkGesture *click = gtk_gesture_click_new ();
+  g_signal_connect (click, "released", G_CALLBACK (on_remote_picture_clicked),
+                    picture);
+  gtk_widget_add_controller (picture, GTK_EVENT_CONTROLLER (click));
+  GtkGesture *menu = gtk_gesture_click_new ();
+  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (menu),
+                                 GDK_BUTTON_SECONDARY);
+  g_signal_connect (menu, "pressed", G_CALLBACK (on_remote_picture_menu),
+                    picture);
+  gtk_widget_add_controller (picture, GTK_EVENT_CONTROLLER (menu));
   GtkWidget *first = gtk_widget_get_first_child (box);
   if (first != NULL)
     gtk_box_remove (GTK_BOX (box), first);
@@ -803,9 +859,11 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
   gtk_widget_queue_resize (box);
 }
 
-void
-md_load_image_into (GtkWidget       *widget,
+static void
+start_remote_image (GtkWidget       *widget,
                     const gchar     *url,
+                    gint             max_width,
+                    gint             max_height,
                     MdImageCallback  callback)
 {
   GCancellable *cancel = g_cancellable_new ();
@@ -814,12 +872,31 @@ md_load_image_into (GtkWidget       *widget,
   request->url = g_strdup (url);
   request->cancel = g_object_ref (cancel);
   request->timeout = g_timeout_add_seconds (20, md_image_timed_out, request);
+  request->max_width = max_width;
+  request->max_height = max_height;
   request->callback = callback;
   g_object_set_data_full (G_OBJECT (widget), "image-cancel", cancel,
                           image_cancel);
   g_autoptr (GTask) task = g_task_new (NULL, cancel, image_loaded, NULL);
   g_task_set_task_data (task, request, image_request_free);
   g_task_run_in_thread (task, image_load_thread);
+}
+
+void
+md_load_image_into (GtkWidget       *widget,
+                    const gchar     *url,
+                    MdImageCallback  callback)
+{
+  start_remote_image (widget, url, 320, 240, callback);
+}
+
+void
+md_load_image_full_into (GtkWidget       *widget,
+                         const gchar     *url,
+                         MdImageCallback  callback)
+{
+  start_remote_image (widget, url, IMAGE_VIEWER_MAX_SIDE,
+                      IMAGE_VIEWER_MAX_SIDE, callback);
 }
 
 void

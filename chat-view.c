@@ -615,6 +615,822 @@ on_remove_image (GtkButton *button G_GNUC_UNUSED,
   gtk_widget_grab_focus (app->input);
 }
 
+typedef struct
+{
+  gchar      *image_id;   /* Local attachment UUID, or NULL. */
+  gchar      *image_url;  /* Remote HTTPS image URL, or NULL. */
+  gchar      *source_url; /* Optional source page URL (http/https). */
+  GdkTexture *preview;    /* Optional owned initial texture. */
+} ImageViewerItem;
+
+typedef struct
+{
+  /* Borrowed widgets owned by the overlay tree. */
+  GtkWidget *scrim;
+  GtkWidget *picture;
+  GtkWidget *counter;
+  GtkWidget *prev;
+  GtkWidget *next;
+  GtkWidget *open_link;
+  GtkWidget *copy;
+  GtkWidget *save;
+
+  GWeakRef   previous_focus;
+  GPtrArray *items; /* Owned ImageViewerItem entries. */
+  guint      index;
+  gboolean   full_loading;
+  gboolean   full_ready;
+  gboolean   split_was_sensitive;
+} ImageViewerState;
+
+static void
+image_viewer_item_free (gpointer data)
+{
+  ImageViewerItem *item = data;
+  g_free (item->image_id);
+  g_free (item->image_url);
+  g_free (item->source_url);
+  g_clear_object (&item->preview);
+  g_free (item);
+}
+
+static void
+image_viewer_state_free (gpointer data)
+{
+  ImageViewerState *state = data;
+  g_weak_ref_clear (&state->previous_focus);
+  g_clear_pointer (&state->items, g_ptr_array_unref);
+  g_free (state);
+}
+
+static void
+on_image_viewer_destroy (GtkWidget *widget,
+                         gpointer   data G_GNUC_UNUSED)
+{
+  /* Do not touch app->split here: GtkOverlay disposes its main child before
+     overlay children. close_image_viewer () restores split sensitivity. */
+  if (app != NULL && app->viewer == widget)
+    app->viewer = NULL;
+}
+
+static void
+close_image_viewer (void)
+{
+  if (app == NULL || app->viewer == NULL)
+    return;
+  GtkWidget *scrim = app->viewer;
+  ImageViewerState *state =
+      g_object_get_data (G_OBJECT (scrim), "viewer-state");
+  g_autoptr (GtkWidget) restore =
+      state != NULL ? g_weak_ref_get (&state->previous_focus) : NULL;
+  gboolean was_sensitive = state != NULL ? state->split_was_sensitive : TRUE;
+  app->viewer = NULL;
+  if (app->split != NULL)
+    gtk_widget_set_sensitive (app->split, was_sensitive);
+  gtk_overlay_remove_overlay (GTK_OVERLAY (app->shell_overlay), scrim);
+  if (restore != NULL && gtk_widget_get_mapped (restore))
+    gtk_widget_grab_focus (restore);
+}
+
+static gboolean
+point_in_picture (GtkPicture *picture,
+                  GtkWidget  *scrim,
+                  double      x,
+                  double      y)
+{
+  graphene_rect_t rect;
+  if (!gtk_widget_compute_bounds (GTK_WIDGET (picture), scrim, &rect))
+    return FALSE;
+  GdkPaintable *paintable = gtk_picture_get_paintable (picture);
+  if (paintable == NULL)
+    return FALSE;
+  int iw = gdk_paintable_get_intrinsic_width (paintable);
+  int ih = gdk_paintable_get_intrinsic_height (paintable);
+  if (iw <= 0 || ih <= 0 || rect.size.width <= 0 || rect.size.height <= 0)
+    return FALSE;
+  double scale = MIN (rect.size.width / (double) iw,
+                      rect.size.height / (double) ih);
+  double draw_w = iw * scale;
+  double draw_h = ih * scale;
+  double draw_x = rect.origin.x + (rect.size.width - draw_w) / 2.0;
+  double draw_y = rect.origin.y + (rect.size.height - draw_h) / 2.0;
+  return x >= draw_x && x <= draw_x + draw_w && y >= draw_y &&
+         y <= draw_y + draw_h;
+}
+
+static void
+on_image_viewer_scrim_clicked (GtkGestureClick *gesture G_GNUC_UNUSED,
+                               gint             n_press G_GNUC_UNUSED,
+                               gdouble          x,
+                               gdouble          y,
+                               gpointer         data)
+{
+  ImageViewerState *state = data;
+  GtkWidget *picked =
+      gtk_widget_pick (state->scrim, x, y, GTK_PICK_DEFAULT);
+  if (picked != NULL &&
+      (GTK_IS_BUTTON (picked) ||
+       gtk_widget_get_ancestor (picked, GTK_TYPE_BUTTON) != NULL))
+    {
+      return;
+    }
+  if (!point_in_picture (GTK_PICTURE (state->picture), state->scrim, x, y))
+    close_image_viewer ();
+}
+
+static GdkTexture *
+widget_current_texture (GtkWidget *widget)
+{
+  while (widget != NULL)
+    {
+      if (GTK_IS_PICTURE (widget))
+        {
+          GdkPaintable *paintable =
+              gtk_picture_get_paintable (GTK_PICTURE (widget));
+          return GDK_IS_TEXTURE (paintable) ? GDK_TEXTURE (paintable) : NULL;
+        }
+      widget = gtk_widget_get_first_child (widget);
+    }
+  return NULL;
+}
+
+static void
+update_viewer_actions (ImageViewerState *state)
+{
+  GdkPaintable *paintable =
+      gtk_picture_get_paintable (GTK_PICTURE (state->picture));
+  gboolean has_texture = GDK_IS_TEXTURE (paintable);
+  const ImageViewerItem *item = g_ptr_array_index (state->items, state->index);
+  gboolean can_copy = item->image_id != NULL
+                          ? (has_texture && state->full_ready)
+                          : (has_texture && !state->full_loading);
+  gtk_widget_set_sensitive (state->copy, can_copy);
+  gtk_widget_set_sensitive (state->save,
+                            item->image_id != NULL ||
+                                (has_texture && !state->full_loading));
+}
+
+static void
+image_viewer_loaded (GtkWidget  *picture,
+                     GdkTexture *texture)
+{
+  ImageViewerState *state = g_object_get_data (G_OBJECT (picture),
+                                               "viewer-state");
+  if (texture != NULL)
+    {
+      gtk_picture_set_paintable (GTK_PICTURE (picture),
+                                 GDK_PAINTABLE (texture));
+      if (state != NULL)
+        state->full_ready = TRUE;
+    }
+  if (state != NULL)
+    {
+      state->full_loading = FALSE;
+      update_viewer_actions (state);
+    }
+}
+
+static void
+image_viewer_show_index (ImageViewerState *state,
+                         guint             index)
+{
+  if (state->items == NULL || index >= state->items->len)
+    return;
+  state->index = index;
+  const ImageViewerItem *item = g_ptr_array_index (state->items, index);
+
+  /* Cancel any pending high-resolution load from the previous image. */
+  g_object_set_data (G_OBJECT (state->picture), "preview-cancel", NULL);
+  g_object_set_data (G_OBJECT (state->picture), "image-cancel", NULL);
+  gtk_picture_set_paintable (GTK_PICTURE (state->picture),
+                             GDK_PAINTABLE (item->preview));
+  state->full_loading = item->image_id != NULL || item->image_url != NULL;
+  state->full_ready = FALSE;
+
+  gboolean multi = state->items->len > 1;
+  gtk_widget_set_visible (state->counter, multi);
+  gtk_widget_set_visible (state->prev, multi);
+  gtk_widget_set_visible (state->next, multi);
+  if (multi)
+    {
+      g_autofree gchar *text =
+          g_strdup_printf ("%u / %u", index + 1, state->items->len);
+      gtk_label_set_text (GTK_LABEL (state->counter), text);
+      gtk_widget_set_sensitive (state->prev, index > 0);
+      gtk_widget_set_sensitive (state->next, index + 1 < state->items->len);
+    }
+
+  gtk_widget_set_visible (state->open_link, item->source_url != NULL);
+  gtk_widget_set_tooltip_text (state->open_link, item->source_url);
+  g_object_set_data_full (G_OBJECT (state->open_link), "source-url",
+                          g_strdup (item->source_url), g_free);
+  update_viewer_actions (state);
+
+  if (item->image_id != NULL)
+    image_full_load (state->picture, item->image_id, image_viewer_loaded);
+  else if (item->image_url != NULL)
+    {
+      md_load_image_full_into (state->picture, item->image_url,
+                               image_viewer_loaded);
+    }
+}
+
+static void
+on_image_viewer_step (GtkButton *button G_GNUC_UNUSED,
+                      gpointer   data)
+{
+  ImageViewerState *state = data;
+  gboolean forward = GPOINTER_TO_INT (
+      g_object_get_data (G_OBJECT (button), "step-forward"));
+  if (!forward && state->index > 0)
+    image_viewer_show_index (state, state->index - 1);
+  else if (forward && state->index + 1 < state->items->len)
+    image_viewer_show_index (state, state->index + 1);
+}
+
+typedef struct
+{
+  gchar      *image_id; /* Local attachment UUID, or NULL. */
+  GdkTexture *texture;  /* Fallback texture encoded as PNG. */
+  GFile      *dest;     /* Owned destination file chosen by the user. */
+} SaveImageTask;
+
+static void
+save_image_task_free (gpointer data)
+{
+  SaveImageTask *task = data;
+  g_free (task->image_id);
+  g_clear_object (&task->texture);
+  g_clear_object (&task->dest);
+  g_free (task);
+}
+
+static const gchar *
+local_image_extension (const gchar *image_id)
+{
+  if (image_id == NULL)
+    return "png";
+  g_autofree gchar *path = image_path (image_id);
+  g_autoptr (GFile) file = g_file_new_for_path (path);
+  g_autoptr (GFileInputStream) stream = g_file_read (file, NULL, NULL);
+  if (stream == NULL)
+    return "png";
+  guint8 header[12];
+  gssize n = g_input_stream_read (G_INPUT_STREAM (stream), header,
+                                  sizeof header, NULL, NULL);
+  if (n >= 8 && memcmp (header, "\x89PNG\r\n\x1a\n", 8) == 0)
+    return "png";
+  if (n >= 3 && memcmp (header, "\xff\xd8\xff", 3) == 0)
+    return "jpg";
+  if (n >= 6 && (memcmp (header, "GIF87a", 6) == 0 ||
+                 memcmp (header, "GIF89a", 6) == 0))
+    {
+      return "gif";
+    }
+  if (n >= 12 && memcmp (header, "RIFF", 4) == 0 &&
+      memcmp (header + 8, "WEBP", 4) == 0)
+    {
+      return "webp";
+    }
+  return "png";
+}
+
+static void
+save_image_thread (GTask        *task,
+                   gpointer      source G_GNUC_UNUSED,
+                   gpointer      task_data,
+                   GCancellable *cancel)
+{
+  SaveImageTask *req = task_data;
+  g_autoptr (GBytes) bytes = NULL;
+  if (req->image_id != NULL)
+    {
+      g_autofree gchar *path = image_path (req->image_id);
+      g_autoptr (GFile) src = g_file_new_for_path (path);
+      bytes = read_image_bytes (src, cancel, NULL);
+    }
+  else if (req->texture != NULL)
+    {
+      bytes = gdk_texture_save_to_png_bytes (req->texture);
+    }
+  if (bytes == NULL)
+    {
+      g_task_return_boolean (task, FALSE);
+      return;
+    }
+  gsize len = 0;
+  const guint8 *data = g_bytes_get_data (bytes, &len);
+  gboolean ok = g_file_replace_contents (
+      req->dest, (const char *) data, len, NULL, FALSE,
+      G_FILE_CREATE_REPLACE_DESTINATION, NULL, cancel, NULL);
+  g_task_return_boolean (task, ok);
+}
+
+static void
+on_image_saved (GObject      *source G_GNUC_UNUSED,
+                GAsyncResult *result,
+                gpointer      data G_GNUC_UNUSED)
+{
+  gboolean ok = g_task_propagate_boolean (G_TASK (result), NULL);
+  if (app == NULL || app->closing)
+    return;
+  app_toast (ok ? _ ("Image saved") : _ ("Failed to save image"));
+}
+
+static void
+on_image_save_chosen (GObject      *source,
+                      GAsyncResult *result,
+                      gpointer      data)
+{
+  SaveImageTask *req = data;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GFile) dest = gtk_file_dialog_save_finish (
+      GTK_FILE_DIALOG (source), result, &error);
+  if (dest == NULL)
+    {
+      if (!g_error_matches (error, GTK_DIALOG_ERROR,
+                            GTK_DIALOG_ERROR_DISMISSED) &&
+          app != NULL && !app->closing)
+        {
+          app_toast (_ ("Failed to save image"));
+        }
+      save_image_task_free (req);
+      return;
+    }
+  req->dest = g_steal_pointer (&dest);
+  g_autoptr (GTask) task = g_task_new (NULL, NULL, on_image_saved, NULL);
+  g_task_set_task_data (task, req, save_image_task_free);
+  g_task_run_in_thread (task, save_image_thread);
+}
+
+static void
+on_image_viewer_copy (GtkButton *button G_GNUC_UNUSED,
+                      gpointer   data)
+{
+  ImageViewerState *state = data;
+  GdkPaintable *paintable =
+      gtk_picture_get_paintable (GTK_PICTURE (state->picture));
+  if (!GDK_IS_TEXTURE (paintable))
+    return;
+  GdkClipboard *clipboard =
+      gtk_widget_get_clipboard (GTK_WIDGET (state->scrim));
+  gdk_clipboard_set_texture (clipboard, GDK_TEXTURE (paintable));
+  app_toast (_ ("Copied"));
+}
+
+static void
+save_image_dialog (const gchar *image_id,
+                   GdkTexture  *texture)
+{
+  if (image_id == NULL && texture == NULL)
+    return;
+  SaveImageTask *req = g_new0 (SaveImageTask, 1);
+  req->image_id = g_strdup (image_id);
+  req->texture = texture != NULL ? g_object_ref (texture) : NULL;
+  const gchar *ext = req->image_id != NULL
+                         ? local_image_extension (req->image_id)
+                         : "png";
+  g_autofree gchar *name = g_strdup_printf ("image.%s", ext);
+  g_autoptr (GtkFileDialog) dialog = gtk_file_dialog_new ();
+  gtk_file_dialog_set_title (dialog, _ ("Save image"));
+  gtk_file_dialog_set_initial_name (dialog, name);
+  gtk_file_dialog_save (dialog, GTK_WINDOW (app->window), NULL,
+                        on_image_save_chosen, req);
+}
+
+static void
+on_image_viewer_save (GtkButton *button G_GNUC_UNUSED,
+                      gpointer   data)
+{
+  ImageViewerState *state = data;
+  const ImageViewerItem *item = g_ptr_array_index (state->items, state->index);
+  GdkPaintable *paintable =
+      gtk_picture_get_paintable (GTK_PICTURE (state->picture));
+  GdkTexture *texture = GDK_IS_TEXTURE (paintable)
+                            ? GDK_TEXTURE (paintable)
+                            : NULL;
+  save_image_dialog (item->image_id, texture);
+}
+
+typedef struct
+{
+  gchar      *image_id; /* Local attachment UUID, or NULL. */
+  GdkTexture *texture;  /* Optional fallback texture. */
+} ImageMenuTarget;
+
+static void
+image_menu_target_free (gpointer data)
+{
+  ImageMenuTarget *target = data;
+  g_free (target->image_id);
+  g_clear_object (&target->texture);
+  g_free (target);
+}
+
+static void
+copy_local_image_thread (GTask        *task,
+                         gpointer      source G_GNUC_UNUSED,
+                         gpointer      task_data,
+                         GCancellable *cancel)
+{
+  ImageMenuTarget *req = task_data;
+  g_autofree gchar *path = image_path (req->image_id);
+  g_autoptr (GFile) file = g_file_new_for_path (path);
+  g_autoptr (GBytes) bytes = read_image_bytes (file, cancel, NULL);
+  g_autoptr (GdkPixbuf) pixbuf =
+      bytes != NULL
+          ? decode_image_scaled (bytes, IMAGE_ATTACHMENT, IMAGE_VIEWER_MAX_SIDE,
+                                 IMAGE_VIEWER_MAX_SIDE, NULL, NULL, NULL)
+          : NULL;
+  GdkTexture *texture = pixbuf != NULL ? image_texture (pixbuf) : NULL;
+  g_task_return_pointer (task, texture, g_object_unref);
+}
+
+static void
+on_local_image_copied (GObject      *source G_GNUC_UNUSED,
+                       GAsyncResult *result,
+                       gpointer      data G_GNUC_UNUSED)
+{
+  g_autoptr (GdkTexture) texture = g_task_propagate_pointer (
+      G_TASK (result), NULL);
+  if (app == NULL || app->closing)
+    return;
+  if (texture == NULL)
+    {
+      app_toast (_ ("Image unavailable"));
+      return;
+    }
+  GdkClipboard *clipboard = gtk_widget_get_clipboard (app->window);
+  gdk_clipboard_set_texture (clipboard, texture);
+  app_toast (_ ("Copied"));
+}
+
+static void
+on_image_menu_copy (GtkButton *button G_GNUC_UNUSED,
+                    gpointer   data)
+{
+  ImageMenuTarget *target = data;
+  if (target->image_id != NULL)
+    {
+      ImageMenuTarget *req = g_new0 (ImageMenuTarget, 1);
+      req->image_id = g_strdup (target->image_id);
+      g_autoptr (GTask) task =
+          g_task_new (NULL, NULL, on_local_image_copied, NULL);
+      g_task_set_task_data (task, req, image_menu_target_free);
+      g_task_run_in_thread (task, copy_local_image_thread);
+      return;
+    }
+  if (target->texture == NULL || app == NULL || app->window == NULL)
+    return;
+  GdkClipboard *clipboard = gtk_widget_get_clipboard (app->window);
+  gdk_clipboard_set_texture (clipboard, target->texture);
+  app_toast (_ ("Copied"));
+}
+
+static void
+on_image_menu_save (GtkButton *button G_GNUC_UNUSED,
+                    gpointer   data)
+{
+  ImageMenuTarget *target = data;
+  save_image_dialog (target->image_id, target->texture);
+}
+
+static void
+close_image_menu (GtkPopover *popover,
+                  gpointer    data G_GNUC_UNUSED)
+{
+  GtkWidget *parent = gtk_widget_get_parent (GTK_WIDGET (popover));
+  if (parent != NULL)
+    {
+      if (g_object_get_data (G_OBJECT (parent), "image-menu") == popover)
+        g_object_set_data (G_OBJECT (parent), "image-menu", NULL);
+      gtk_widget_unparent (GTK_WIDGET (popover));
+    }
+}
+
+static GtkWidget *
+image_menu_item (GtkWidget       *popover,
+                 const gchar     *icon_name,
+                 const gchar     *text,
+                 GCallback        callback,
+                 ImageMenuTarget *target)
+{
+  GtkWidget *button = gtk_button_new ();
+  gtk_widget_add_css_class (button, "flat");
+  gtk_widget_add_css_class (button, "row-menu-item");
+  GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *icon = gtk_image_new_from_icon_name (icon_name);
+  gtk_image_set_pixel_size (GTK_IMAGE (icon), 15);
+  GtkWidget *label = gtk_label_new (text);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_widget_set_hexpand (label, TRUE);
+  gtk_box_append (GTK_BOX (content), icon);
+  gtk_box_append (GTK_BOX (content), label);
+  gtk_button_set_child (GTK_BUTTON (button), content);
+  /* Run the action before popdown so the popover's target stays alive. */
+  g_signal_connect (button, "clicked", callback, target);
+  g_signal_connect_swapped (button, "clicked",
+                            G_CALLBACK (gtk_popover_popdown), popover);
+  return button;
+}
+
+static void
+show_image_menu (GtkWidget   *widget,
+                 double       x,
+                 double       y,
+                 const gchar *image_id,
+                 GdkTexture  *texture)
+{
+  if (app == NULL || app->shell_overlay == NULL ||
+      (image_id == NULL && texture == NULL))
+    {
+      return;
+    }
+  GtkPopover *old =
+      g_object_get_data (G_OBJECT (app->shell_overlay), "image-menu");
+  if (old != NULL)
+    close_image_menu (old, NULL);
+
+  graphene_point_t src = GRAPHENE_POINT_INIT ((float) x, (float) y);
+  graphene_point_t dst = src;
+  if (!gtk_widget_compute_point (widget, app->shell_overlay, &src, &dst))
+    return;
+
+  GtkWidget *popover = gtk_popover_new ();
+  gtk_widget_add_css_class (popover, "row-menu");
+  gtk_popover_set_position (GTK_POPOVER (popover), GTK_POS_BOTTOM);
+  gtk_popover_set_has_arrow (GTK_POPOVER (popover), FALSE);
+  gtk_widget_set_halign (popover, GTK_ALIGN_START);
+  gtk_widget_set_parent (popover, app->shell_overlay);
+  g_object_set_data (G_OBJECT (app->shell_overlay), "image-menu", popover);
+  GdkRectangle rect = { (int) dst.x, (int) dst.y, 1, 1 };
+  gtk_popover_set_pointing_to (GTK_POPOVER (popover), &rect);
+
+  ImageMenuTarget *target = g_new0 (ImageMenuTarget, 1);
+  target->image_id = g_strdup (image_id);
+  target->texture = texture != NULL ? g_object_ref (texture) : NULL;
+  g_object_set_data_full (G_OBJECT (popover), "image-menu-target", target,
+                          image_menu_target_free);
+
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  gtk_box_append (GTK_BOX (box),
+                  image_menu_item (popover, "edit-copy-symbolic", _ ("Copy"),
+                                   G_CALLBACK (on_image_menu_copy), target));
+  gtk_box_append (GTK_BOX (box),
+                  image_menu_item (popover, "document-save-symbolic",
+                                   _ ("Save"), G_CALLBACK (on_image_menu_save),
+                                   target));
+  gtk_popover_set_child (GTK_POPOVER (popover), box);
+  g_signal_connect (popover, "closed", G_CALLBACK (close_image_menu), NULL);
+  gtk_popover_popup (GTK_POPOVER (popover));
+}
+
+void
+app_show_image_menu (GtkWidget  *widget,
+                     gdouble     x,
+                     gdouble     y,
+                     GdkTexture *texture)
+{
+  show_image_menu (widget, x, y, NULL, texture);
+}
+
+static void
+on_image_viewer_close (GtkButton *button G_GNUC_UNUSED,
+                       gpointer   data G_GNUC_UNUSED)
+{
+  close_image_viewer ();
+}
+
+static void
+on_open_source_url (GtkButton *button,
+                    gpointer   data G_GNUC_UNUSED)
+{
+  const gchar *url = g_object_get_data (G_OBJECT (button), "source-url");
+  if (url == NULL)
+    return;
+  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (button));
+  g_autoptr (GtkUriLauncher) launcher = gtk_uri_launcher_new (url);
+  gtk_uri_launcher_launch (launcher,
+                           GTK_IS_WINDOW (root) ? GTK_WINDOW (root) : NULL,
+                           NULL, NULL, NULL);
+}
+
+static gboolean
+on_image_viewer_key (GtkEventControllerKey *controller G_GNUC_UNUSED,
+                     guint                  keyval,
+                     guint                  keycode G_GNUC_UNUSED,
+                     GdkModifierType        mods G_GNUC_UNUSED,
+                     gpointer               data)
+{
+  ImageViewerState *state = data;
+  if (keyval == GDK_KEY_Left)
+    {
+      if (state->index > 0)
+        image_viewer_show_index (state, state->index - 1);
+      return TRUE;
+    }
+  if (keyval == GDK_KEY_Right)
+    {
+      if (state->index + 1 < state->items->len)
+        image_viewer_show_index (state, state->index + 1);
+      return TRUE;
+    }
+  if (keyval == GDK_KEY_Escape)
+    {
+      close_image_viewer ();
+      return TRUE;
+    }
+  return FALSE;
+}
+
+static GtkWidget *
+viewer_icon_button (const gchar *icon_name,
+                    const gchar *tooltip)
+{
+  GtkWidget *button = gtk_button_new_from_icon_name (icon_name);
+  gtk_widget_add_css_class (button, "image-viewer-btn");
+  gtk_widget_set_tooltip_text (button, tooltip);
+  gtk_accessible_update_property (GTK_ACCESSIBLE (button),
+                                  GTK_ACCESSIBLE_PROPERTY_LABEL, tooltip, -1);
+  return button;
+}
+
+static void
+open_image_viewer (GPtrArray *items,
+                   guint      index)
+{
+  if (items == NULL || items->len == 0 || app == NULL ||
+      app->shell_overlay == NULL)
+    {
+      g_clear_pointer (&items, g_ptr_array_unref);
+      return;
+    }
+  if (index >= items->len)
+    index = 0;
+
+  close_image_viewer ();
+
+  GtkWidget *scrim = gtk_overlay_new ();
+  gtk_widget_add_css_class (scrim, "image-viewer-scrim");
+  gtk_widget_set_focusable (scrim, TRUE);
+  gtk_widget_set_hexpand (scrim, TRUE);
+  gtk_widget_set_vexpand (scrim, TRUE);
+
+  GtkWidget *picture = gtk_picture_new ();
+  gtk_picture_set_can_shrink (GTK_PICTURE (picture), TRUE);
+  gtk_picture_set_content_fit (GTK_PICTURE (picture), GTK_CONTENT_FIT_CONTAIN);
+  gtk_widget_set_hexpand (picture, TRUE);
+  gtk_widget_set_vexpand (picture, TRUE);
+  gtk_widget_set_margin_top (picture, 48);
+  gtk_widget_set_margin_bottom (picture, items->len > 1 ? 56 : 48);
+  gint side_margin = items->len > 1 ? 72 : 36;
+  gtk_widget_set_margin_start (picture, side_margin);
+  gtk_widget_set_margin_end (picture, side_margin);
+  gtk_overlay_set_child (GTK_OVERLAY (scrim), picture);
+
+  GtkWidget *bar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_add_css_class (bar, "image-viewer-bar");
+  gtk_widget_set_halign (bar, GTK_ALIGN_END);
+  gtk_widget_set_valign (bar, GTK_ALIGN_START);
+  GtkWidget *open_link = gtk_button_new_with_label (_ ("Open source"));
+  gtk_widget_add_css_class (open_link, "image-viewer-link");
+  g_signal_connect (open_link, "clicked", G_CALLBACK (on_open_source_url),
+                    NULL);
+  GtkWidget *copy = viewer_icon_button ("edit-copy-symbolic",
+                                        _ ("Copy image"));
+  GtkWidget *save = viewer_icon_button ("document-save-symbolic",
+                                        _ ("Save image"));
+  GtkWidget *close = viewer_icon_button ("window-close-symbolic",
+                                         _ ("Close preview"));
+  g_signal_connect (close, "clicked", G_CALLBACK (on_image_viewer_close), NULL);
+  gtk_box_append (GTK_BOX (bar), open_link);
+  gtk_box_append (GTK_BOX (bar), copy);
+  gtk_box_append (GTK_BOX (bar), save);
+  gtk_box_append (GTK_BOX (bar), close);
+  gtk_overlay_add_overlay (GTK_OVERLAY (scrim), bar);
+
+  GtkWidget *counter = gtk_label_new (NULL);
+  gtk_widget_add_css_class (counter, "image-viewer-counter");
+  gtk_widget_set_halign (counter, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (counter, GTK_ALIGN_END);
+  gtk_overlay_add_overlay (GTK_OVERLAY (scrim), counter);
+
+  GtkWidget *prev = viewer_icon_button ("go-previous-symbolic",
+                                        _ ("Previous image"));
+  gtk_widget_add_css_class (prev, "image-viewer-nav");
+  gtk_widget_set_halign (prev, GTK_ALIGN_START);
+  gtk_widget_set_valign (prev, GTK_ALIGN_CENTER);
+  gtk_widget_set_margin_start (prev, 16);
+  g_object_set_data (G_OBJECT (prev), "step-forward", GINT_TO_POINTER (FALSE));
+  gtk_overlay_add_overlay (GTK_OVERLAY (scrim), prev);
+
+  GtkWidget *next = viewer_icon_button ("go-next-symbolic", _ ("Next image"));
+  gtk_widget_add_css_class (next, "image-viewer-nav");
+  gtk_widget_set_halign (next, GTK_ALIGN_END);
+  gtk_widget_set_valign (next, GTK_ALIGN_CENTER);
+  gtk_widget_set_margin_end (next, 16);
+  g_object_set_data (G_OBJECT (next), "step-forward", GINT_TO_POINTER (TRUE));
+  gtk_overlay_add_overlay (GTK_OVERLAY (scrim), next);
+
+  ImageViewerState *state = g_new0 (ImageViewerState, 1);
+  state->scrim = scrim;
+  state->picture = picture;
+  state->counter = counter;
+  state->prev = prev;
+  state->next = next;
+  state->open_link = open_link;
+  state->copy = copy;
+  state->save = save;
+  state->items = items;
+  state->split_was_sensitive =
+      app->split != NULL ? gtk_widget_get_sensitive (app->split) : TRUE;
+  GtkWidget *focused =
+      app->window != NULL ? gtk_window_get_focus (GTK_WINDOW (app->window))
+                          : NULL;
+  g_weak_ref_init (&state->previous_focus, focused);
+  g_object_set_data_full (G_OBJECT (scrim), "viewer-state", state,
+                          image_viewer_state_free);
+  g_object_set_data (G_OBJECT (picture), "viewer-state", state);
+  g_signal_connect (scrim, "destroy", G_CALLBACK (on_image_viewer_destroy),
+                    NULL);
+  g_signal_connect (copy, "clicked", G_CALLBACK (on_image_viewer_copy), state);
+  g_signal_connect (save, "clicked", G_CALLBACK (on_image_viewer_save), state);
+  g_signal_connect (prev, "clicked", G_CALLBACK (on_image_viewer_step), state);
+  g_signal_connect (next, "clicked", G_CALLBACK (on_image_viewer_step), state);
+
+  GtkGesture *backdrop_click = gtk_gesture_click_new ();
+  g_signal_connect (backdrop_click, "released",
+                    G_CALLBACK (on_image_viewer_scrim_clicked), state);
+  gtk_widget_add_controller (scrim, GTK_EVENT_CONTROLLER (backdrop_click));
+
+  GtkEventController *keys = gtk_event_controller_key_new ();
+  g_signal_connect (keys, "key-pressed", G_CALLBACK (on_image_viewer_key),
+                    state);
+  gtk_widget_add_controller (scrim, keys);
+
+  app->viewer = scrim;
+  if (app->split != NULL)
+    gtk_widget_set_sensitive (app->split, FALSE);
+  gtk_overlay_add_overlay (GTK_OVERLAY (app->shell_overlay), scrim);
+  image_viewer_show_index (state, index);
+  gtk_widget_grab_focus (scrim);
+}
+
+void
+app_open_image_url (const gchar *url,
+                    GdkTexture  *preview)
+{
+  if (url == NULL || !md_image_url_allowed (url))
+    return;
+  GPtrArray *items = g_ptr_array_new_with_free_func (image_viewer_item_free);
+  ImageViewerItem *item = g_new0 (ImageViewerItem, 1);
+  item->image_url = g_strdup (url);
+  item->preview = preview != NULL ? g_object_ref (preview) : NULL;
+  g_ptr_array_add (items, item);
+  open_image_viewer (items, 0);
+}
+
+static void
+on_draft_image_clicked (GtkGestureClick *gesture G_GNUC_UNUSED,
+                        gint             n_press G_GNUC_UNUSED,
+                        gdouble          x G_GNUC_UNUSED,
+                        gdouble          y G_GNUC_UNUSED,
+                        gpointer         data)
+{
+  GPtrArray *images = *current_images ();
+  if (images == NULL || images->len == 0)
+    return;
+  guint clicked = GPOINTER_TO_UINT (data);
+  GPtrArray *items = g_ptr_array_new_with_free_func (image_viewer_item_free);
+  GtkWidget *tile = gtk_widget_get_first_child (app->image_preview);
+  for (guint i = 0; i < images->len; i++)
+    {
+      ImageViewerItem *item = g_new0 (ImageViewerItem, 1);
+      item->image_id = g_strdup (g_ptr_array_index (images, i));
+      GtkWidget *child =
+          tile != NULL ? gtk_overlay_get_child (GTK_OVERLAY (tile)) : NULL;
+      GdkTexture *preview = widget_current_texture (child);
+      item->preview = preview != NULL ? g_object_ref (preview) : NULL;
+      g_ptr_array_add (items, item);
+      if (tile != NULL)
+        tile = gtk_widget_get_next_sibling (tile);
+    }
+  open_image_viewer (items, clicked);
+}
+
+static void
+on_draft_image_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
+                     gint             n_press G_GNUC_UNUSED,
+                     gdouble          x,
+                     gdouble          y,
+                     gpointer         data)
+{
+  GtkWidget *preview = GTK_WIDGET (data);
+  const gchar *id = g_object_get_data (G_OBJECT (preview), "image-id");
+  GdkTexture *texture = widget_current_texture (preview);
+  show_image_menu (preview, x, y, id, texture);
+}
+
 void
 refresh_images (void)
 {
@@ -631,7 +1447,22 @@ refresh_images (void)
           GtkWidget *tile = gtk_overlay_new ();
           gtk_widget_set_overflow (tile, GTK_OVERFLOW_HIDDEN);
           gtk_widget_add_css_class (tile, "attachment-tile");
-          gtk_overlay_set_child (GTK_OVERLAY (tile), image_widget (id, TRUE));
+          GtkWidget *preview = image_widget (id, TRUE);
+          g_object_set_data_full (G_OBJECT (preview), "image-id", g_strdup (id),
+                                  g_free);
+          gtk_widget_set_cursor_from_name (preview, "pointer");
+          GtkGesture *click = gtk_gesture_click_new ();
+          g_signal_connect (click, "released",
+                            G_CALLBACK (on_draft_image_clicked),
+                            GUINT_TO_POINTER (i));
+          gtk_widget_add_controller (preview, GTK_EVENT_CONTROLLER (click));
+          GtkGesture *menu = gtk_gesture_click_new ();
+          gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (menu),
+                                         GDK_BUTTON_SECONDARY);
+          g_signal_connect (menu, "pressed", G_CALLBACK (on_draft_image_menu),
+                            preview);
+          gtk_widget_add_controller (preview, GTK_EVENT_CONTROLLER (menu));
+          gtk_overlay_set_child (GTK_OVERLAY (tile), preview);
           GtkWidget *remove = gtk_button_new_from_icon_name (
               "window-close-symbolic");
           g_autofree gchar *label = g_strdup_printf (_ ("Remove image %u"),
@@ -950,6 +1781,65 @@ image_thumb_make_button (ImageThumb  *thumb,
 }
 
 static void
+on_search_image_clicked (GtkGestureClick *gesture G_GNUC_UNUSED,
+                         gint             n_press G_GNUC_UNUSED,
+                         gdouble          x G_GNUC_UNUSED,
+                         gdouble          y G_GNUC_UNUSED,
+                         gpointer         data)
+{
+  GtkWidget *clicked = GTK_WIDGET (data);
+  GtkWidget *card = gtk_widget_get_parent (clicked);
+  GtkWidget *flow_child = card != NULL ? gtk_widget_get_parent (card) : NULL;
+  GtkWidget *grid =
+      flow_child != NULL ? gtk_widget_get_parent (flow_child) : NULL;
+  if (grid == NULL || !GTK_IS_FLOW_BOX (grid))
+    return;
+
+  GPtrArray *items = g_ptr_array_new_with_free_func (image_viewer_item_free);
+  guint start_index = 0;
+  for (gint i = 0;; i++)
+    {
+      GtkFlowBoxChild *fc =
+          gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), i);
+      if (fc == NULL)
+        break;
+      GtkWidget *thumb = gtk_widget_get_first_child (
+          gtk_flow_box_child_get_child (fc));
+      if (thumb == NULL || !IMAGE_IS_THUMB (thumb))
+        continue;
+      ImageThumbPrivate *priv =
+          image_thumb_get_instance_private (IMAGE_THUMB (thumb));
+      GdkTexture *preview = widget_current_texture (thumb);
+      if (priv->url == NULL || preview == NULL)
+        continue;
+      if (thumb == clicked)
+        start_index = items->len;
+      ImageViewerItem *item = g_new0 (ImageViewerItem, 1);
+      item->image_url = g_strdup (priv->url);
+      item->source_url = g_strdup (
+          g_object_get_data (G_OBJECT (thumb), "source-url"));
+      item->preview = g_object_ref (preview);
+      g_ptr_array_add (items, item);
+    }
+  open_image_viewer (items, start_index);
+}
+
+static void
+on_thumb_image_menu (GtkGestureClick *gesture,
+                     gint             n_press G_GNUC_UNUSED,
+                     gdouble          x,
+                     gdouble          y,
+                     gpointer         data)
+{
+  GtkWidget *thumb = GTK_WIDGET (data);
+  GtkWidget *source = gtk_event_controller_get_widget (
+      GTK_EVENT_CONTROLLER (gesture));
+  const gchar *id = g_object_get_data (G_OBJECT (thumb), "image-id");
+  GdkTexture *texture = widget_current_texture (thumb);
+  show_image_menu (source, x, y, id, texture);
+}
+
+static void
 image_result_apply_texture (GtkWidget  *widget,
                             GdkTexture *texture)
 {
@@ -962,6 +1852,17 @@ image_result_apply_texture (GtkWidget  *widget,
       gtk_picture_set_can_shrink (GTK_PICTURE (picture), TRUE);
       gtk_picture_set_content_fit (GTK_PICTURE (picture),
                                    GTK_CONTENT_FIT_SCALE_DOWN);
+      gtk_widget_set_cursor_from_name (picture, "pointer");
+      GtkGesture *click = gtk_gesture_click_new ();
+      g_signal_connect (click, "released",
+                        G_CALLBACK (on_search_image_clicked), thumb);
+      gtk_widget_add_controller (picture, GTK_EVENT_CONTROLLER (click));
+      GtkGesture *menu = gtk_gesture_click_new ();
+      gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (menu),
+                                     GDK_BUTTON_SECONDARY);
+      g_signal_connect (menu, "pressed", G_CALLBACK (on_thumb_image_menu),
+                        thumb);
+      gtk_widget_add_controller (picture, GTK_EVENT_CONTROLLER (menu));
       image_thumb_set_child (thumb, picture);
       return;
     }
@@ -981,20 +1882,6 @@ image_result_apply_texture (GtkWidget  *widget,
                                                _ ("Retry"),
                                                _ ("Image unavailable"));
   image_thumb_set_child (thumb, button);
-}
-
-static void
-on_open_source_url (GtkButton *button,
-                    gpointer   data G_GNUC_UNUSED)
-{
-  const gchar *url = g_object_get_data (G_OBJECT (button), "source-url");
-  if (url == NULL)
-    return;
-  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (button));
-  g_autoptr (GtkUriLauncher) launcher = gtk_uri_launcher_new (url);
-  gtk_uri_launcher_launch (launcher,
-                           GTK_IS_WINDOW (root) ? GTK_WINDOW (root) : NULL,
-                           NULL, NULL, NULL);
 }
 
 static GtkWidget *
@@ -1023,6 +1910,11 @@ image_result_card (const ImageSearchResult *item,
       gtk_widget_add_css_class (GTK_WIDGET (thumb), "image-result-thumb");
       gtk_widget_set_hexpand (GTK_WIDGET (thumb), TRUE);
       ImageThumbPrivate *priv = image_thumb_get_instance_private (thumb);
+      if (item->url != NULL)
+        {
+          g_object_set_data_full (G_OBJECT (thumb), "source-url",
+                                  g_strdup (item->url), g_free);
+        }
       if (item->image_url != NULL)
         {
           priv->url = g_strdup (item->image_url);
@@ -1898,6 +2790,43 @@ finish_reply_ui (void)
 }
 
 static void
+on_user_image_clicked (GtkGestureClick *gesture G_GNUC_UNUSED,
+                       gint             n_press G_GNUC_UNUSED,
+                       gdouble          x G_GNUC_UNUSED,
+                       gdouble          y G_GNUC_UNUSED,
+                       gpointer         data)
+{
+  GtkWidget *clicked = GTK_WIDGET (data);
+  GtkWidget *flow_child = gtk_widget_get_parent (clicked);
+  GtkWidget *strip =
+      flow_child != NULL ? gtk_widget_get_parent (flow_child) : NULL;
+  if (strip == NULL || !GTK_IS_FLOW_BOX (strip))
+    return;
+
+  GPtrArray *items = g_ptr_array_new_with_free_func (image_viewer_item_free);
+  guint start_index = 0;
+  for (gint i = 0;; i++)
+    {
+      GtkFlowBoxChild *fc =
+          gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (strip), i);
+      if (fc == NULL)
+        break;
+      GtkWidget *tile = gtk_flow_box_child_get_child (fc);
+      const gchar *id = g_object_get_data (G_OBJECT (tile), "image-id");
+      if (id == NULL)
+        continue;
+      if (tile == clicked)
+        start_index = items->len;
+      ImageViewerItem *item = g_new0 (ImageViewerItem, 1);
+      item->image_id = g_strdup (id);
+      GdkTexture *preview = widget_current_texture (tile);
+      item->preview = preview != NULL ? g_object_ref (preview) : NULL;
+      g_ptr_array_add (items, item);
+    }
+  open_image_viewer (items, start_index);
+}
+
+static void
 user_image_apply_texture (GtkWidget  *widget,
                           GdkTexture *texture)
 {
@@ -1908,6 +2837,7 @@ user_image_apply_texture (GtkWidget  *widget,
       gtk_image_set_pixel_size (GTK_IMAGE (icon), 24);
       gtk_widget_add_css_class (icon, "dimmed");
       gtk_widget_set_tooltip_text (GTK_WIDGET (thumb), _ ("Image unavailable"));
+      gtk_widget_set_cursor (GTK_WIDGET (thumb), NULL);
       image_thumb_set_size (thumb, USER_IMAGE_PLACEHOLDER_SIZE,
                             USER_IMAGE_PLACEHOLDER_SIZE);
       image_thumb_set_child (thumb, icon);
@@ -1929,6 +2859,16 @@ user_image_apply_texture (GtkWidget  *widget,
   gtk_picture_set_can_shrink (GTK_PICTURE (picture), TRUE);
   gtk_picture_set_content_fit (GTK_PICTURE (picture),
                                GTK_CONTENT_FIT_CONTAIN);
+  gtk_widget_set_cursor_from_name (picture, "pointer");
+  GtkGesture *click = gtk_gesture_click_new ();
+  g_signal_connect (click, "released", G_CALLBACK (on_user_image_clicked),
+                    thumb);
+  gtk_widget_add_controller (picture, GTK_EVENT_CONTROLLER (click));
+  GtkGesture *menu = gtk_gesture_click_new ();
+  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (menu),
+                                 GDK_BUTTON_SECONDARY);
+  g_signal_connect (menu, "pressed", G_CALLBACK (on_thumb_image_menu), thumb);
+  gtk_widget_add_controller (picture, GTK_EVENT_CONTROLLER (menu));
   image_thumb_set_child (thumb, picture);
 }
 
@@ -1953,6 +2893,8 @@ user_images_strip (GPtrArray *images)
       const gchar *id = g_ptr_array_index (images, j);
       ImageThumb *tile = g_object_new (IMAGE_TYPE_THUMB, NULL);
       gtk_widget_add_css_class (GTK_WIDGET (tile), "user-image-tile");
+      g_object_set_data_full (G_OBJECT (tile), "image-id", g_strdup (id),
+                              g_free);
       image_thumb_set_size (tile, USER_IMAGE_PLACEHOLDER_SIZE,
                             USER_IMAGE_PLACEHOLDER_SIZE);
       gtk_widget_set_halign (GTK_WIDGET (tile), GTK_ALIGN_END);

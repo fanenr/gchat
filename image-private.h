@@ -7,6 +7,7 @@
 #include <gtk/gtk.h>
 
 #define IMAGE_MAX_SIZE (8 * 1024 * 1024)
+#define IMAGE_VIEWER_MAX_SIDE 2048
 
 typedef enum
 {
@@ -26,6 +27,15 @@ gboolean    image_format_available (const gchar   *name);
    the MIME string is borrowed. */
 GdkPixbuf  *decode_image           (GBytes        *bytes,
                                     ImageSource    source,
+                                    const gchar  **mime,
+                                    gint          *longest_side,
+                                    GError       **error);
+/* Return an owned image scaled to fit within max_width x max_height without
+   upscaling. Optional outputs describe the original image; MIME is borrowed. */
+GdkPixbuf  *decode_image_scaled    (GBytes        *bytes,
+                                    ImageSource    source,
+                                    gint           max_width,
+                                    gint           max_height,
                                     const gchar  **mime,
                                     gint          *longest_side,
                                     GError       **error);

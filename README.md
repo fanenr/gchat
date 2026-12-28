@@ -8,7 +8,7 @@
 
 - **Chat**: Choose `deepseek-flash` or `deepseek-v4-pro` and a reasoning level (`none`, `low`, `high`, or `max`).
 - **Web search and images**: With `deepseek-flash`, search the web, search by image, inspect citations and image search results, and attach multiple images from files or the clipboard.
-- **Reading**: Native GTK widgets display Markdown, tables, and syntax-highlighted code. By default, **Load image** shows the image description, if available. Click it to download the remote image. Enable automatic loading in **Settings → General**.
+- **Reading**: Native GTK widgets display Markdown, tables, and syntax-highlighted code. By default, **Load image** shows the image description, if available. Click it to download the remote image. Enable automatic loading in **Settings → General**. Click loaded images or attachments to open a larger preview with copy, save, and arrow-key navigation.
 - **Sessions**: Each session has its own draft and title. Search, pin, rename, duplicate, or delete sessions in the sidebar. Use the header navigator to search your questions, jump to a message, or return to the latest reply.
 - **Editing and forking**: Edit and resend a question or regenerate the last reply. To keep the original session intact, fork a new session from any message.
 - **Context**: Set a default or per-session system prompt. Summarize earlier messages manually or automatically without deleting the originals or attachments. See [Context management](docs/DETAILS.md#context-management).

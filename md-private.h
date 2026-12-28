@@ -19,6 +19,8 @@ typedef struct
   gchar           *url;
   GCancellable    *cancel;
   guint            timeout;
+  gint             max_width;
+  gint             max_height;
   MdImageCallback  callback;
 } ImageRequest;
 

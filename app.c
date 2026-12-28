@@ -494,14 +494,19 @@ find_blank_chat (void)
   return best;
 }
 
+static gboolean
+modal_open (void)
+{
+  return app->viewer != NULL ||
+         adw_application_window_get_visible_dialog (
+             ADW_APPLICATION_WINDOW (app->window)) != NULL;
+}
+
 void
 on_new_chat (void)
 {
-  if (request_busy () || adw_application_window_get_visible_dialog (
-                       ADW_APPLICATION_WINDOW (app->window)) != NULL)
-    {
-      return;
-    }
+  if (request_busy () || modal_open ())
+    return;
   gtk_editable_set_text (GTK_EDITABLE (app->search), "");
   Chat *blank = find_blank_chat ();
   if (blank != NULL)
@@ -1908,6 +1913,8 @@ build_shell (void)
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
       "/cc/arthur63/gchat/shell.ui");
   app->toasts = GTK_WIDGET (gtk_builder_get_object (builder, "shell"));
+  app->shell_overlay =
+      GTK_WIDGET (gtk_builder_get_object (builder, "shell_overlay"));
   app->split = GTK_WIDGET (gtk_builder_get_object (builder, "split"));
   adw_overlay_split_view_set_sidebar (ADW_OVERLAY_SPLIT_VIEW (app->split),
                                       build_sidebar ());
@@ -1931,11 +1938,8 @@ on_focus_input_action (GSimpleAction *action G_GNUC_UNUSED,
                        GVariant      *param G_GNUC_UNUSED,
                        gpointer       data G_GNUC_UNUSED)
 {
-  if (adw_application_window_get_visible_dialog (
-          ADW_APPLICATION_WINDOW (app->window)) == NULL)
-    {
-      gtk_widget_grab_focus (app->input);
-    }
+  if (!modal_open ())
+    gtk_widget_grab_focus (app->input);
 }
 
 static void
@@ -1943,11 +1947,8 @@ on_search_action (GSimpleAction *action G_GNUC_UNUSED,
                   GVariant      *param G_GNUC_UNUSED,
                   gpointer       data G_GNUC_UNUSED)
 {
-  if (request_busy () || adw_application_window_get_visible_dialog (
-                       ADW_APPLICATION_WINDOW (app->window)) != NULL)
-    {
-      return;
-    }
+  if (request_busy () || modal_open ())
+    return;
   adw_overlay_split_view_set_show_sidebar (ADW_OVERLAY_SPLIT_VIEW (app->split),
                                            TRUE);
   gtk_widget_grab_focus (app->search);
@@ -1958,11 +1959,8 @@ on_settings_action (GSimpleAction *action G_GNUC_UNUSED,
                     GVariant      *param G_GNUC_UNUSED,
                     gpointer       data G_GNUC_UNUSED)
 {
-  if (adw_application_window_get_visible_dialog (
-          ADW_APPLICATION_WINDOW (app->window)) == NULL)
-    {
-      on_settings_clicked (NULL, NULL);
-    }
+  if (!modal_open ())
+    on_settings_clicked (NULL, NULL);
 }
 
 static void
@@ -1979,11 +1977,8 @@ on_cycle_model_action (GSimpleAction *action G_GNUC_UNUSED,
                        GVariant      *param G_GNUC_UNUSED,
                        gpointer       data G_GNUC_UNUSED)
 {
-  if (request_busy () || adw_application_window_get_visible_dialog (
-                             ADW_APPLICATION_WINDOW (app->window)) != NULL)
-    {
-      return;
-    }
+  if (request_busy () || modal_open ())
+    return;
   on_model_choice (NULL,
                    (gpointer) next_choice (MODELS, G_N_ELEMENTS (MODELS),
                                            app->model));
@@ -1994,11 +1989,8 @@ on_cycle_effort_action (GSimpleAction *action G_GNUC_UNUSED,
                         GVariant      *param G_GNUC_UNUSED,
                         gpointer       data G_GNUC_UNUSED)
 {
-  if (request_busy () || adw_application_window_get_visible_dialog (
-                             ADW_APPLICATION_WINDOW (app->window)) != NULL)
-    {
-      return;
-    }
+  if (request_busy () || modal_open ())
+    return;
   on_effort_choice (NULL,
                     (gpointer) next_choice (EFFORTS, G_N_ELEMENTS (EFFORTS),
                                             app->effort));

@@ -903,7 +903,7 @@ widget_blocks_blank_selection (GtkWidget *picked,
        w = gtk_widget_get_parent (w))
     {
       if (GTK_IS_TEXT_VIEW (w) || GTK_IS_BUTTON (w) || GTK_IS_SCROLLBAR (w) ||
-          GTK_IS_EDITABLE (w))
+          GTK_IS_EDITABLE (w) || GTK_IS_PICTURE (w))
         {
           return TRUE;
         }
