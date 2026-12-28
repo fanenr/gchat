@@ -167,6 +167,7 @@ DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9
 | [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | 移除 `currentColor` 构造函数的 `G_GNUC_PURE` 标注，防止 LTO 优化掉引用计数递增操作，导致切换主题时错误释放共享颜色对象。 |
 | [`12-fix-gl-damage-region-leak.patch`](../packaging/deps/patches/gtk4/12-fix-gl-damage-region-leak.patch) | macOS, Linux | 在 `gdk_gl_context_real_begin_frame()` 中释放 `get_damage()` 返回的临时损坏区域，避免 OpenGL 每帧泄漏一个 `cairo_region_t`。 |
 | [`13-fix-egl-missing-damage.patch`](../packaging/deps/patches/gtk4/13-fix-egl-missing-damage.patch) | Linux | 当 EGL 缓冲区年龄所需的历史损坏区域缺失时，将整个缓冲区标记为需要重绘，避免泄漏临时区域。 |
+| [`14-macos-fix-surface-thaw.patch`](../packaging/deps/patches/gtk4/14-macos-fix-surface-thaw.patch) | macOS | 仅在首次显示时解除创建表面时的冻结，避免重新打开弹窗或再次显示窗口时触发 `gdk_surface_thaw_updates()` 断言。 [GTK !10917](https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10917) |
 
 ### Pango 补丁
 

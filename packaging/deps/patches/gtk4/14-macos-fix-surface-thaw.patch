@@ -1,0 +1,45 @@
+Balance the initial freeze in the common macOS surface show path. Hiding
+and presenting the same surface again must not thaw updates a second time.
+
+Upstream: https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10917
+Commit: 1e5dd287b5f19d916a10e93704af24a6e7253757 (backend changes only)
+
+--- a/gdk/macos/gdkmacospopupsurface.c
++++ b/gdk/macos/gdkmacospopupsurface.c
+@@ -147,8 +147,6 @@ gdk_macos_popup_surface_present (GdkPopup       *popup,
+       GDK_MACOS_SURFACE (self)->popup_grab = TRUE;
+     }
+ 
+-  GDK_MACOS_SURFACE (self)->did_initial_present = TRUE;
+-
+   return GDK_SURFACE_IS_MAPPED (GDK_SURFACE (self));
+ }
+ 
+--- a/gdk/macos/gdkmacossurface.c
++++ b/gdk/macos/gdkmacossurface.c
+@@ -661,7 +661,13 @@ _gdk_macos_surface_show (GdkMacosSurface *self)
+       gdk_surface_set_is_mapped (GDK_SURFACE (self), TRUE);
+       gdk_surface_request_layout (GDK_SURFACE (self));
+       gdk_surface_invalidate_rect (GDK_SURFACE (self), NULL);
+-      gdk_surface_thaw_updates (GDK_SURFACE (self));
++
++      /* Balance the freeze in constructed(). Hiding does not freeze updates. */
++      if (!self->did_initial_present)
++        {
++          self->did_initial_present = TRUE;
++          gdk_surface_thaw_updates (GDK_SURFACE (self));
++        }
+     }
+ }
+ 
+--- a/gdk/macos/gdkmacostoplevelsurface.c
++++ b/gdk/macos/gdkmacostoplevelsurface.c
+@@ -311,8 +311,6 @@ _gdk_macos_toplevel_surface_present (GdkToplevel       *toplevel,
+     }
+ 
+   _gdk_macos_surface_show (GDK_MACOS_SURFACE (self));
+-
+-  GDK_MACOS_SURFACE (self)->did_initial_present = TRUE;
+ }
+ 
+ static gboolean

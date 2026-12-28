@@ -167,6 +167,7 @@ Each package has one cache entry under `installed/<package>/<input digest>/`. Th
 | [`11-fix-css-current-color-refcount.patch`](../packaging/deps/patches/gtk4/11-fix-css-current-color-refcount.patch) | macOS, Linux | Remove `G_GNUC_PURE` from the `currentColor` constructor so LTO preserves the reference count increment and theme switches do not free the shared color. |
 | [`12-fix-gl-damage-region-leak.patch`](../packaging/deps/patches/gtk4/12-fix-gl-damage-region-leak.patch) | macOS, Linux | Free the temporary damage region returned by `get_damage()` in `gdk_gl_context_real_begin_frame()` so OpenGL frames do not leak a `cairo_region_t` per render. |
 | [`13-fix-egl-missing-damage.patch`](../packaging/deps/patches/gtk4/13-fix-egl-missing-damage.patch) | Linux | When EGL buffer age requires missing damage history, mark the entire buffer for repaint without leaking a temporary region. |
+| [`14-macos-fix-surface-thaw.patch`](../packaging/deps/patches/gtk4/14-macos-fix-surface-thaw.patch) | macOS | Thaw the initial surface freeze only on first presentation so reopening a popup or showing a window again does not trigger a `gdk_surface_thaw_updates()` assertion. [GTK !10917](https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10917) |
 
 ### Pango patches
 
