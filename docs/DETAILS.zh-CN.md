@@ -193,7 +193,9 @@ DMG 和 AppImage 固定 [GTK `9fae511e77`](https://github.com/GNOME/gtk/commit/9
 
 `packaging/macos/dmg.py` 对应 Meson 的 `macos-arm64` 目标。它使用独立依赖编译并测试 `gchat`，在暂存目录组装 `gchat.app`。包内保留 Adwaita 图标主题，不含 X11 光标。`GtkSvg` 将应用图标渲染为多种尺寸，输入无效或输出全透明时打包失败。依赖版本、校验和与许可证位于 `Contents/Resources/Licenses`。
 
-macOS 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 加载路径改为包内相对路径，仅剥离暂存文件的本地符号，并校验依赖和最低系统版本。磁盘镜像采用 `ULMO` 格式；系统支持时使用 `diskutil image create`（APFS），否则回退到 `hdiutil create`（HFS+）。
+DMG 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O 加载路径改为包内相对路径，仅剥离暂存文件的本地符号，并校验依赖和最低系统版本。磁盘镜像采用 `ULMO` 格式；系统支持时使用 `diskutil image create`（APFS），否则回退到 `hdiutil create`（HFS+）。
+
+`meson compile -C build macos-arm64-dev` 在 `build/macos-arm64-dev/` 下生成带调试符号、关闭优化和 LTO 的 `gchat`，直接链接缓存中经过优化的 DMG 依赖库。运行时需要保留缓存。每次构建都会检查依赖补丁，重建依赖前缀后会刷新 Meson 的依赖信息。此目标不组装应用包、不签名，也不运行测试。可用 `lldb ./build/macos-arm64-dev/gchat` 调试，用 `GCHAT_TEST_BUNDLED_GTK=1 meson test -C build/macos-arm64-dev --print-errorlogs` 测试。
 
 ### AppImage
 

@@ -64,6 +64,15 @@ python3 packaging/macos/dmg.py
 
 如果已配置 Meson 构建目录，也可以运行 `meson compile -C build macos-arm64`。
 
+调试依赖补丁时，可以复用同一套工具和缓存，跳过 DMG 打包：
+
+```sh
+meson compile -C build macos-arm64-dev
+./build/macos-arm64-dev/gchat
+```
+
+这不会替换 `build/gchat`。修改补丁后重新运行 `macos-arm64-dev` 目标即可。没有配置 Meson 构建目录时，也可以用 `python3 packaging/macos/dmg.py --dev` 直接构建同一个调试版程序。
+
 脚本在 `.cache/macos/` 中从带校验和的源码构建面向 macOS 13.0+ 的隔离运行时，编译测试 `gchat` 并生成 `build/gchat-<版本>-arm64.dmg`（目标 Mac 无需安装 Homebrew；详见[实现细节](docs/DETAILS.zh-CN.md#macos-应用包)）。
 
 默认使用临时签名。使用 Developer ID Application 证书和 `notarytool` 钥匙串配置签名并公证时，运行：

@@ -193,7 +193,9 @@ Each package has one cache entry under `installed/<package>/<input digest>/`. Th
 
 `packaging/macos/dmg.py` implements the Meson `macos-arm64` target. It builds and tests `gchat` against the isolated prefix and stages `gchat.app` with the Adwaita icon theme but no X11 cursors. `GtkSvg` renders the app icon at multiple sizes. Invalid input or fully transparent output stops packaging. Dependency versions, checksums, and licenses live in `Contents/Resources/Licenses`.
 
-The macOS build uses `-Oz` and `-dead_strip`. Before signing, the packager rewrites Mach-O load commands to bundle-relative paths, strips local symbols only from staged files, and verifies dependencies and deployment targets. The disk image uses the `ULMO` format, created with `diskutil image create` (APFS) when available and falling back to `hdiutil create` (HFS+).
+The DMG build uses `-Oz` and `-dead_strip`. Before signing, the packager rewrites Mach-O load commands to bundle-relative paths, strips local symbols only from staged files, and verifies dependencies and deployment targets. The disk image uses the `ULMO` format, created with `diskutil image create` (APFS) when available and falling back to `hdiutil create` (HFS+).
+
+`meson compile -C build macos-arm64-dev` builds `gchat` with debug symbols, no optimization and no LTO in `build/macos-arm64-dev/`. It links directly to the optimized DMG dependencies in the cache. Keep the cache while running the executable. The target checks dependency patches on every invocation and refreshes Meson's dependency information when the prefix is rebuilt. It does not stage an app bundle, sign files or run tests. Use `lldb ./build/macos-arm64-dev/gchat` to debug or `GCHAT_TEST_BUNDLED_GTK=1 meson test -C build/macos-arm64-dev --print-errorlogs` to test.
 
 ### AppImage
 

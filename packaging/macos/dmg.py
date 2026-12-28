@@ -287,6 +287,35 @@ def toolchain_stamp(env):
     return f"{sdk}\n{sdk_version(sdk)}\n{compiler}\n"
 
 
+def configure_dev(source, build_dir, prefix, env):
+    stamp_path = build_dir / ".gchat-dev"
+    stamp = f"{source}\n{prefix}\n{toolchain_stamp(env)}"
+    flags = []
+    if stamp_path.is_file():
+        if stamp_path.read_text(encoding="utf-8") != stamp:
+            flags = ["--wipe"]
+        elif (prefix / ".gchat-ready").stat().st_mtime_ns > stamp_path.stat().st_mtime_ns:
+            # Rebuilding a patched library can change its pkg-config metadata.
+            flags = ["--reconfigure", "--clearcache"]
+        elif (build_dir / "build.ninja").is_file():
+            return
+    elif build_dir.exists() and any(build_dir.iterdir()):
+        raise ValueError(f"Not a gchat development build: {build_dir}")
+    run("meson", "setup", *flags, str(build_dir), str(source),
+        "--buildtype=debug", "-Db_lto=false", "--wrap-mode=nofallback", env=env)
+    stamp_path.write_text(stamp, encoding="utf-8")
+
+
+def build_dev(source, output, cache, deployment_target):
+    prefix, _, env = recipes.ensure_prefix(cache, deployment_target)
+    # Keep the DMG libraries optimized, but let Meson build gchat at -O0.
+    env = dict(env, CFLAGS=env["CFLAGS"].replace(" -Oz ", " "))
+    build_dir = output / "macos-arm64-dev"
+    configure_dev(source, build_dir, prefix, env)
+    run("meson", "compile", "-C", str(build_dir), env=env)
+    print(f"Run {build_dir / 'gchat'}")
+
+
 def build_gchat(source, build_dir, env, run_tests):
     stamp = toolchain_stamp(env)
     stamp_path = build_dir / ".gchat-toolchain"
@@ -383,7 +412,7 @@ def parse_args(argv):
     )
     parser.add_argument(
         "--output", type=Path, default=REPO / "build",
-        help="Directory where the DMG will be written",
+        help="Output directory for the DMG or the macOS development build",
     )
     parser.add_argument(
         "--cache", type=Path,
@@ -396,7 +425,12 @@ def parse_args(argv):
                  or recipes.DEFAULT_DEPLOYMENT_TARGET),
         help=f"Minimum macOS version (default: {recipes.DEFAULT_DEPLOYMENT_TARGET})",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dev", action="store_true",
+        help="Build a debug executable under OUTPUT/macos-arm64-dev without packaging a DMG",
+    )
+    mode.add_argument(
         "--skip-tests", action="store_true",
         help="Skip running meson test on the isolated build",
     )
@@ -406,12 +440,10 @@ def parse_args(argv):
 if __name__ == "__main__":
     args = parse_args(sys.argv[1:])
     try:
-        package(
-            args.source.resolve(),
-            args.output.resolve(),
-            args.cache.resolve(),
-            args.deployment_target,
-            not args.skip_tests,
-        )
+        paths = (args.source.resolve(), args.output.resolve(), args.cache.resolve())
+        if args.dev:
+            build_dev(*paths, args.deployment_target)
+        else:
+            package(*paths, args.deployment_target, not args.skip_tests)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
-        sys.exit(f"DMG packaging failed: {error}")
+        sys.exit(f"macOS build failed: {error}")

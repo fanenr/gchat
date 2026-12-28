@@ -123,6 +123,11 @@ if (build_machine.system() == 'darwin' and host_machine.system() == 'darwin' and
     '--source', meson.project_source_root(),
     '--output', meson.current_build_dir(),
   ])
+  run_target('macos-arm64-dev', command: [
+    find_program('python3'), files('packaging/macos/dmg.py'), '--dev',
+    '--source', meson.project_source_root(),
+    '--output', meson.current_build_dir(),
+  ])
   if gtk_dep.version().version_compare('>=4.22')
     icon_renderer = executable('test-render-icon',
       'packaging/macos/render-icon.c', dependencies: [gtk_dep, dependency('cairo')])

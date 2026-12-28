@@ -4,6 +4,7 @@
 
 import hashlib
 from io import BytesIO
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -17,10 +18,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
 import deps
 from deps import check as check_deps, options
 from linux import recipes as linux
-from macos import recipes as macos
+from macos import dmg, recipes as macos
 
 
 class NativeSourcesTest(unittest.TestCase):
+    def test_macos_dev_build_reuses_prefix_and_refreshes_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / "prefix"
+            prefix.mkdir()
+            ready = prefix / ".gchat-ready"
+            ready.touch()
+            build = root / "macos-arm64-dev"
+            build.mkdir()
+            env = {"CFLAGS": "-arch arm64 -Oz -I/prefix/include"}
+            with patch.object(macos, "ensure_prefix", return_value=(prefix, root, env)), \
+                    patch.object(dmg, "toolchain_stamp", return_value="sdk") as stamp, \
+                    patch.object(dmg, "run") as run, patch("builtins.print"):
+                def compile_dev():
+                    run.reset_mock()
+                    dmg.build_dev(root, root, root, "13.0")
+                    self.assertEqual(run.call_args.args, ("meson", "compile", "-C", str(build)))
+                    return run.call_args_list[:-1]
+
+                setup, = compile_dev()
+                self.assertIn("--buildtype=debug", setup.args)
+                self.assertNotIn("-Oz", setup.kwargs["env"]["CFLAGS"])
+                (build / "build.ninja").touch()
+                self.assertEqual(compile_dev(), [])
+                os.utime(build / ".gchat-dev", (1, 1))
+                setup, = compile_dev()
+                self.assertIn("--clearcache", setup.args)
+                stamp.return_value = "new sdk"
+                setup, = compile_dev()
+                self.assertIn("--wipe", setup.args)
+
     def test_shared_build_options(self):
         self.assertEqual(set(options.SHARED), {pin[0] for pin in deps.manifest.SHARED})
         self.assertLessEqual(macos.PLATFORM_OPTIONS.keys(), options.SHARED.keys())

@@ -64,6 +64,15 @@ python3 packaging/macos/dmg.py
 
 If you already configured a Meson build directory, you can also run `meson compile -C build macos-arm64`.
 
+To try a dependency patch without creating a DMG, use the same tools and cache:
+
+```sh
+meson compile -C build macos-arm64-dev
+./build/macos-arm64-dev/gchat
+```
+
+This leaves `build/gchat` unchanged. Run the `macos-arm64-dev` target again after editing a patch. If you have no Meson build directory yet, `python3 packaging/macos/dmg.py --dev` builds the same debug executable directly.
+
 The script builds an isolated macOS 13.0+ runtime in `.cache/macos/`, compiles and tests `gchat`, and writes `build/gchat-<version>-arm64.dmg` (no Homebrew required on the target Mac; see [Details](docs/DETAILS.md#macos-app-bundle)).
 
 By default, the build applies an ad-hoc signature. To sign and notarize with a Developer ID Application certificate and a `notarytool` keychain profile, run:
