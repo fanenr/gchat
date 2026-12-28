@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-15 11:01+0800\n"
+"POT-Creation-Date: 2026-12-28 16:55+0800\n"
 "PO-Revision-Date: 2026-11-13 21:20+0800\n"
 "Last-Translator: gchat contributors\n"
 "Language-Team: Simplified Chinese\n"
@@ -13,7 +13,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: app.c:134 net.c:2115
+#: app.c:134 net.c:2123
 msgid "Off"
 msgstr "关闭"
 
@@ -29,164 +29,164 @@ msgstr "高"
 msgid "Max"
 msgstr "最高"
 
-#: app.c:283
+#: app.c:272
 msgid "Context compressed. Original messages were kept"
 msgstr "上下文已压缩，原消息已保留"
 
-#: app.c:325
+#: app.c:314 chat-view.c:944 chat-view.c:953
 msgid "Retry"
 msgstr "重试"
 
-#: app.c:341
+#: app.c:330
 #, c-format
 msgid "Stop compressing (%s+.)"
 msgstr "停止压缩 (%s+.)"
 
-#: app.c:342
+#: app.c:331
 #, c-format
 msgid "Stop generating (%s+.)"
 msgstr "停止生成 (%s+.)"
 
-#: app.c:347 ui/content.blp:554
+#: app.c:336 ui/content.blp:560
 msgid "Send"
 msgstr "发送"
 
-#: app.c:377
+#: app.c:366
 msgid "Earlier"
 msgstr "更早"
 
-#: app.c:381 settings.c:542
+#: app.c:370 settings.c:542
 msgid "Today"
 msgstr "今天"
 
-#: app.c:383
+#: app.c:372
 msgid "Yesterday"
 msgstr "昨天"
 
-#: app.c:441 app.c:732 app.c:838 ui/sidebar.blp:45
+#: app.c:430 app.c:721 app.c:826 ui/sidebar.blp:45
 msgid "New chat"
 msgstr "新对话"
 
-#: app.c:605
+#: app.c:594
 msgid "Rename conversation"
 msgstr "重命名会话"
 
-#: app.c:614 app.c:735 settings.c:319 settings.c:1225 ui/content.blp:176
+#: app.c:603 app.c:724 settings.c:320 settings.c:1225 ui/content.blp:176
 msgid "Cancel"
 msgstr "取消"
 
-#: app.c:614 settings.c:58 settings.c:320
+#: app.c:603 settings.c:59 settings.c:321
 msgid "Save"
 msgstr "保存"
 
-#: app.c:649
+#: app.c:638
 #, c-format
 msgid "%s (Copy)"
 msgstr "%s（副本）"
 
-#: app.c:650 app.c:809
+#: app.c:639 app.c:798
 msgid "Copy"
 msgstr "复制"
 
-#: app.c:731
+#: app.c:720
 #, c-format
 msgid "Delete “%s” and all its messages and drafts? This cannot be undone"
 msgstr "要删除“%s”及其全部消息和草稿吗？此操作无法撤销"
 
-#: app.c:734
+#: app.c:723
 msgid "Delete conversation?"
 msgstr "删除对话？"
 
-#: app.c:736 app.c:821
+#: app.c:725 app.c:810
 msgid "Delete"
 msgstr "删除"
 
-#: app.c:807
+#: app.c:796
 msgid "Unpin"
 msgstr "取消置顶"
 
-#: app.c:807
+#: app.c:796
 msgid "Pin"
 msgstr "置顶"
 
-#: app.c:810
+#: app.c:799
 msgid "Rename"
 msgstr "重命名"
 
-#: app.c:844
+#: app.c:832
 msgid "Delete conversation"
 msgstr "删除对话"
 
-#: app.c:871
+#: app.c:859
 msgid "Right-click for conversation menu"
 msgstr "右键打开会话菜单"
 
-#: app.c:921
+#: app.c:909
 msgid "Pinned"
 msgstr "置顶"
 
-#: app.c:1173 settings.c:265 settings.c:267 settings.c:675 settings.c:742
+#: app.c:1161 settings.c:266 settings.c:268 settings.c:675 settings.c:742
 msgid "Failed to save setting"
 msgstr "无法保存设置"
 
-#: app.c:1302
+#: app.c:1290
 msgid "Model"
 msgstr "模型"
 
-#: app.c:1315
+#: app.c:1303
 msgid "Reasoning level"
 msgstr "推理级别"
 
-#: app.c:1440
+#: app.c:1426
 msgid "Compressing context. Click ■ to stop"
 msgstr "正在压缩上下文，点 ■ 可停止"
 
-#: app.c:1441 image-cache.c:736 image-cache.c:787
+#: app.c:1427 image-cache.c:736 image-cache.c:787
 msgid "Generating. Click ■ to stop"
 msgstr "正在生成，点 ■ 可停止"
 
-#: app.c:1656 net.c:469
+#: app.c:1631 net.c:469
 msgid "Failed to save conversation"
 msgstr "会话保存失败"
 
-#: app.c:1758
+#: app.c:1668
 #, c-format
 msgid "New chat (%s+N)"
 msgstr "新对话 (%s+N)"
 
-#: app.c:1759
+#: app.c:1669
 #, c-format
 msgid "Search conversations (%s+F)"
 msgstr "搜索对话 (%s+F)"
 
-#: app.c:1760
+#: app.c:1670
 #, c-format
 msgid "Settings (%s+,)"
 msgstr "设置 (%s+,)"
 
-#: app.c:1767 ui/sidebar.blp:52
+#: app.c:1676 ui/sidebar.blp:52
 msgid "Search conversations"
 msgstr "搜索对话"
 
-#: app.c:1773
+#: app.c:1682
 msgid "No conversations found"
 msgstr "未找到对话"
 
-#: app.c:1868
+#: app.c:1773
 #, c-format
 msgid "Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"
 msgstr "模型 (%s+Shift+M) · 推理级别 (%s+Shift+T)"
 
-#: app.c:1879
+#: app.c:1784
 #, c-format
 msgid "Enter to send · Shift+Enter for a new line · %s+N for a new chat"
 msgstr "Enter 发送 · Shift+Enter 换行 · %s+N 新对话"
 
-#: app.c:1950
+#: app.c:1848
 msgid "Message DeepSeek. Enter to send, Shift+Enter for a new line"
 msgstr "给 DeepSeek 发消息，Enter 发送，Shift+Enter 换行"
 
-#: app.c:2241
+#: app.c:2140
 #, c-format
 msgid "Unable to open conversation database: %s\n"
 msgstr "无法打开会话数据库：%s\n"
@@ -195,7 +195,7 @@ msgstr "无法打开会话数据库：%s\n"
 msgid "Copied"
 msgstr "已复制"
 
-#: chat-view.c:141 chat-view.c:211 chat-view.c:214
+#: chat-view.c:141 chat-view.c:210 chat-view.c:213
 msgid "Token usage"
 msgstr "Token 用量"
 
@@ -223,86 +223,104 @@ msgstr "推理"
 msgid "Total"
 msgstr "总计"
 
-#: chat-view.c:299
+#: chat-view.c:298
 msgid "Copy message"
 msgstr "复制这条消息"
 
-#: chat-view.c:299
+#: chat-view.c:298
 msgid "Copy reply"
 msgstr "复制整条回复"
 
-#: chat-view.c:370
+#: chat-view.c:369
 msgid "No text"
 msgstr "无文字"
 
-#: chat-view.c:727
+#: chat-view.c:637
 #, c-format
 msgid "Remove image %u"
 msgstr "移除第 %u 张图片"
 
-#: chat-view.c:833
+#: chat-view.c:945 chat-view.c:948 chat-view.c:954 image-cache.c:311
+#: image-cache.c:315 md-widgets.c:786
+msgid "Image unavailable"
+msgstr "图片不可用"
+
+#: chat-view.c:1010 md-widgets.c:868
+msgid "Load image"
+msgstr "加载图片"
+
+#: chat-view.c:1023
+msgid "Image preview unavailable"
+msgstr "此图片暂不支持预览"
+
+#: chat-view.c:1166
 msgid "Thought"
 msgstr "已思考"
 
-#: chat-view.c:834
+#: chat-view.c:1167
 #, c-format
 msgid "Thought (%.0f s)"
 msgstr "已思考（用时 %.0f 秒）"
 
-#: chat-view.c:835
+#: chat-view.c:1168
 #, c-format
 msgid "Thought (%.1f s)"
 msgstr "已思考（用时 %.1f 秒）"
 
-#: chat-view.c:975
+#: chat-view.c:1340
 #, c-format
 msgid "Sources (%u)"
 msgstr "来源（%u）"
 
-#: chat-view.c:1033
+#: chat-view.c:1434
+#, c-format
+msgid "Image results (%u)"
+msgstr "搜图结果 (%u)"
+
+#: chat-view.c:1455
 msgid "The response was interrupted and may be incomplete"
 msgstr "回复已中断，内容可能不完整"
 
-#: chat-view.c:1034 net.c:929
+#: chat-view.c:1456 net.c:937
 msgid "Output limit reached. The response was truncated"
 msgstr "已达到输出上限，回复被截断"
 
-#: chat-view.c:1064
+#: chat-view.c:1486
 msgid "Messages before compression are read-only"
 msgstr "压缩标记前的消息只读"
 
-#: chat-view.c:1239
+#: chat-view.c:1661
 #, c-format
 msgid "%s (Fork)"
 msgstr "%s（分叉）"
 
-#: chat-view.c:1240
+#: chat-view.c:1662
 msgid "Fork"
 msgstr "分叉"
 
-#: chat-view.c:1284
+#: chat-view.c:1706
 msgid "Fork conversation"
 msgstr "分叉会话"
 
-#: chat-view.c:1361
+#: chat-view.c:1783
 #, c-format
 msgid "Context compressed · %u message"
 msgid_plural "Context compressed · %u messages"
 msgstr[0] "上下文已压缩 · %u 条消息"
 
-#: chat-view.c:1386
+#: chat-view.c:1809
 msgid "Context summary"
 msgstr "上下文摘要"
 
-#: chat-view.c:1417
+#: chat-view.c:1841
 msgid "Edit and resend"
 msgstr "编辑后重发"
 
-#: chat-view.c:1424
+#: chat-view.c:1848
 msgid "Regenerate"
 msgstr "重新生成"
 
-#: chat-view.c:1430
+#: chat-view.c:1854
 msgid "Delete message"
 msgstr "删除这条消息"
 
@@ -314,10 +332,6 @@ msgstr "图片"
 msgid "Attached image"
 msgstr "已附加图片"
 
-#: image-cache.c:311 image-cache.c:315 md-widgets.c:703
-msgid "Image unavailable"
-msgstr "图片不可用"
-
 #: image-cache.c:586 image-decode.c:160
 msgid "Image dimensions are too large"
 msgstr "图片尺寸过大"
@@ -326,11 +340,11 @@ msgstr "图片尺寸过大"
 msgid "Unable to encode clipboard image"
 msgstr "无法编码剪贴板图片"
 
-#: image-cache.c:628 net.c:1357
+#: image-cache.c:628 net.c:1365
 msgid "A request can contain at most 600 images"
 msgstr "单次请求最多包含 600 张图片"
 
-#: image-cache.c:677 image-cache.c:792 net.c:2648 net.c:2699 net.c:2821
+#: image-cache.c:677 image-cache.c:792 net.c:2656 net.c:2707 net.c:2829
 msgid "Wait for images to finish loading"
 msgstr "请等待图片加载完成"
 
@@ -350,161 +364,161 @@ msgstr "图片超过 8 MiB 的上限"
 msgid "Unsupported image format"
 msgstr "不支持的图片格式"
 
-#: md-widgets.c:498
+#: md-widgets.c:563
 msgid "Code copied"
 msgstr "代码已复制"
 
-#: md-widgets.c:591
+#: md-widgets.c:656
 msgid "Copy code"
 msgstr "复制代码"
 
-#: md-widgets.c:763
+#: md-widgets.c:861
 msgid "Image"
 msgstr "图片"
 
-#: md-widgets.c:769
+#: md-widgets.c:867
 #, c-format
 msgid "Load image: %s"
 msgstr "加载图片：%s"
-
-#: md-widgets.c:770
-msgid "Load image"
-msgstr "加载图片"
 
 #: net.c:631
 msgid "No response received"
 msgstr "没有收到回复"
 
-#: net.c:724
+#: net.c:730
 msgid "Reading links…"
 msgstr "正在阅读链接…"
 
-#: net.c:726
+#: net.c:732
+msgid "Searching by image…"
+msgstr "正在以图搜图…"
+
+#: net.c:734
 msgid "Searching the web…"
 msgstr "正在搜索网页…"
 
-#: net.c:728 net.c:840
+#: net.c:736 net.c:848
 msgid "Thinking…"
 msgstr "思考中…"
 
-#: net.c:747 net.c:760 net.c:762 net.c:1008 net.c:2557 settings.c:956
+#: net.c:755 net.c:768 net.c:770 net.c:1016 net.c:2565 settings.c:956
 msgid "Request failed"
 msgstr "请求失败"
 
-#: net.c:775
+#: net.c:783
 msgid "Invalid response data. The stream was interrupted"
 msgstr "响应数据无效，已停止接收回复"
 
-#: net.c:887
+#: net.c:895
 msgid "Connection interrupted. The response may be incomplete"
 msgstr "连接中断，回复可能不完整"
 
-#: net.c:1364
+#: net.c:1372
 msgid "Invalid image reference"
 msgstr "图片引用无效"
 
-#: net.c:1409
+#: net.c:1417
 msgid "With 15 or more images, each side must be at most 4096 pixels"
 msgstr "请求包含 15 张或更多图片时，每张图片的最长边不得超过 4096 像素"
 
-#: net.c:1416 net.c:1509
+#: net.c:1424 net.c:1517
 msgid "The conversation is too large to send"
 msgstr "对话内容过大，无法发送"
 
-#: net.c:1604
+#: net.c:1612
 msgid "Images require the DeepSeek-Flash model"
 msgstr "图片需要使用 DeepSeek-Flash 模型"
 
-#: net.c:2086
+#: net.c:2094
 #, c-format
 msgid "Approximately %s / %u tokens (compression threshold, not model limit)"
 msgstr "约 %s / %u token（压缩阈值，并非模型上限）"
 
-#: net.c:2090
+#: net.c:2098
 #, c-format
 msgid "Conversation context: %s, %s. The threshold is not a model limit"
 msgstr "会话上下文：%s，%s。此阈值不是模型上限"
 
-#: net.c:2097 settings.c:326
+#: net.c:2105 settings.c:327
 msgid "Inherit default"
 msgstr "继承默认"
 
-#: net.c:2098 settings.c:326
+#: net.c:2106 settings.c:327
 msgid "Custom prompt"
 msgstr "自定义提示词"
 
-#: net.c:2099 settings.c:327
+#: net.c:2107 settings.c:328
 msgid "No system prompt"
 msgstr "不发送系统提示词"
 
-#: net.c:2103
+#: net.c:2111
 #, c-format
 msgid "%u message compressed"
 msgid_plural "%u messages compressed"
 msgstr[0] "已压缩 %u 条消息"
 
-#: net.c:2107
+#: net.c:2115
 msgid "None"
 msgstr "无"
 
-#: net.c:2110
+#: net.c:2118
 #, c-format
 msgid "%u messages · %u user turns"
 msgstr "%u 条消息 · %u 轮提问"
 
-#: net.c:2114
+#: net.c:2122
 #, c-format
 msgid "On · keep %u turns"
 msgstr "开启 · 保留 %u 轮"
 
-#: net.c:2126
+#: net.c:2134
 msgid "Finish or cancel editing before compressing"
 msgstr "正在编辑，发送或取消编辑后再压缩"
 
-#: net.c:2130
+#: net.c:2138
 msgid "No earlier messages to compress"
 msgstr "没有可压缩的较早消息"
 
-#: net.c:2135
+#: net.c:2143
 #, c-format
 msgid "Needs more than %u active turn to compress"
 msgid_plural "Needs more than %u active turns to compress"
 msgstr[0] "需要超过 %u 轮活跃提问才能压缩"
 
-#: net.c:2371
+#: net.c:2379
 #, c-format
 msgid "Could not compress context: %s"
 msgstr "无法压缩上下文：%s"
 
-#: net.c:2432 net.c:2548
+#: net.c:2440 net.c:2556
 msgid "Context compression cancelled"
 msgstr "已取消上下文压缩"
 
-#: net.c:2554 net.c:2586
+#: net.c:2562 net.c:2594
 msgid "DeepSeek did not return a complete summary"
 msgstr "DeepSeek 未返回完整摘要"
 
-#: net.c:2681
+#: net.c:2689
 msgid "Finish or cancel editing before regenerating"
 msgstr "正在编辑，发送或取消编辑后再重新生成"
 
-#: net.c:2726
+#: net.c:2734
 msgid "No usage yet"
 msgstr "暂无记录"
 
-#: net.c:2735 settings.c:1116
+#: net.c:2743 settings.c:1116
 #, c-format
 msgid "%s request"
 msgid_plural "%s requests"
 msgstr[0] "%s 次请求"
 
-#: net.c:2742
+#: net.c:2750
 #, c-format
 msgid "%s compression"
 msgid_plural "%s compressions"
 msgstr[0] "%s 次压缩"
 
-#: net.c:2765
+#: net.c:2773
 #, c-format
 msgid "Input %s · Output %s · Total %s"
 msgstr "输入 %s · 输出 %s · 总计 %s"
@@ -526,49 +540,49 @@ msgstr "填写后保存在 %s，之后无需再输入"
 msgid "DeepSeek API key required"
 msgstr "需要 DeepSeek API Key"
 
-#: settings.c:58
+#: settings.c:59
 msgid "Later"
 msgstr "稍后"
 
-#: settings.c:166
+#: settings.c:167
 msgid "No system prompt will be sent for this chat"
 msgstr "此会话不发送系统提示词"
 
-#: settings.c:167
+#: settings.c:168
 msgid "No default system prompt set"
 msgstr "未设置默认系统提示词"
 
-#: settings.c:185
+#: settings.c:186
 #, c-format
 msgid "Approximately %u token"
 msgid_plural "Approximately %u tokens"
 msgstr[0] "约 %u token"
 
-#: settings.c:188
+#: settings.c:189
 msgid "0 tokens"
 msgstr "0 token"
 
-#: settings.c:223
+#: settings.c:224
 msgid "Not set"
 msgstr "未设置"
 
-#: settings.c:295 ui/settings.blp:53
+#: settings.c:296 ui/settings.blp:53
 msgid "Default system prompt"
 msgstr "默认系统提示词"
 
-#: settings.c:296
+#: settings.c:297
 msgid "Conversation system prompt"
 msgstr "会话系统提示词"
 
-#: settings.c:297
+#: settings.c:298
 msgid "Leave blank to omit the default prompt"
 msgstr "留空则不发送默认提示词"
 
-#: settings.c:298
+#: settings.c:299
 msgid "Applies to future replies in this chat"
 msgstr "适用于此会话的后续回复"
 
-#: settings.c:352
+#: settings.c:353
 msgid "System prompt mode"
 msgstr "系统提示词模式"
 
@@ -711,19 +725,19 @@ msgstr "清空"
 msgid "API key cannot be empty"
 msgstr "API 密钥不能为空"
 
-#: settings.c:1443 settings.c:1481
+#: settings.c:1450 settings.c:1488
 msgid "Failed to save font"
 msgstr "字体保存失败"
 
-#: settings.c:1465
+#: settings.c:1472
 msgid "Failed to save font size"
 msgstr "字号保存失败"
 
-#: settings.c:1580
+#: settings.c:1587
 msgid "DEEPSEEK_API_KEY environment variable (overrides this setting)"
 msgstr "环境变量 DEEPSEEK_API_KEY（优先级高于这里）"
 
-#: settings.c:1582
+#: settings.c:1589
 #, c-format
 msgid "Local configuration file: %s"
 msgstr "本机配置文件：%s"
@@ -834,7 +848,7 @@ msgstr "联网"
 msgid "Search the web and read links"
 msgstr "搜索网页和阅读链接"
 
-#: ui/content.blp:569
+#: ui/content.blp:575
 msgid "AI-generated content. Please verify important information"
 msgstr "内容由 AI 生成，请仔细甄别"
 

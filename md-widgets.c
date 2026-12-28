@@ -737,6 +737,14 @@ load_remote_image (const gchar  *url,
   return decode_image (bytes, IMAGE_REMOTE, NULL, NULL, NULL);
 }
 
+static MdImageLoader image_loader;
+
+void
+md_set_image_loader (MdImageLoader loader)
+{
+  g_atomic_pointer_set (&image_loader, loader);
+}
+
 static void
 image_load_thread (GTask        *task,
                    gpointer      source G_GNUC_UNUSED,
@@ -744,7 +752,9 @@ image_load_thread (GTask        *task,
                    GCancellable *cancel)
 {
   ImageRequest *request = task_data;
-  GdkPixbuf *pixbuf = load_remote_image (request->url, cancel);
+  MdImageLoader loader = g_atomic_pointer_get (&image_loader);
+  GdkPixbuf *pixbuf = loader != NULL ? loader (request->url, cancel)
+                                     : load_remote_image (request->url, cancel);
   g_task_return_pointer (task, pixbuf, g_object_unref);
 }
 
@@ -760,7 +770,14 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
   g_autoptr (GtkWidget) box = g_weak_ref_get (&request->widget);
   if (box == NULL)
     return;
-  if (pixbuf == NULL)
+  g_autoptr (GdkTexture) texture =
+      pixbuf != NULL ? image_texture (pixbuf) : NULL;
+  if (request->callback != NULL)
+    {
+      request->callback (box, texture);
+      return;
+    }
+  if (texture == NULL)
     {
       GtkWidget *child = gtk_widget_get_first_child (box);
       if (GTK_IS_BUTTON (child))
@@ -771,7 +788,6 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
       return;
     }
 
-  g_autoptr (GdkTexture) texture = image_texture (pixbuf);
   GtkWidget *picture = gtk_picture_new_for_paintable (GDK_PAINTABLE (texture));
   const gchar *alt = g_object_get_data (G_OBJECT (box), "image-alt");
   gtk_picture_set_alternative_text (GTK_PICTURE (picture), alt);
@@ -788,19 +804,29 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
 }
 
 void
-md_start_image_request (GtkWidget   *box,
-                        const gchar *url)
+md_load_image_into (GtkWidget       *widget,
+                    const gchar     *url,
+                    MdImageCallback  callback)
 {
   GCancellable *cancel = g_cancellable_new ();
   ImageRequest *request = g_new0 (ImageRequest, 1);
-  g_weak_ref_init (&request->widget, box);
+  g_weak_ref_init (&request->widget, widget);
   request->url = g_strdup (url);
   request->cancel = g_object_ref (cancel);
   request->timeout = g_timeout_add_seconds (20, md_image_timed_out, request);
-  g_object_set_data_full (G_OBJECT (box), "image-cancel", cancel, image_cancel);
+  request->callback = callback;
+  g_object_set_data_full (G_OBJECT (widget), "image-cancel", cancel,
+                          image_cancel);
   g_autoptr (GTask) task = g_task_new (NULL, cancel, image_loaded, NULL);
   g_task_set_task_data (task, request, image_request_free);
   g_task_run_in_thread (task, image_load_thread);
+}
+
+void
+md_start_image_request (GtkWidget   *box,
+                        const gchar *url)
+{
+  md_load_image_into (box, url, NULL);
 }
 
 static gboolean auto_load_images;
@@ -809,6 +835,12 @@ void
 md_set_auto_load_images (gboolean enabled)
 {
   auto_load_images = enabled;
+}
+
+gboolean
+md_get_auto_load_images (void)
+{
+  return auto_load_images;
 }
 
 static void

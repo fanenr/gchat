@@ -54,7 +54,7 @@ Before sending a chat request, `gchat` saves the user message and any new summar
 #### Request options
 
 - **User metadata**: When enabled, `gchat` sends a `latest_reminder` before each new user message and stores it with that message. It includes the local date, weekday, `App`, and interface language, with an empty location. Disabling the option omits all metadata from requests. Regeneration never fills in missing metadata.
-- **Web search**: `deepseek-flash` can search and read pages on the server. The UI shows tool progress and groups distinct HTTP/HTTPS citations in a collapsed panel below the reply. Later `deepseek-flash` requests replay `server_tool_calls` to retain page context.
+- **Web search**: `deepseek-flash` can search, search by image, and read pages on the server. The UI shows tool progress, groups distinct HTTP/HTTPS citations in a collapsed panel below the reply, and shows distinct image search results in a separate collapsed card grid whose cards and previews populate on expand. Later `deepseek-flash` requests replay `server_tool_calls` to retain page context.
 - **Session titles**: An untitled session takes its title from the first line of the question. With automatic titles enabled, a title returned by `deepseek-flash` on the first turn replaces this provisional title.
 
 ### Context management

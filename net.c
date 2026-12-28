@@ -681,6 +681,7 @@ update_web_progress (JsonObject *event)
   const gchar *phase = member_string (event, "type");
   JsonObject *call = member_object (event, "call");
   const gchar *type = member_string (call, "type");
+  const gchar *kind = member_string (call, "kind");
   JsonObject *action = member_object (call, "action");
   const gchar *action_type = member_string (action, "type");
   guint *count;
@@ -689,6 +690,11 @@ update_web_progress (JsonObject *event)
       g_strcmp0 (action_type, "read_link") == 0)
     {
       count = &app->reply.web_reads;
+    }
+  else if (g_strcmp0 (kind, "image_search") == 0 ||
+           g_strcmp0 (kind, "deep_image_search") == 0)
+    {
+      count = &app->reply.web_image_searches;
     }
   else if (g_strcmp0 (action_type, "search") == 0)
     {
@@ -722,6 +728,8 @@ show_reply_status (void)
   const gchar *status = "…";
   if (app->reply.web_reads > 0)
     status = _ ("Reading links…");
+  else if (app->reply.web_image_searches > 0)
+    status = _ ("Searching by image…");
   else if (app->reply.web_searches > 0)
     status = _ ("Searching the web…");
   else if (app->reply.reasoning->len > 0)

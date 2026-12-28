@@ -99,7 +99,7 @@ typedef struct
   gint64       last_frame;
   gsize        answer_shown, reasoning_shown;
   gdouble      answer_carry, reasoning_carry;
-  guint        web_searches, web_reads;
+  guint        web_searches, web_image_searches, web_reads;
   gint64       token_estimate, started;
   gdouble      thought_seconds; /* Zero until the first content token. */
 } ReplyState;

@@ -6,6 +6,7 @@
 
 #include "app-private.h"
 #include "i18n.h"
+#include "md-private.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -702,6 +703,350 @@ web_stop (void)
   g_assert_null (msg->annotations);
   g_assert_null (msg->server_tool_calls);
   g_assert_cmpuint (app->reply.web_reads, ==, 0);
+  teardown ();
+}
+
+static gint fake_fail_once;
+static gint fake_auto_fail_once;
+
+static GdkPixbuf *
+fake_image_loader (const gchar  *url,
+                   GCancellable *cancel G_GNUC_UNUSED)
+{
+  if (g_strcmp0 (url, "https://127.0.0.1:1/a.png") == 0)
+    {
+      if (g_atomic_int_compare_and_exchange (&fake_fail_once, 1, 0))
+        return NULL;
+      return gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 320, 240);
+    }
+  if (g_strcmp0 (url, "https://127.0.0.1:1/b.png") == 0)
+    return gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 180, 320);
+  if (g_strcmp0 (url, "https://127.0.0.1:1/auto.png") == 0)
+    {
+      if (g_atomic_int_compare_and_exchange (&fake_auto_fail_once, 1, 0))
+        return NULL;
+      return gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 320, 240);
+    }
+  return NULL;
+}
+
+static gboolean
+wait_timed_out (gpointer data)
+{
+  gboolean *timed_out = data;
+  *timed_out = TRUE;
+  g_main_context_wakeup (NULL);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+wait_for_thumb (GtkWidget *thumb,
+                GType      expected_type,
+                gboolean   require_sensitive)
+{
+  gboolean timed_out = FALSE;
+  guint timeout = g_timeout_add (2000, wait_timed_out, &timed_out);
+  while (!timed_out)
+    {
+      GtkWidget *child = gtk_widget_get_first_child (thumb);
+      if (child != NULL &&
+          G_TYPE_CHECK_INSTANCE_TYPE (child, expected_type) &&
+          (!require_sensitive || gtk_widget_get_sensitive (child)))
+        {
+          g_source_remove (timeout);
+          return;
+        }
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_not_reached ();
+}
+
+static void
+assert_thumb_size_fixed (GtkWidget *thumb)
+{
+  gint min_w, nat_w, min_h, nat_h;
+  gtk_widget_measure (thumb, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w,
+                      NULL, NULL);
+  gtk_widget_measure (thumb, GTK_ORIENTATION_VERTICAL, -1, &min_h, &nat_h, NULL,
+                      NULL);
+  g_assert_cmpint (min_w, ==, 120);
+  g_assert_cmpint (nat_w, ==, 120);
+  g_assert_cmpint (min_h, ==, 96);
+  g_assert_cmpint (nat_h, ==, 96);
+}
+
+static void
+web_image_search (void)
+{
+  if (!setup_ui ())
+    return;
+  g_atomic_int_set (&fake_fail_once, 1);
+  g_atomic_int_set (&fake_auto_fail_once, 1);
+  md_set_image_loader (fake_image_loader);
+  md_set_auto_load_images (FALSE);
+  begin_reply (FALSE);
+  GtkWidget *body = app->reply.body;
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"kind\":\"image_search\","
+      "\"action\":{\"type\":\"search\",\"queries\":[]}}}}]}");
+  g_assert_cmpuint (app->reply.web_image_searches, ==, 1);
+  g_assert_cmpuint (app->reply.web_searches, ==, 0);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
+                   _ ("Searching by image…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"kind\":\"search\","
+      "\"action\":{\"type\":\"search\",\"queries\":[\"cat\"]}}}}]}");
+  g_assert_cmpuint (app->reply.web_searches, ==, 1);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
+                   _ ("Searching by image…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"kind\":\"deep_search\","
+      "\"action\":{\"type\":\"open_page\","
+      "\"url\":\"https://example.com\"}}}}]}");
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
+                   _ ("Reading links…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"kind\":\"deep_search\","
+      "\"status\":\"completed\",\"action\":{\"type\":\"open_page\","
+      "\"url\":\"https://example.com\"}}}}]}");
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
+                   _ ("Searching by image…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"kind\":\"image_search\","
+      "\"status\":\"completed\","
+      "\"action\":{\"type\":\"search\",\"queries\":[]}}}}]}");
+  g_assert_cmpuint (app->reply.web_image_searches, ==, 0);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
+                   _ ("Searching the web…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
+      "\"call\":{\"type\":\"deepseek_web_search\",\"kind\":\"search\","
+      "\"status\":\"completed\","
+      "\"action\":{\"type\":\"search\",\"queries\":[\"cat\"]}}}}]}");
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_started\","
+      "\"call\":{\"type\":\"deepseek_web_search\","
+      "\"kind\":\"deep_image_search\","
+      "\"action\":{\"type\":\"search\",\"queries\":[]}}}}]}");
+  g_assert_cmpuint (app->reply.web_image_searches, ==, 1);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->reply.label)), ==,
+                   _ ("Searching by image…"));
+
+  process_sse_event (
+      "{\"choices\":[{\"server_tool_event\":{\"type\":\"call_completed\","
+      "\"call\":{\"type\":\"deepseek_web_search\","
+      "\"kind\":\"deep_image_search\",\"status\":\"completed\","
+      "\"action\":{\"type\":\"search\",\"queries\":[]}}}}]}");
+  g_assert_cmpuint (app->reply.web_image_searches, ==, 0);
+
+  process_sse_event (
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{"
+      "\"content\":\"Done\",\"server_tool_calls\":["
+      "{\"index\":0,\"calls\":["
+      "{\"kind\":\"search\",\"type\":\"deepseek_web_search\",\"sources\":["
+      "{\"url\":\"https://ignored.example/\",\"title\":\"Ignored\"}]},"
+      "{\"kind\":\"image_search\",\"type\":\"deepseek_web_search\","
+      "\"sources\":["
+      "{\"url\":\"https://example.com/a?x=1&y=2\",\"title\":\"A < B\","
+      "\"site_name\":\"Example Site\","
+      "\"image_url\":\"https://127.0.0.1:1/a.png\"},"
+      "{\"url\":\"https://example.com/a?x=1&y=2\",\"title\":\"Dup\","
+      "\"image_url\":\"https://127.0.0.1:1/a.png\"},"
+      "{\"url\":\"https://example.com/a?x=1&y=2\",\"title\":\"Second\","
+      "\"image_url\":\"https://127.0.0.1:1/b.png\"},"
+      "{\"url\":\"http://example.org/page\","
+      "\"image_url\":\"http://example.org/bad.png\"},"
+      "{\"url\":\"file:///tmp/bad\","
+      "\"image_url\":\"https://127.0.0.1:1/only-img.png\"},"
+      "{\"url\":\"file:///tmp/bad\"}]}]},"
+      "{\"index\":1,\"calls\":["
+      "{\"kind\":\"deep_image_search\",\"type\":\"deepseek_web_search\","
+      "\"sources\":[{\"url\":\"https://example.net/deep\","
+      "\"title\":\"Deep\"}]}]}]}}]}");
+  end_stream ();
+
+  GtkWidget *root = gtk_widget_get_last_child (body);
+  g_assert_true (GTK_IS_BOX (root));
+  g_assert_true (gtk_widget_has_css_class (root, "citations-box"));
+  GtkWidget *toggle = gtk_widget_get_first_child (root);
+  GtkWidget *revealer = gtk_widget_get_last_child (root);
+  GtkWidget *header = gtk_button_get_child (GTK_BUTTON (toggle));
+  GtkWidget *title = gtk_widget_get_first_child (header);
+  g_autofree gchar *expected = g_strdup_printf (_ ("Image results (%u)"), 5u);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (title)), ==, expected);
+  GtkWidget *grid = gtk_revealer_get_child (GTK_REVEALER (revealer));
+  g_assert_true (GTK_IS_FLOW_BOX (grid));
+  g_assert_true (gtk_flow_box_get_homogeneous (GTK_FLOW_BOX (grid)));
+  g_assert_cmpint (gtk_widget_get_halign (grid), ==, GTK_ALIGN_FILL);
+  g_assert_null (gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 0));
+
+  g_signal_emit_by_name (toggle, "clicked");
+  g_assert_true (gtk_revealer_get_reveal_child (GTK_REVEALER (revealer)));
+  GtkFlowBoxChild *c0 =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 0);
+  GtkFlowBoxChild *c1 =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 1);
+  GtkFlowBoxChild *c2 =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 2);
+  GtkFlowBoxChild *c3 =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 3);
+  GtkFlowBoxChild *c4 =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 4);
+  g_assert_nonnull (c4);
+  g_assert_null (gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 5));
+
+  GtkWidget *card0 = gtk_flow_box_child_get_child (c0);
+  GtkWidget *thumb0 = gtk_widget_get_first_child (card0);
+  GtkWidget *foot0 = gtk_widget_get_next_sibling (thumb0);
+  g_assert_cmpstr (
+      gtk_widget_get_tooltip_text (gtk_widget_get_first_child (thumb0)), ==,
+      "https://127.0.0.1:1/a.png");
+  g_assert_true (GTK_IS_BUTTON (foot0));
+  g_assert_cmpstr (gtk_widget_get_tooltip_text (foot0), ==,
+                   "https://example.com/a?x=1&y=2");
+  GtkWidget *meta0 = gtk_button_get_child (GTK_BUTTON (foot0));
+  GtkWidget *t0 = gtk_widget_get_first_child (meta0);
+  GtkWidget *s0 = gtk_widget_get_next_sibling (t0);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (t0)), ==, "A < B");
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (s0)), ==, "Example Site");
+
+  GtkWidget *card1 = gtk_flow_box_child_get_child (c1);
+  GtkWidget *thumb1 = gtk_widget_get_first_child (card1);
+  g_assert_cmpstr (
+      gtk_widget_get_tooltip_text (gtk_widget_get_first_child (thumb1)), ==,
+      "https://127.0.0.1:1/b.png");
+
+  GtkWidget *card2 = gtk_flow_box_child_get_child (c2);
+  GtkWidget *thumb2 = gtk_widget_get_first_child (card2);
+  g_assert_true (GTK_IS_IMAGE (gtk_widget_get_first_child (thumb2)));
+  g_assert_cmpstr (gtk_widget_get_tooltip_text (thumb2), ==,
+                   _ ("Image preview unavailable"));
+  GtkWidget *foot2 = gtk_widget_get_next_sibling (thumb2);
+  GtkWidget *t2 = gtk_widget_get_first_child (
+      gtk_button_get_child (GTK_BUTTON (foot2)));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (t2)), ==,
+                   "http://example.org/page");
+
+  GtkWidget *card3 = gtk_flow_box_child_get_child (c3);
+  GtkWidget *thumb3 = gtk_widget_get_first_child (card3);
+  g_assert_null (gtk_widget_get_next_sibling (thumb3));
+  g_assert_cmpstr (
+      gtk_widget_get_tooltip_text (gtk_widget_get_first_child (thumb3)), ==,
+      "https://127.0.0.1:1/only-img.png");
+
+  GtkWidget *card4 = gtk_flow_box_child_get_child (c4);
+  GtkWidget *thumb4 = gtk_widget_get_first_child (card4);
+  g_assert_true (GTK_IS_IMAGE (gtk_widget_get_first_child (thumb4)));
+  g_assert_null (gtk_widget_get_tooltip_text (thumb4));
+  GtkWidget *foot4 = gtk_widget_get_next_sibling (thumb4);
+  GtkWidget *meta4 = gtk_button_get_child (GTK_BUTTON (foot4));
+  g_assert_cmpstr (
+      gtk_label_get_text (GTK_LABEL (gtk_widget_get_first_child (meta4))), ==,
+      "Deep");
+  g_assert_cmpstr (
+      gtk_label_get_text (GTK_LABEL (gtk_widget_get_last_child (meta4))), ==,
+      "example.net");
+
+  g_signal_emit_by_name (toggle, "clicked");
+  g_signal_emit_by_name (toggle, "clicked");
+  g_assert_null (gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (grid), 5));
+
+  /* Manual load failure keeps a retry button; 320x240 and portrait images do
+     not change thumb or card measurements. */
+  gint card0_min_w, card0_nat_w, card0_min_h, card0_nat_h;
+  gint card1_min_w, card1_nat_w, card1_min_h, card1_nat_h;
+  gtk_widget_measure (card0, GTK_ORIENTATION_HORIZONTAL, -1, &card0_min_w,
+                      &card0_nat_w, NULL, NULL);
+  gtk_widget_measure (card0, GTK_ORIENTATION_VERTICAL, -1, &card0_min_h,
+                      &card0_nat_h, NULL, NULL);
+  gtk_widget_measure (card1, GTK_ORIENTATION_HORIZONTAL, -1, &card1_min_w,
+                      &card1_nat_w, NULL, NULL);
+  gtk_widget_measure (card1, GTK_ORIENTATION_VERTICAL, -1, &card1_min_h,
+                      &card1_nat_h, NULL, NULL);
+  assert_thumb_size_fixed (thumb0);
+  assert_thumb_size_fixed (thumb1);
+
+  GtkWidget *btn0 = gtk_widget_get_first_child (thumb0);
+  g_signal_emit_by_name (btn0, "clicked");
+  wait_for_thumb (thumb0, GTK_TYPE_BUTTON, TRUE);
+  btn0 = gtk_widget_get_first_child (thumb0);
+  g_assert_true (GTK_IS_BUTTON (btn0));
+  g_assert_true (gtk_widget_get_sensitive (btn0));
+  g_assert_cmpstr (gtk_widget_get_tooltip_text (btn0), ==,
+                   _ ("Image unavailable"));
+
+  g_signal_emit_by_name (btn0, "clicked");
+  wait_for_thumb (thumb0, GTK_TYPE_PICTURE, FALSE);
+  GtkWidget *pic0 = gtk_widget_get_first_child (thumb0);
+  g_assert_cmpint (gtk_picture_get_content_fit (GTK_PICTURE (pic0)), ==,
+                   GTK_CONTENT_FIT_SCALE_DOWN);
+  assert_thumb_size_fixed (thumb0);
+  gint after_min_w, after_nat_w, after_min_h, after_nat_h;
+  gtk_widget_measure (card0, GTK_ORIENTATION_HORIZONTAL, -1, &after_min_w,
+                      &after_nat_w, NULL, NULL);
+  gtk_widget_measure (card0, GTK_ORIENTATION_VERTICAL, -1, &after_min_h,
+                      &after_nat_h, NULL, NULL);
+  g_assert_cmpint (after_min_w, ==, card0_min_w);
+  g_assert_cmpint (after_nat_w, ==, card0_nat_w);
+  g_assert_cmpint (after_min_h, ==, card0_min_h);
+  g_assert_cmpint (after_nat_h, ==, card0_nat_h);
+
+  g_signal_emit_by_name (gtk_widget_get_first_child (thumb1), "clicked");
+  wait_for_thumb (thumb1, GTK_TYPE_PICTURE, FALSE);
+  assert_thumb_size_fixed (thumb1);
+  gtk_widget_measure (card1, GTK_ORIENTATION_HORIZONTAL, -1, &after_min_w,
+                      &after_nat_w, NULL, NULL);
+  gtk_widget_measure (card1, GTK_ORIENTATION_VERTICAL, -1, &after_min_h,
+                      &after_nat_h, NULL, NULL);
+  g_assert_cmpint (after_min_w, ==, card1_min_w);
+  g_assert_cmpint (after_nat_w, ==, card1_nat_w);
+  g_assert_cmpint (after_min_h, ==, card1_min_h);
+  g_assert_cmpint (after_nat_h, ==, card1_nat_h);
+
+  /* Auto-loaded previews stay idle until expanded, offer retry on failure, and
+     succeed through the real async loader on retry. */
+  md_set_auto_load_images (TRUE);
+  add_message ("user", "Another image");
+  begin_reply (FALSE);
+  GtkWidget *auto_body = app->reply.body;
+  process_sse_event (
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{"
+      "\"content\":\"More\",\"server_tool_calls\":["
+      "{\"index\":0,\"calls\":[{\"kind\":\"image_search\","
+      "\"type\":\"deepseek_web_search\",\"sources\":["
+      "{\"image_url\":\"https://127.0.0.1:1/auto.png\"}]}]}]}}]}");
+  end_stream ();
+  GtkWidget *auto_root = gtk_widget_get_last_child (auto_body);
+  GtkWidget *auto_toggle = gtk_widget_get_first_child (auto_root);
+  GtkWidget *auto_revealer = gtk_widget_get_last_child (auto_root);
+  GtkWidget *auto_grid = gtk_revealer_get_child (GTK_REVEALER (auto_revealer));
+  g_assert_null (gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (auto_grid), 0));
+  g_signal_emit_by_name (auto_toggle, "clicked");
+  GtkFlowBoxChild *auto_child =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (auto_grid), 0);
+  GtkWidget *auto_thumb =
+      gtk_widget_get_first_child (gtk_flow_box_child_get_child (auto_child));
+  g_assert_nonnull (g_object_get_data (G_OBJECT (auto_thumb), "image-cancel"));
+  wait_for_thumb (auto_thumb, GTK_TYPE_BUTTON, TRUE);
+  GtkWidget *retry_btn = gtk_widget_get_first_child (auto_thumb);
+  g_assert_true (GTK_IS_BUTTON (retry_btn));
+  g_assert_cmpstr (gtk_widget_get_tooltip_text (retry_btn), ==,
+                   _ ("Image unavailable"));
+  g_signal_emit_by_name (retry_btn, "clicked");
+  wait_for_thumb (auto_thumb, GTK_TYPE_PICTURE, FALSE);
+  assert_thumb_size_fixed (auto_thumb);
+  md_set_image_loader (NULL);
+  md_set_auto_load_images (FALSE);
   teardown ();
 }
 
@@ -4402,6 +4747,7 @@ main (int    argc,
   g_test_add_func ("/app/reasoning-lifecycle", reasoning_lifecycle);
   g_test_add_func ("/app/web/stream", web_stream);
   g_test_add_func ("/app/web/stop", web_stop);
+  g_test_add_func ("/app/web/image-search", web_image_search);
   g_test_add_func ("/app/web/toggle", web_toggle);
   g_test_add_func ("/app/title-generation", title_generation);
   g_test_add_func ("/app/payload-filters-reasoning", payload_filters_reasoning);

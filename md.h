@@ -7,42 +7,60 @@
 #include <gtk/gtk.h>
 
 typedef struct _MdStream MdStream;
+typedef void (*MdImageCallback) (GtkWidget  *widget,
+                                 GdkTexture *texture);
 
 /* Apply the remote image policy to subsequently rendered Markdown. */
-void      md_set_auto_load_images       (gboolean enabled);
+void       md_set_auto_load_images       (gboolean         enabled);
+gboolean   md_get_auto_load_images       (void);
+
+/* Return TRUE when url is an HTTPS URL without userinfo. */
+gboolean   md_image_url_allowed          (const gchar     *url);
+
+/* Fetch url for widget without credentials or redirects. Calls callback on
+   the main loop with a borrowed texture, or NULL on failure. */
+void       md_load_image_into            (GtkWidget       *widget,
+                                          const gchar     *url,
+                                          MdImageCallback  callback);
+
+/* Return a floating container for a remote image loaded on demand or
+   automatically according to md_set_auto_load_images (). */
+GtkWidget *md_image_widget               (const gchar     *url,
+                                          const gchar     *alt,
+                                          gboolean         fetch);
 
 /* Requeue layout when view's vertical content height actually changes. */
-void      md_watch_text_height          (GtkTextView *view);
+void       md_watch_text_height          (GtkTextView *view);
 
 /* Select the full paragraph (logical line) on triple-click in view. */
-void      md_attach_paragraph_selection (GtkTextView *view);
+void       md_attach_paragraph_selection (GtkTextView *view);
 
 /* Render Markdown into box: the body goes into one read-only text
    view, while code blocks and tables become separate widgets. */
-void      md_render                     (GtkBox      *box,
-                                         const gchar *markdown);
+void       md_render                     (GtkBox      *box,
+                                          const gchar *markdown);
 
 /* Create an incremental Markdown renderer targeting box (borrowed). */
-MdStream *md_stream_new                 (GtkBox      *box);
+MdStream  *md_stream_new                 (GtkBox      *box);
 
 /* Update box to show markdown[0..len), freezing committed blocks and updating
    only the active tail. When show_cursor is TRUE, draw a trailing caret. */
-void      md_stream_update              (MdStream    *stream,
-                                         const gchar *markdown,
-                                         gsize        len,
-                                         gboolean     show_cursor);
+void       md_stream_update              (MdStream    *stream,
+                                          const gchar *markdown,
+                                          gsize        len,
+                                          gboolean     show_cursor);
 
 /* Finalize markdown in box and consume stream. */
-void      md_stream_finish              (MdStream    *stream,
-                                         const gchar *markdown);
+void       md_stream_finish              (MdStream    *stream,
+                                          const gchar *markdown);
 
 /* Free stream state without removing rendered widgets from box. */
-void      md_stream_free                (MdStream    *stream);
+void       md_stream_free                (MdStream    *stream);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (MdStream, md_stream_free)
 
 /* Recalculate list margins after a font change without replacing widgets. */
-void      md_refresh_fonts              (GtkBox      *box);
+void       md_refresh_fonts              (GtkBox      *box);
 
 /* The app implements this to report copy results and similar notices. */
-void      app_toast                     (const gchar *msg);
+void       app_toast                     (const gchar *msg);

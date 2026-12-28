@@ -677,6 +677,430 @@ thought_state (GtkWidget *revealer)
   return g_object_get_data (G_OBJECT (revealer), "thought-state");
 }
 
+#define IMAGE_RESULT_THUMB_WIDTH  120
+#define IMAGE_RESULT_THUMB_HEIGHT 96
+
+typedef struct
+{
+  gchar    *url;
+  gchar    *title;
+  gchar    *site_name;
+  gchar    *image_url;
+  gboolean  unpreviewable_image;
+} ImageSearchResult;
+
+typedef struct
+{
+  GtkWidget *grid;
+  GPtrArray *items; /* Owned ImageSearchResult entries until expanded. */
+} ImageResultsState;
+
+static void
+image_search_result_free (gpointer data)
+{
+  ImageSearchResult *item = data;
+  g_free (item->url);
+  g_free (item->title);
+  g_free (item->site_name);
+  g_free (item->image_url);
+  g_free (item);
+}
+
+static void
+image_results_state_free (gpointer data)
+{
+  ImageResultsState *state = data;
+  g_clear_pointer (&state->items, g_ptr_array_unref);
+  g_free (state);
+}
+
+static guint
+image_result_hash (gconstpointer data)
+{
+  const ImageSearchResult *item = data;
+  return (item->url != NULL ? g_str_hash (item->url) : 0) ^
+         ((item->image_url != NULL ? g_str_hash (item->image_url) : 0) * 33u);
+}
+
+static gboolean
+image_result_equal (gconstpointer a,
+                    gconstpointer b)
+{
+  const ImageSearchResult *x = a;
+  const ImageSearchResult *y = b;
+  return g_strcmp0 (x->url, y->url) == 0 &&
+         g_strcmp0 (x->image_url, y->image_url) == 0;
+}
+
+static gchar *
+citation_host (const gchar *url)
+{
+  g_autoptr (GUri) uri = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
+  const gchar *host = uri != NULL ? g_uri_get_host (uri) : NULL;
+  if (host == NULL || *host == '\0')
+    return NULL;
+  if (g_ascii_strncasecmp (host, "www.", 4) == 0 && host[4] != '\0')
+    host += 4;
+  return g_strdup (host);
+}
+
+static void
+resolve_source_labels (const gchar  *url,
+                       const gchar  *title,
+                       const gchar  *site_name,
+                       const gchar **display_out,
+                       const gchar **source_out,
+                       gchar       **host_out)
+{
+  gboolean has_title = title != NULL && *title != '\0';
+  gboolean has_site = site_name != NULL && *site_name != '\0';
+  gchar *host = (has_title && !has_site) || (!has_title && has_site)
+                    ? citation_host (url)
+                    : NULL;
+  *display_out = has_title ? title : (has_site ? site_name : url);
+  *source_out = (has_title && has_site) ? site_name : host;
+  *host_out = host;
+}
+
+static gchar *
+source_markup (const gchar *url,
+               const gchar *title,
+               const gchar *site_name)
+{
+  const gchar *display = NULL;
+  const gchar *source = NULL;
+  g_autofree gchar *host = NULL;
+  resolve_source_labels (url, title, site_name, &display, &source, &host);
+  return source != NULL
+             ? g_markup_printf_escaped (
+                   "<a href=\"%s\">%s</a> "
+                   "<span alpha=\"55%%\" size=\"smaller\">%s</span>",
+                   url, display, source)
+             : g_markup_printf_escaped ("<a href=\"%s\">%s</a>", url, display);
+}
+
+/* Fixed-size container so remote image natural sizes never reflow the grid. */
+#define IMAGE_TYPE_THUMB (image_thumb_get_type ())
+G_DECLARE_FINAL_TYPE (ImageThumb, image_thumb, IMAGE, THUMB, GtkWidget)
+
+struct _ImageThumb
+{
+  GtkWidget parent_instance;
+};
+
+typedef struct
+{
+  GtkWidget *child;
+  gchar     *url;
+} ImageThumbPrivate;
+
+G_DEFINE_TYPE_WITH_PRIVATE (ImageThumb, image_thumb, GTK_TYPE_WIDGET)
+
+static GtkSizeRequestMode
+image_thumb_get_request_mode (GtkWidget *widget G_GNUC_UNUSED)
+{
+  return GTK_SIZE_REQUEST_CONSTANT_SIZE;
+}
+
+static void
+image_thumb_measure (GtkWidget      *widget G_GNUC_UNUSED,
+                     GtkOrientation  orientation,
+                     int             for_size G_GNUC_UNUSED,
+                     int            *minimum,
+                     int            *natural,
+                     int            *minimum_baseline,
+                     int            *natural_baseline)
+{
+  int size = orientation == GTK_ORIENTATION_HORIZONTAL
+                 ? IMAGE_RESULT_THUMB_WIDTH
+                 : IMAGE_RESULT_THUMB_HEIGHT;
+  *minimum = size;
+  *natural = size;
+  if (minimum_baseline != NULL)
+    *minimum_baseline = -1;
+  if (natural_baseline != NULL)
+    *natural_baseline = -1;
+}
+
+static void
+image_thumb_size_allocate (GtkWidget *widget,
+                           int        width,
+                           int        height,
+                           int        baseline)
+{
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (
+      IMAGE_THUMB (widget));
+  if (priv->child != NULL && gtk_widget_should_layout (priv->child))
+    gtk_widget_allocate (priv->child, width, height, baseline, NULL);
+}
+
+static void
+image_thumb_dispose (GObject *object)
+{
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (
+      IMAGE_THUMB (object));
+  g_clear_pointer (&priv->child, gtk_widget_unparent);
+  G_OBJECT_CLASS (image_thumb_parent_class)->dispose (object);
+}
+
+static void
+image_thumb_finalize (GObject *object)
+{
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (
+      IMAGE_THUMB (object));
+  g_free (priv->url);
+  G_OBJECT_CLASS (image_thumb_parent_class)->finalize (object);
+}
+
+static void
+image_thumb_class_init (ImageThumbClass *klass)
+{
+  GObjectClass *object_class = G_OBJECT_CLASS (klass);
+  GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+  object_class->dispose = image_thumb_dispose;
+  object_class->finalize = image_thumb_finalize;
+  widget_class->get_request_mode = image_thumb_get_request_mode;
+  widget_class->measure = image_thumb_measure;
+  widget_class->size_allocate = image_thumb_size_allocate;
+}
+
+static void
+image_thumb_init (ImageThumb *self)
+{
+  gtk_widget_add_css_class (GTK_WIDGET (self), "image-result-thumb");
+  gtk_widget_set_overflow (GTK_WIDGET (self), GTK_OVERFLOW_HIDDEN);
+}
+
+static void
+image_thumb_set_child (ImageThumb *self,
+                       GtkWidget  *child)
+{
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (self);
+  if (priv->child == child)
+    return;
+  g_clear_pointer (&priv->child, gtk_widget_unparent);
+  priv->child = child;
+  if (child != NULL)
+    gtk_widget_set_parent (child, GTK_WIDGET (self));
+}
+
+static GtkWidget *
+image_thumb_button_content (const gchar *icon_name,
+                            const gchar *label)
+{
+  GtkWidget *inner = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
+  gtk_widget_set_halign (inner, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (inner, GTK_ALIGN_CENTER);
+  GtkWidget *icon = gtk_image_new_from_icon_name (icon_name);
+  gtk_image_set_pixel_size (GTK_IMAGE (icon), 14);
+  GtkWidget *caption = gtk_label_new (label);
+  gtk_box_append (GTK_BOX (inner), icon);
+  gtk_box_append (GTK_BOX (inner), caption);
+  return inner;
+}
+
+static void image_result_apply_texture (GtkWidget  *widget,
+                                        GdkTexture *texture);
+
+static void
+on_load_image_result (GtkButton  *button,
+                      ImageThumb *thumb)
+{
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (thumb);
+  gtk_widget_set_sensitive (GTK_WIDGET (button), FALSE);
+  md_load_image_into (GTK_WIDGET (thumb), priv->url,
+                      image_result_apply_texture);
+}
+
+static GtkWidget *
+image_thumb_make_button (ImageThumb  *thumb,
+                         const gchar *icon_name,
+                         const gchar *label,
+                         const gchar *tooltip)
+{
+  GtkWidget *button = gtk_button_new ();
+  gtk_button_set_child (GTK_BUTTON (button),
+                        image_thumb_button_content (icon_name, label));
+  gtk_widget_set_tooltip_text (button, tooltip);
+  g_signal_connect_object (button, "clicked", G_CALLBACK (on_load_image_result),
+                           thumb, 0);
+  return button;
+}
+
+static void
+image_result_apply_texture (GtkWidget  *widget,
+                            GdkTexture *texture)
+{
+  ImageThumb *thumb = IMAGE_THUMB (widget);
+  ImageThumbPrivate *priv = image_thumb_get_instance_private (thumb);
+  if (texture != NULL)
+    {
+      GtkWidget *picture =
+          gtk_picture_new_for_paintable (GDK_PAINTABLE (texture));
+      gtk_picture_set_can_shrink (GTK_PICTURE (picture), TRUE);
+      gtk_picture_set_content_fit (GTK_PICTURE (picture),
+                                   GTK_CONTENT_FIT_SCALE_DOWN);
+      image_thumb_set_child (thumb, picture);
+      return;
+    }
+
+  if (GTK_IS_BUTTON (priv->child))
+    {
+      gtk_button_set_child (
+          GTK_BUTTON (priv->child),
+          image_thumb_button_content ("image-missing-symbolic", _ ("Retry")));
+      gtk_widget_set_tooltip_text (priv->child, _ ("Image unavailable"));
+      gtk_widget_set_sensitive (priv->child, TRUE);
+      app_toast (_ ("Image unavailable"));
+      return;
+    }
+
+  GtkWidget *button = image_thumb_make_button (thumb, "image-missing-symbolic",
+                                               _ ("Retry"),
+                                               _ ("Image unavailable"));
+  image_thumb_set_child (thumb, button);
+}
+
+static void
+on_open_source_url (GtkButton *button,
+                    gpointer   data G_GNUC_UNUSED)
+{
+  const gchar *url = g_object_get_data (G_OBJECT (button), "source-url");
+  if (url == NULL)
+    return;
+  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (button));
+  g_autoptr (GtkUriLauncher) launcher = gtk_uri_launcher_new (url);
+  gtk_uri_launcher_launch (launcher,
+                           GTK_IS_WINDOW (root) ? GTK_WINDOW (root) : NULL,
+                           NULL, NULL, NULL);
+}
+
+static GtkWidget *
+image_result_placeholder (const gchar *icon_name)
+{
+  GtkWidget *icon = gtk_image_new_from_icon_name (icon_name);
+  gtk_image_set_pixel_size (GTK_IMAGE (icon), 24);
+  gtk_widget_add_css_class (icon, "dimmed");
+  gtk_widget_set_hexpand (icon, TRUE);
+  gtk_widget_set_vexpand (icon, TRUE);
+  return icon;
+}
+
+static GtkWidget *
+image_result_card (const ImageSearchResult *item,
+                   gboolean                 show_thumb)
+{
+  GtkWidget *card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_add_css_class (card, "image-result-card");
+  gtk_widget_set_hexpand (card, TRUE);
+  gtk_widget_set_valign (card, GTK_ALIGN_FILL);
+
+  if (show_thumb)
+    {
+      ImageThumb *thumb = g_object_new (IMAGE_TYPE_THUMB, NULL);
+      gtk_widget_set_hexpand (GTK_WIDGET (thumb), TRUE);
+      ImageThumbPrivate *priv = image_thumb_get_instance_private (thumb);
+      if (item->image_url != NULL)
+        {
+          priv->url = g_strdup (item->image_url);
+          gtk_widget_set_tooltip_text (GTK_WIDGET (thumb), item->image_url);
+          if (md_get_auto_load_images ())
+            {
+              GtkWidget *placeholder =
+                  image_result_placeholder ("image-x-generic-symbolic");
+              image_thumb_set_child (thumb, placeholder);
+              md_load_image_into (GTK_WIDGET (thumb), item->image_url,
+                                  image_result_apply_texture);
+            }
+          else
+            {
+              GtkWidget *button = image_thumb_make_button (
+                  thumb, "image-x-generic-symbolic", _ ("Load image"),
+                  item->image_url);
+              image_thumb_set_child (thumb, button);
+            }
+        }
+      else
+        {
+          GtkWidget *placeholder =
+              image_result_placeholder ("image-x-generic-symbolic");
+          image_thumb_set_child (thumb, placeholder);
+          if (item->unpreviewable_image)
+            {
+              gtk_widget_set_tooltip_text (GTK_WIDGET (thumb),
+                                           _ ("Image preview unavailable"));
+            }
+        }
+      gtk_box_append (GTK_BOX (card), GTK_WIDGET (thumb));
+    }
+
+  if (item->url != NULL)
+    {
+      const gchar *display = NULL;
+      const gchar *source = NULL;
+      g_autofree gchar *host = NULL;
+      resolve_source_labels (item->url, item->title, item->site_name, &display,
+                             &source, &host);
+
+      GtkWidget *footer = gtk_button_new ();
+      gtk_widget_add_css_class (footer, "image-result-link");
+      gtk_widget_set_halign (footer, GTK_ALIGN_FILL);
+      gtk_widget_set_tooltip_text (footer, item->url);
+      g_object_set_data_full (G_OBJECT (footer), "source-url",
+                              g_strdup (item->url), g_free);
+      g_signal_connect (footer, "clicked", G_CALLBACK (on_open_source_url),
+                        NULL);
+
+      GtkWidget *meta = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+      gtk_widget_set_hexpand (meta, TRUE);
+      GtkWidget *title = gtk_label_new (display);
+      gtk_label_set_wrap (GTK_LABEL (title), TRUE);
+      gtk_label_set_wrap_mode (GTK_LABEL (title), PANGO_WRAP_WORD_CHAR);
+      gtk_label_set_lines (GTK_LABEL (title), 2);
+      gtk_label_set_ellipsize (GTK_LABEL (title), PANGO_ELLIPSIZE_END);
+      gtk_label_set_max_width_chars (GTK_LABEL (title), 12);
+      gtk_label_set_xalign (GTK_LABEL (title), 0);
+      gtk_box_append (GTK_BOX (meta), title);
+      if (source != NULL)
+        {
+          GtkWidget *sub = gtk_label_new (source);
+          gtk_label_set_ellipsize (GTK_LABEL (sub), PANGO_ELLIPSIZE_END);
+          gtk_label_set_max_width_chars (GTK_LABEL (sub), 12);
+          gtk_label_set_xalign (GTK_LABEL (sub), 0);
+          gtk_widget_add_css_class (sub, "caption");
+          gtk_widget_add_css_class (sub, "dimmed");
+          gtk_box_append (GTK_BOX (meta), sub);
+        }
+      gtk_button_set_child (GTK_BUTTON (footer), meta);
+      gtk_box_append (GTK_BOX (card), footer);
+    }
+
+  return card;
+}
+
+static void
+populate_image_results (GtkWidget *grid,
+                        GPtrArray *items)
+{
+  gboolean show_thumbs = FALSE;
+  for (guint i = 0; i < items->len; i++)
+    {
+      const ImageSearchResult *item = g_ptr_array_index (items, i);
+      if (item->image_url != NULL)
+        {
+          show_thumbs = TRUE;
+          break;
+        }
+    }
+  for (guint i = 0; i < items->len; i++)
+    {
+      const ImageSearchResult *item = g_ptr_array_index (items, i);
+      GtkWidget *card = image_result_card (item, show_thumbs);
+      gtk_flow_box_append (GTK_FLOW_BOX (grid), card);
+      gtk_widget_set_focusable (gtk_widget_get_parent (card), FALSE);
+    }
+}
+
 static void
 on_disclosure_toggle (GtkButton *button,
                       gpointer   content)
@@ -695,6 +1119,13 @@ on_disclosure_toggle (GtkButton *button,
                   state->msg->reasoning, -1);
             }
           g_clear_pointer (&state->msg, message_unref);
+        }
+      ImageResultsState *images =
+          g_object_get_data (G_OBJECT (target), "image-results-state");
+      if (images != NULL && images->items != NULL)
+        {
+          populate_image_results (images->grid, images->items);
+          g_clear_pointer (&images->items, g_ptr_array_unref);
         }
     }
   if (GTK_IS_REVEALER (target))
@@ -814,16 +1245,43 @@ citation_url_allowed (const gchar *url)
          host != NULL && *host != '\0' && g_uri_get_userinfo (uri) == NULL;
 }
 
-static gchar *
-citation_host (const gchar *url)
+static GtkWidget *
+create_disclosure (GtkBox      *body,
+                   const gchar *heading,
+                   GtkWidget   *content,
+                   GtkWidget  **revealer_out)
 {
-  g_autoptr (GUri) uri = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
-  const gchar *host = uri != NULL ? g_uri_get_host (uri) : NULL;
-  if (host == NULL || *host == '\0')
-    return NULL;
-  if (g_ascii_strncasecmp (host, "www.", 4) == 0 && host[4] != '\0')
-    host += 4;
-  return g_strdup (host);
+  GtkWidget *root = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_add_css_class (root, "citations-box");
+
+  GtkWidget *toggle = gtk_button_new ();
+  gtk_widget_set_halign (toggle, GTK_ALIGN_START);
+  gtk_widget_add_css_class (toggle, "disclosure-toggle");
+  GtkWidget *header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  GtkWidget *title = gtk_label_new (heading);
+  gtk_widget_add_css_class (title, "caption");
+  gtk_widget_add_css_class (title, "dimmed");
+  GtkWidget *chevron = gtk_image_new_from_icon_name ("pan-end-symbolic");
+  gtk_image_set_pixel_size (GTK_IMAGE (chevron), 13);
+  gtk_widget_add_css_class (chevron, "dimmed");
+  gtk_box_append (GTK_BOX (header), title);
+  gtk_box_append (GTK_BOX (header), chevron);
+  gtk_button_set_child (GTK_BUTTON (toggle), header);
+  gtk_box_append (GTK_BOX (root), toggle);
+
+  GtkWidget *revealer = gtk_revealer_new ();
+  gtk_revealer_set_transition_type (GTK_REVEALER (revealer),
+                                    GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+  gtk_revealer_set_transition_duration (GTK_REVEALER (revealer), 180);
+  gtk_revealer_set_reveal_child (GTK_REVEALER (revealer), FALSE);
+  gtk_revealer_set_child (GTK_REVEALER (revealer), content);
+  gtk_box_append (GTK_BOX (root), revealer);
+
+  bind_disclosure (toggle, chevron, revealer);
+  gtk_box_append (body, root);
+  if (revealer_out != NULL)
+    *revealer_out = revealer;
+  return root;
 }
 
 static void
@@ -858,46 +1316,11 @@ render_citations (GtkBox        *body,
           continue;
         }
       const gchar *title = member_string (citation, "title");
-      gboolean has_title = title != NULL && *title != '\0';
-      g_autofree gchar *host = has_title ? citation_host (url) : NULL;
-      gchar *markup =
-          host != NULL
-              ? g_markup_printf_escaped (
-                    "<a href=\"%s\">%s</a> "
-                    "<span alpha=\"55%%\" size=\"smaller\">%s</span>",
-                    url, title, host)
-              : g_markup_printf_escaped ("<a href=\"%s\">%s</a>", url,
-                                         has_title ? title : url);
-      g_ptr_array_add (items, markup);
+      g_ptr_array_add (items, source_markup (url, title, NULL));
     }
 
   if (items->len == 0)
     return;
-
-  GtkWidget *root = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
-  gtk_widget_add_css_class (root, "citations-box");
-
-  GtkWidget *toggle = gtk_button_new ();
-  gtk_widget_set_halign (toggle, GTK_ALIGN_START);
-  gtk_widget_add_css_class (toggle, "disclosure-toggle");
-  GtkWidget *header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
-  g_autofree gchar *heading = g_strdup_printf (_ ("Sources (%u)"), items->len);
-  GtkWidget *title = gtk_label_new (heading);
-  gtk_widget_add_css_class (title, "caption");
-  gtk_widget_add_css_class (title, "dimmed");
-  GtkWidget *chevron = gtk_image_new_from_icon_name ("pan-end-symbolic");
-  gtk_image_set_pixel_size (GTK_IMAGE (chevron), 13);
-  gtk_widget_add_css_class (chevron, "dimmed");
-  gtk_box_append (GTK_BOX (header), title);
-  gtk_box_append (GTK_BOX (header), chevron);
-  gtk_button_set_child (GTK_BUTTON (toggle), header);
-  gtk_box_append (GTK_BOX (root), toggle);
-
-  GtkWidget *revealer = gtk_revealer_new ();
-  gtk_revealer_set_transition_type (GTK_REVEALER (revealer),
-                                    GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
-  gtk_revealer_set_transition_duration (GTK_REVEALER (revealer), 180);
-  gtk_revealer_set_reveal_child (GTK_REVEALER (revealer), FALSE);
 
   GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
   gtk_widget_set_margin_top (content, 4);
@@ -921,11 +1344,110 @@ render_citations (GtkBox        *body,
       gtk_box_append (GTK_BOX (list), label);
     }
   gtk_box_append (GTK_BOX (content), list);
-  gtk_revealer_set_child (GTK_REVEALER (revealer), content);
-  gtk_box_append (GTK_BOX (root), revealer);
 
-  bind_disclosure (toggle, chevron, revealer);
-  gtk_box_append (body, root);
+  g_autofree gchar *heading = g_strdup_printf (_ ("Sources (%u)"), items->len);
+  create_disclosure (body, heading, content, NULL);
+}
+
+/* Defer card creation so auto-loaded previews stay idle until expanded. */
+static void
+render_image_search_results (GtkBox        *body,
+                             const Message *msg)
+{
+  if (msg->server_tool_calls == NULL)
+    return;
+  g_autoptr (JsonParser) parser = json_parser_new ();
+  if (!json_parser_load_from_data (parser, msg->server_tool_calls, -1, NULL))
+    return;
+  JsonNode *root_node = json_parser_get_root (parser);
+  if (root_node == NULL || !JSON_NODE_HOLDS_ARRAY (root_node))
+    return;
+  JsonArray *steps = json_node_get_array (root_node);
+
+  g_autoptr (GPtrArray) items =
+      g_ptr_array_new_with_free_func (image_search_result_free);
+  g_autoptr (GHashTable) seen =
+      g_hash_table_new (image_result_hash, image_result_equal);
+  for (guint i = 0; i < json_array_get_length (steps); i++)
+    {
+      JsonNode *step_node = json_array_get_element (steps, i);
+      if (!JSON_NODE_HOLDS_OBJECT (step_node))
+        continue;
+      JsonArray *calls =
+          member_array (json_node_get_object (step_node), "calls");
+      if (calls == NULL)
+        continue;
+      for (guint j = 0; j < json_array_get_length (calls); j++)
+        {
+          JsonNode *call_node = json_array_get_element (calls, j);
+          if (!JSON_NODE_HOLDS_OBJECT (call_node))
+            continue;
+          JsonObject *call = json_node_get_object (call_node);
+          const gchar *kind = member_string (call, "kind");
+          if (g_strcmp0 (kind, "image_search") != 0 &&
+              g_strcmp0 (kind, "deep_image_search") != 0)
+            {
+              continue;
+            }
+          JsonArray *sources = member_array (call, "sources");
+          if (sources == NULL)
+            continue;
+          for (guint k = 0; k < json_array_get_length (sources); k++)
+            {
+              JsonNode *source_node = json_array_get_element (sources, k);
+              if (!JSON_NODE_HOLDS_OBJECT (source_node))
+                continue;
+              JsonObject *source = json_node_get_object (source_node);
+              const gchar *url = member_string (source, "url");
+              const gchar *image_url = member_string (source, "image_url");
+              gboolean valid_url = citation_url_allowed (url);
+              gboolean has_image = image_url != NULL && *image_url != '\0';
+              gboolean valid_image =
+                  has_image && md_image_url_allowed (image_url);
+              if (!valid_url && !valid_image)
+                continue;
+              ImageSearchResult key = {
+                .url = valid_url ? (gchar *) url : NULL,
+                .image_url = valid_image ? (gchar *) image_url : NULL,
+              };
+              if (g_hash_table_contains (seen, &key))
+                continue;
+              ImageSearchResult *item = g_new0 (ImageSearchResult, 1);
+              item->url = valid_url ? g_strdup (url) : NULL;
+              item->title = g_strdup (member_string (source, "title"));
+              item->site_name = g_strdup (member_string (source, "site_name"));
+              item->image_url = valid_image ? g_strdup (image_url) : NULL;
+              item->unpreviewable_image = has_image && !valid_image;
+              g_hash_table_add (seen, item);
+              g_ptr_array_add (items, item);
+            }
+        }
+    }
+
+  if (items->len == 0)
+    return;
+
+  GtkWidget *grid = gtk_flow_box_new ();
+  gtk_widget_add_css_class (grid, "image-results-grid");
+  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (grid), GTK_SELECTION_NONE);
+  gtk_flow_box_set_activate_on_single_click (GTK_FLOW_BOX (grid), FALSE);
+  gtk_flow_box_set_homogeneous (GTK_FLOW_BOX (grid), TRUE);
+  gtk_flow_box_set_column_spacing (GTK_FLOW_BOX (grid), 8);
+  gtk_flow_box_set_row_spacing (GTK_FLOW_BOX (grid), 8);
+  gtk_flow_box_set_min_children_per_line (GTK_FLOW_BOX (grid), 1);
+  gtk_flow_box_set_max_children_per_line (GTK_FLOW_BOX (grid), 4);
+  gtk_widget_set_hexpand (grid, TRUE);
+  gtk_widget_set_halign (grid, GTK_ALIGN_FILL);
+
+  g_autofree gchar *heading =
+      g_strdup_printf (_ ("Image results (%u)"), items->len);
+  GtkWidget *revealer = NULL;
+  create_disclosure (body, heading, grid, &revealer);
+  ImageResultsState *state = g_new0 (ImageResultsState, 1);
+  state->grid = grid;
+  state->items = g_steal_pointer (&items);
+  g_object_set_data_full (G_OBJECT (revealer), "image-results-state", state,
+                          image_results_state_free);
 }
 
 static void
@@ -1316,6 +1838,7 @@ finish_message_bubble (GtkWidget *bubble,
   if (msg->role == MESSAGE_ROLE_ASSISTANT)
     {
       render_citations (GTK_BOX (state->body), msg);
+      render_image_search_results (GTK_BOX (state->body), msg);
       render_reply_notice (GTK_BOX (state->body), msg);
     }
 

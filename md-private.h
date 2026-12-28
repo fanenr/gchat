@@ -15,10 +15,11 @@
 
 typedef struct
 {
-  GWeakRef      widget;
-  gchar        *url;
-  GCancellable *cancel;
-  guint         timeout;
+  GWeakRef         widget;
+  gchar           *url;
+  GCancellable    *cancel;
+  guint            timeout;
+  MdImageCallback  callback;
 } ImageRequest;
 
 typedef struct
@@ -147,15 +148,16 @@ GtkWidget         *md_code_card                (const gchar      *lang,
 GtkWidget         *md_take_reusable_code_card  (GPtrArray        *pool,
                                                 const gchar      *lang);
 
-/* Remote images (md-widgets.c). */
-gboolean           md_image_url_allowed        (const gchar      *url);
+/* Remote images (md-widgets.c).
+   Called on a worker thread. Returns an owned GdkPixbuf reference, or NULL on
+   failure. Passing NULL to md_set_image_loader () restores the default. */
+typedef GdkPixbuf *(*MdImageLoader)            (const gchar      *url,
+                                                GCancellable     *cancel);
+
+void               md_set_image_loader         (MdImageLoader     loader);
 gboolean           md_image_timed_out          (gpointer          data);
 void               md_start_image_request      (GtkWidget        *box,
                                                 const gchar      *url);
-/* Return a floating image container widget. */
-GtkWidget         *md_image_widget             (const gchar      *url,
-                                                const gchar      *alt,
-                                                gboolean          fetch);
 
 /* Table cards (md-widgets.c). */
 void               md_table_cell_state_free    (gpointer          data);
