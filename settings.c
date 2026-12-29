@@ -494,6 +494,20 @@ refresh_dark_css (void)
 
                        ".input-frame {"
                        " background: alpha(@window_fg_color, .075); }"
+
+                       ".usage-hit {"
+                       " color: #3db884; background-color: #3db884; }"
+
+                       ".usage-miss {"
+                       " color: #589df0; background-color: #589df0; }"
+
+                       ".usage-out {"
+                       " color: #9a88e0; background-color: #9a88e0; }"
+
+                       ".usage-reason {"
+                       " color: #e3a23c; background-color: #e3a23c; }"
+
+                       ".usage-model-bar { color: #589df0; }"
                      : "");
 }
 
@@ -539,10 +553,19 @@ static const Choice THEMES[] = { { "system", N_ ("System default") },
 const Choice LANGUAGES[3] = { { "system", N_ ("System language") },
                               { "en", "English" },
                               { "zh_CN", "简体中文" } };
-static const Choice USAGE_RANGES[] = { { "all", N_ ("All time") },
-                                       { "today", N_ ("Today") },
-                                       { "7d", N_ ("Last 7 days") },
-                                       { "30d", N_ ("Last 30 days") } };
+typedef struct
+{
+  const gchar *value;
+  const gchar *label;
+  const gchar *tooltip;
+} RangeChoice;
+
+static const RangeChoice USAGE_RANGES[] = {
+  { "all", N_ ("All"), N_ ("All time") },
+  { "today", N_ ("Today"), N_ ("Today") },
+  { "7d", N_ ("7d"), N_ ("Last 7 days") },
+  { "30d", N_ ("30d"), N_ ("Last 30 days") },
+};
 
 void
 apply_theme (const gchar *name)
@@ -826,6 +849,36 @@ usage_range_since (const gchar *range,
   return unix_sec > 0 ? unix_sec * 1000 : 0;
 }
 
+static void
+balance_info_free (gpointer data)
+{
+  BalanceInfo *info = data;
+  g_free (info->currency);
+  g_free (info->total);
+  g_free (info->topped_up);
+  g_free (info->granted);
+  g_free (info);
+}
+
+void
+balance_data_free (BalanceData *data)
+{
+  if (data == NULL)
+    return;
+  g_clear_pointer (&data->items, g_ptr_array_unref);
+  g_free (data);
+}
+
+static gboolean
+balance_amount_nonzero (const gchar *amount)
+{
+  if (amount == NULL || !*amount)
+    return FALSE;
+  gchar *end = NULL;
+  gdouble value = g_ascii_strtod (amount, &end);
+  return end != amount && *end == '\0' ? value != 0.0 : TRUE;
+}
+
 static gchar *
 format_currency_amount (const gchar *currency,
                         const gchar *amount)
@@ -837,15 +890,15 @@ format_currency_amount (const gchar *currency,
   return g_strdup_printf ("%s %s", amount, currency);
 }
 
-/* Return an owned formatted balance summary, or NULL on invalid payload. */
-gchar *
-parse_balance_response (GBytes *bytes)
+/* Return owned parsed balance details, or NULL on invalid payload. */
+BalanceData *
+parse_balance_data (GBytes *bytes)
 {
   gsize len;
-  const gchar *data = g_bytes_get_data (bytes, &len);
-  if (len == 0 || len > BALANCE_MAX_BYTES || memchr (data, '\0', len) != NULL)
+  const gchar *raw = g_bytes_get_data (bytes, &len);
+  if (len == 0 || len > BALANCE_MAX_BYTES || memchr (raw, '\0', len) != NULL)
     return NULL;
-  g_autoptr (JsonObject) root = parse_response (data, len);
+  g_autoptr (JsonObject) root = parse_response (raw, len);
   if (root == NULL)
     return NULL;
   JsonNode *avail_node = json_object_get_member (root, "is_available");
@@ -854,50 +907,144 @@ parse_balance_response (GBytes *bytes)
     {
       return NULL;
     }
-  gboolean available = json_node_get_boolean (avail_node);
   JsonArray *infos = member_array (root, "balance_infos");
   if (infos == NULL)
     return NULL;
 
-  g_autoptr (GString) out = g_string_new (NULL);
+  g_autoptr (BalanceData) data = g_new0 (BalanceData, 1);
+  data->available = json_node_get_boolean (avail_node);
+  data->items = g_ptr_array_new_with_free_func (balance_info_free);
+
   guint count = json_array_get_length (infos);
   for (guint i = 0; i < count; i++)
     {
       JsonNode *item = json_array_get_element (infos, i);
       if (!JSON_NODE_HOLDS_OBJECT (item))
         return NULL;
-      JsonObject *info = json_node_get_object (item);
-      const gchar *currency = member_string (info, "currency");
-      const gchar *total = member_string (info, "total_balance");
+      JsonObject *obj = json_node_get_object (item);
+      const gchar *currency = member_string (obj, "currency");
+      const gchar *total = member_string (obj, "total_balance");
       if (currency == NULL || !*currency || total == NULL || !*total)
         return NULL;
-      const gchar *topped = member_string (info, "topped_up_balance");
-      const gchar *granted = member_string (info, "granted_balance");
-      if (out->len > 0)
-        g_string_append (out, " · ");
-      g_autofree gchar *total_fmt = format_currency_amount (currency, total);
+      const gchar *topped = member_string (obj, "topped_up_balance");
+      const gchar *granted = member_string (obj, "granted_balance");
+      BalanceInfo *info = g_new0 (BalanceInfo, 1);
+      info->currency = g_strdup (currency);
+      info->total = g_strdup (total);
       if (topped != NULL && *topped && granted != NULL && *granted)
         {
-          g_autofree gchar *top_fmt = format_currency_amount (currency, topped);
-          g_autofree gchar *grant_fmt =
-              format_currency_amount (currency, granted);
-          g_string_append_printf (out, _ ("%s (Topped up %s · Granted %s)"),
-                                  total_fmt, top_fmt, grant_fmt);
+          info->topped_up = g_strdup (topped);
+          info->granted = g_strdup (granted);
         }
-      else
+      info->non_zero = balance_amount_nonzero (total);
+      g_ptr_array_add (data->items, info);
+    }
+  return g_steal_pointer (&data);
+}
+
+static void
+set_balance_status (UsagePageState *page,
+                    const gchar    *message,
+                    gboolean        is_error)
+{
+  gtk_flow_box_remove_all (GTK_FLOW_BOX (page->balance_items));
+  gtk_widget_set_visible (page->balance_items, FALSE);
+  gtk_widget_set_visible (page->balance_badge, FALSE);
+  gtk_label_set_text (GTK_LABEL (page->balance_status), message);
+  if (is_error)
+    {
+      gtk_widget_remove_css_class (page->balance_status, "dimmed");
+      gtk_widget_add_css_class (page->balance_status, "error");
+    }
+  else
+    {
+      gtk_widget_remove_css_class (page->balance_status, "error");
+      gtk_widget_add_css_class (page->balance_status, "dimmed");
+    }
+  gtk_widget_set_visible (page->balance_status, TRUE);
+}
+
+void
+render_balance_data (UsagePageState    *page,
+                     const BalanceData *data)
+{
+  gtk_flow_box_remove_all (GTK_FLOW_BOX (page->balance_items));
+  gtk_widget_set_visible (page->balance_badge, !data->available);
+  if (data->items->len == 0)
+    {
+      gtk_label_set_text (GTK_LABEL (page->balance_status),
+                          _ ("No balance data"));
+      gtk_widget_remove_css_class (page->balance_status, "error");
+      gtk_widget_add_css_class (page->balance_status, "dimmed");
+      gtk_widget_set_visible (page->balance_status, TRUE);
+      gtk_widget_set_visible (page->balance_items, FALSE);
+      return;
+    }
+
+  gtk_widget_set_visible (page->balance_status, FALSE);
+  gtk_widget_set_visible (page->balance_items, TRUE);
+
+  gboolean has_nonzero = FALSE;
+  for (guint i = 0; i < data->items->len; i++)
+    {
+      const BalanceInfo *info = g_ptr_array_index (data->items, i);
+      if (info->non_zero)
         {
-          g_string_append (out, total_fmt);
+          has_nonzero = TRUE;
+          break;
         }
     }
 
-  if (out->len == 0)
-    g_string_append (out, _ ("No balance data"));
-  if (!available)
+  /* Place non-zero balances first while preserving API order in each group. */
+  for (guint pass = 0; pass < 2; pass++)
     {
-      g_string_append (out, " · ");
-      g_string_append (out, _ ("Unavailable"));
+      gboolean want_nonzero = pass == 0;
+      for (guint i = 0; i < data->items->len; i++)
+        {
+          const BalanceInfo *info = g_ptr_array_index (data->items, i);
+          if (info->non_zero != want_nonzero)
+            continue;
+          GtkWidget *col = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
+          gtk_widget_set_valign (col, GTK_ALIGN_START);
+          gtk_widget_set_halign (col, GTK_ALIGN_START);
+
+          g_autofree gchar *total_fmt =
+              format_currency_amount (info->currency, info->total);
+          GtkWidget *amount = gtk_label_new (total_fmt);
+          gtk_label_set_xalign (GTK_LABEL (amount), 0);
+          gtk_label_set_wrap (GTK_LABEL (amount), TRUE);
+          gtk_label_set_wrap_mode (GTK_LABEL (amount), PANGO_WRAP_WORD_CHAR);
+          gtk_widget_add_css_class (amount, "usage-balance-amount");
+          gtk_widget_add_css_class (amount, "numeric");
+          if (has_nonzero && !info->non_zero)
+            gtk_widget_add_css_class (amount, "zero");
+          gtk_box_append (GTK_BOX (col), amount);
+
+          if (info->topped_up != NULL && info->granted != NULL)
+            {
+              g_autofree gchar *top_fmt =
+                  format_currency_amount (info->currency, info->topped_up);
+              g_autofree gchar *grant_fmt =
+                  format_currency_amount (info->currency, info->granted);
+              g_autofree gchar *detail = g_strdup_printf (
+                  _ ("Topped up %s · Granted %s"), top_fmt, grant_fmt);
+              GtkWidget *sub = gtk_label_new (detail);
+              gtk_label_set_xalign (GTK_LABEL (sub), 0);
+              gtk_label_set_wrap (GTK_LABEL (sub), TRUE);
+              gtk_label_set_wrap_mode (GTK_LABEL (sub), PANGO_WRAP_WORD_CHAR);
+              gtk_widget_add_css_class (sub, "caption");
+              gtk_widget_add_css_class (sub, "dimmed");
+              gtk_widget_add_css_class (sub, "numeric");
+              gtk_box_append (GTK_BOX (col), sub);
+            }
+
+          GtkWidget *child = gtk_flow_box_child_new ();
+          gtk_widget_set_can_focus (child, FALSE);
+          gtk_widget_set_focusable (child, FALSE);
+          gtk_flow_box_child_set_child (GTK_FLOW_BOX_CHILD (child), col);
+          gtk_flow_box_append (GTK_FLOW_BOX (page->balance_items), child);
+        }
     }
-  return g_string_free (g_steal_pointer (&out), FALSE);
 }
 
 static void
@@ -918,10 +1065,10 @@ reset_balance_state (UsagePageState *page)
   cancel_balance (page);
   page->balance_loaded = FALSE;
   set_balance_loading (page, FALSE);
-  adw_action_row_set_subtitle (
-      page->balance_row,
-      app->api_key != NULL ? _ ("Click refresh to check")
-                           : _ ("API key not configured"));
+  set_balance_status (page,
+                      app->api_key != NULL ? _ ("Click refresh to check")
+                                           : _ ("API key not configured"),
+                      FALSE);
 }
 
 static void
@@ -947,15 +1094,15 @@ balance_done (GObject      *source,
     {
       if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE))
         {
-          adw_action_row_set_subtitle (
-              page->balance_row,
-              _ ("Failed to check balance: invalid response"));
+          set_balance_status (page,
+                              _ ("Failed to check balance: invalid response"),
+                              TRUE);
           return;
         }
       g_autofree gchar *msg = g_strdup_printf (
           _ ("Failed to check balance: %s"),
           error != NULL ? error->message : _ ("Request failed"));
-      adw_action_row_set_subtitle (page->balance_row, msg);
+      set_balance_status (page, msg, TRUE);
       return;
     }
   guint status = soup_message_get_status (request->message);
@@ -965,19 +1112,19 @@ balance_done (GObject      *source,
       g_autofree gchar *msg = g_strdup_printf (
           _ ("Failed to check balance: HTTP %u %s"), status,
           phrase != NULL ? phrase : "");
-      adw_action_row_set_subtitle (page->balance_row, msg);
+      set_balance_status (page, msg, TRUE);
       return;
     }
-  g_autofree gchar *summary = parse_balance_response (bytes);
-  if (summary == NULL)
+  g_autoptr (BalanceData) parsed = parse_balance_data (bytes);
+  if (parsed == NULL)
     {
-      adw_action_row_set_subtitle (
-          page->balance_row,
-          _ ("Failed to check balance: invalid response"));
+      set_balance_status (page,
+                          _ ("Failed to check balance: invalid response"),
+                          TRUE);
       return;
     }
   page->balance_loaded = TRUE;
-  adw_action_row_set_subtitle (page->balance_row, summary);
+  render_balance_data (page, parsed);
 }
 
 void
@@ -986,8 +1133,7 @@ fetch_balance_url (UsagePageState *page,
 {
   if (app == NULL || app->api_key == NULL)
     {
-      adw_action_row_set_subtitle (page->balance_row,
-                                   _ ("API key not configured"));
+      set_balance_status (page, _ ("API key not configured"), FALSE);
       return;
     }
   if (app->session == NULL)
@@ -1007,7 +1153,7 @@ fetch_balance_url (UsagePageState *page,
   page->balance_cancel = g_object_ref (request->cancel);
 
   set_balance_loading (page, TRUE);
-  adw_action_row_set_subtitle (page->balance_row, _ ("Checking balance…"));
+  set_balance_status (page, _ ("Checking balance…"), FALSE);
   SoupMessage *message = request->message;
   GCancellable *cancel = request->cancel;
   soup_send_bounded_async (app->session, message, BALANCE_MAX_BYTES, cancel,
@@ -1015,11 +1161,272 @@ fetch_balance_url (UsagePageState *page,
 }
 
 static void
+cairo_rounded_pill (cairo_t *cr,
+                    gdouble  x,
+                    gdouble  y,
+                    gdouble  width,
+                    gdouble  height,
+                    gdouble  radius)
+{
+  if (width <= 0 || height <= 0)
+    return;
+  gdouble r = MIN (radius, MIN (width, height) / 2.0);
+  cairo_new_sub_path (cr);
+  cairo_arc (cr, x + width - r, y + r, r, -G_PI / 2, 0);
+  cairo_arc (cr, x + width - r, y + height - r, r, 0, G_PI / 2);
+  cairo_arc (cr, x + r, y + height - r, r, G_PI / 2, G_PI);
+  cairo_arc (cr, x + r, y + r, r, G_PI, 3 * G_PI / 2);
+  cairo_close_path (cr);
+}
+
+static void
+draw_usage_comp_bar (GtkDrawingArea *area,
+                     cairo_t        *cr,
+                     int             width,
+                     int             height,
+                     gpointer        data)
+{
+  UsagePageState *page = data;
+  if (width <= 0 || height <= 0)
+    return;
+
+  GdkRGBA fg;
+  gtk_widget_get_color (GTK_WIDGET (area), &fg);
+  cairo_rounded_pill (cr, 0, 0, width, height, height / 2.0);
+  cairo_set_source_rgba (cr, fg.red, fg.green, fg.blue, fg.alpha * 0.08);
+  cairo_fill (cr);
+
+  gint64 values[4] = { page->comp_hit, page->comp_miss, page->comp_out,
+                       page->comp_reason };
+  GtkWidget *swatches[4] = { page->usage_swatch_hit, page->usage_swatch_miss,
+                             page->usage_swatch_out,
+                             page->usage_swatch_reason };
+  gint64 total = 0;
+  guint non_zero = 0;
+  for (guint i = 0; i < 4; i++)
+    {
+      if (values[i] > 0)
+        {
+          total += values[i];
+          non_zero++;
+        }
+    }
+  if (total <= 0)
+    return;
+
+  const gdouble gap = 2.0;
+  gdouble avail = width - gap * (non_zero - 1);
+  if (avail <= 0)
+    return;
+
+  gdouble widths[4] = { 0 };
+  for (guint i = 0; i < 4; i++)
+    {
+      if (values[i] > 0)
+        widths[i] = avail * ((gdouble) values[i] / (gdouble) total);
+    }
+
+  /* Keep tiny non-zero slices visible while preserving total bar width. */
+  const gdouble min_seg = 4.0;
+  if (avail >= min_seg * non_zero)
+    {
+      gdouble deficit = 0.0;
+      gdouble spare = 0.0;
+      for (guint i = 0; i < 4; i++)
+        {
+          if (values[i] <= 0)
+            continue;
+          if (widths[i] < min_seg)
+            {
+              deficit += min_seg - widths[i];
+              widths[i] = min_seg;
+            }
+          else
+            {
+              spare += widths[i] - min_seg;
+            }
+        }
+      if (deficit > 0 && spare > 0)
+        {
+          for (guint i = 0; i < 4; i++)
+            {
+              if (values[i] > 0 && widths[i] > min_seg)
+                widths[i] -= deficit * ((widths[i] - min_seg) / spare);
+            }
+        }
+    }
+
+  cairo_save (cr);
+  cairo_rounded_pill (cr, 0, 0, width, height, height / 2.0);
+  cairo_clip (cr);
+
+  gdouble x = 0.0;
+  for (guint i = 0; i < 4; i++)
+    {
+      if (values[i] <= 0)
+        continue;
+      GdkRGBA seg_color;
+      gtk_widget_get_color (swatches[i], &seg_color);
+      gdk_cairo_set_source_rgba (cr, &seg_color);
+      cairo_rectangle (cr, x, 0, widths[i], height);
+      cairo_fill (cr);
+      x += widths[i] + gap;
+    }
+  cairo_restore (cr);
+}
+
+static void
+draw_model_share_bar (GtkDrawingArea *area,
+                      cairo_t        *cr,
+                      int             width,
+                      int             height,
+                      gpointer        data)
+{
+  if (width <= 0 || height <= 0)
+    return;
+  gdouble fraction = *(const gdouble *) data;
+
+  GdkRGBA fg;
+  gtk_widget_get_color (gtk_widget_get_parent (GTK_WIDGET (area)), &fg);
+  cairo_rounded_pill (cr, 0, 0, width, height, height / 2.0);
+  cairo_set_source_rgba (cr, fg.red, fg.green, fg.blue, fg.alpha * 0.08);
+  cairo_fill (cr);
+
+  if (fraction <= 0.0)
+    return;
+  gdouble fill_w = CLAMP (width * fraction, 4.0, (gdouble) width);
+  GdkRGBA accent;
+  gtk_widget_get_color (GTK_WIDGET (area), &accent);
+  cairo_rounded_pill (cr, 0, 0, fill_w, height, height / 2.0);
+  gdk_cairo_set_source_rgba (cr, &accent);
+  cairo_fill (cr);
+}
+
+static void
+add_model_metric (GtkFlowBox  *metrics,
+                  const gchar *label_text,
+                  const gchar *value_text)
+{
+  GtkWidget *pair = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_set_can_focus (pair, FALSE);
+  gtk_widget_set_can_target (pair, FALSE);
+
+  GtkWidget *label = gtk_label_new (label_text);
+  gtk_widget_add_css_class (label, "usage-metric-label");
+  gtk_box_append (GTK_BOX (pair), label);
+
+  GtkWidget *value = gtk_label_new (value_text);
+  gtk_widget_add_css_class (value, "usage-metric-value");
+  gtk_widget_add_css_class (value, "numeric");
+  gtk_box_append (GTK_BOX (pair), value);
+
+  GtkWidget *child = gtk_flow_box_child_new ();
+  gtk_widget_set_can_focus (child, FALSE);
+  gtk_widget_set_focusable (child, FALSE);
+  gtk_flow_box_child_set_child (GTK_FLOW_BOX_CHILD (child), pair);
+  gtk_flow_box_append (metrics, child);
+}
+
+static GtkWidget *
+build_model_usage_row (const ModelUsage *entry,
+                       gint64            grand_total)
+{
+  const UsageSummary *m = &entry->totals;
+  gint64 m_total = m->prompt_tokens + m->completion_tokens;
+
+  GtkWidget *row = gtk_list_box_row_new ();
+  gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), FALSE);
+  gtk_list_box_row_set_selectable (GTK_LIST_BOX_ROW (row), FALSE);
+  gtk_widget_set_focusable (row, FALSE);
+
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
+  gtk_widget_add_css_class (box, "usage-model-row");
+
+  GtkWidget *top = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
+  GtkWidget *name = gtk_label_new (model_display_name (entry->model));
+  gtk_label_set_xalign (GTK_LABEL (name), 0);
+  gtk_label_set_ellipsize (GTK_LABEL (name), PANGO_ELLIPSIZE_END);
+  gtk_widget_set_hexpand (name, TRUE);
+  gtk_widget_add_css_class (name, "heading");
+  gtk_box_append (GTK_BOX (top), name);
+
+  GtkWidget *right = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_valign (right, GTK_ALIGN_CENTER);
+
+  g_autofree gchar *m_total_str = format_int64_grouped (m_total);
+  GtkWidget *total_label = gtk_label_new (m_total_str);
+  gtk_widget_add_css_class (total_label, "usage-model-total");
+  gtk_widget_add_css_class (total_label, "numeric");
+  gtk_box_append (GTK_BOX (right), total_label);
+
+  if (grand_total > 0)
+    {
+      g_autofree gchar *share_str =
+          g_strdup_printf ("%u%%", usage_percent (m_total, grand_total));
+      GtkWidget *badge = gtk_label_new (share_str);
+      gtk_widget_add_css_class (badge, "usage-share-badge");
+      gtk_widget_add_css_class (badge, "numeric");
+      gtk_box_append (GTK_BOX (right), badge);
+    }
+  gtk_box_append (GTK_BOX (top), right);
+  gtk_box_append (GTK_BOX (box), top);
+
+  gdouble *fraction = g_new0 (gdouble, 1);
+  if (grand_total > 0 && m_total > 0)
+    *fraction = (gdouble) m_total / (gdouble) grand_total;
+  GtkWidget *bar = gtk_drawing_area_new ();
+  gtk_drawing_area_set_content_height (GTK_DRAWING_AREA (bar), 5);
+  gtk_widget_set_hexpand (bar, TRUE);
+  gtk_widget_set_can_focus (bar, FALSE);
+  gtk_widget_set_can_target (bar, FALSE);
+  gtk_widget_add_css_class (bar, "usage-model-bar");
+  gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (bar), draw_model_share_bar,
+                                  fraction, g_free);
+  gtk_box_append (GTK_BOX (box), bar);
+
+  GtkWidget *metrics = gtk_flow_box_new ();
+  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (metrics), GTK_SELECTION_NONE);
+  gtk_flow_box_set_min_children_per_line (GTK_FLOW_BOX (metrics), 1);
+  gtk_flow_box_set_max_children_per_line (GTK_FLOW_BOX (metrics), 5);
+  gtk_flow_box_set_column_spacing (GTK_FLOW_BOX (metrics), 11);
+  gtk_flow_box_set_row_spacing (GTK_FLOW_BOX (metrics), 4);
+  gtk_flow_box_set_homogeneous (GTK_FLOW_BOX (metrics), FALSE);
+  gtk_widget_add_css_class (metrics, "usage-model-metrics");
+
+  g_autofree gchar *m_req = format_int64_grouped (m->requests);
+  add_model_metric (GTK_FLOW_BOX (metrics), C_ ("usage-metric", "Requests"),
+                    m_req);
+
+  g_autofree gchar *m_in = format_int64_grouped (m->prompt_tokens);
+  add_model_metric (GTK_FLOW_BOX (metrics), _ ("Input"), m_in);
+
+  if (m->prompt_tokens > 0)
+    {
+      g_autofree gchar *m_cache = g_strdup_printf (
+          "%u%%", usage_percent (m->cache_hit_tokens, m->prompt_tokens));
+      add_model_metric (GTK_FLOW_BOX (metrics), _ ("Cached"), m_cache);
+    }
+
+  g_autofree gchar *m_out = format_int64_grouped (m->completion_tokens);
+  add_model_metric (GTK_FLOW_BOX (metrics), _ ("Output"), m_out);
+
+  if (m->reasoning_tokens > 0)
+    {
+      g_autofree gchar *m_reason = format_int64_grouped (m->reasoning_tokens);
+      add_model_metric (GTK_FLOW_BOX (metrics), _ ("Reasoning"), m_reason);
+    }
+
+  gtk_box_append (GTK_BOX (box), metrics);
+  gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), box);
+  return row;
+}
+
+static void
 refresh_usage_page (UsagePageState *page)
 {
   if (app == NULL || app->db == NULL || page == NULL)
     return;
-  guint selected = adw_combo_row_get_selected (page->usage_range);
+  guint selected = page->usage_range_index;
   const gchar *range =
       selected < G_N_ELEMENTS (USAGE_RANGES) ? USAGE_RANGES[selected].value
                                              : "all";
@@ -1035,6 +1442,21 @@ refresh_usage_page (UsagePageState *page)
       return;
     }
 
+  gint64 grand_total = totals.prompt_tokens + totals.completion_tokens;
+  g_autofree gchar *total_val = format_int64_grouped (grand_total);
+  gtk_label_set_text (page->usage_total_value, total_val);
+  if (grand_total > 0)
+    {
+      guint in_pct = usage_percent (totals.prompt_tokens, grand_total);
+      g_autofree gchar *sub =
+          g_strdup_printf (_ ("In %u%% · Out %u%%"), in_pct, 100 - in_pct);
+      gtk_label_set_text (page->usage_total_sub, sub);
+    }
+  else
+    {
+      gtk_label_set_text (page->usage_total_sub, _ ("No usage yet"));
+    }
+
   g_autofree gchar *req_val = format_int64_grouped (totals.requests);
   gtk_label_set_text (page->usage_requests_value, req_val);
   if (totals.requests > 0)
@@ -1042,48 +1464,56 @@ refresh_usage_page (UsagePageState *page)
       g_autofree gchar *chat_num = format_int64_grouped (totals.chat_requests);
       g_autofree gchar *sum_num =
           format_int64_grouped (totals.summary_requests);
-      g_autofree gchar *sub = g_strdup_printf (
-          _ ("%s chat · %s compressions"), chat_num, sum_num);
-      adw_action_row_set_subtitle (page->usage_requests, sub);
+      g_autofree gchar *sub =
+          g_strdup_printf (_ ("%s chat · %s comp."), chat_num, sum_num);
+      gtk_label_set_text (page->usage_requests_sub, sub);
     }
   else
     {
-      adw_action_row_set_subtitle (page->usage_requests, "");
+      gtk_label_set_text (page->usage_requests_sub, _ ("No requests"));
     }
 
-  g_autofree gchar *in_val = format_int64_grouped (totals.prompt_tokens);
-  gtk_label_set_text (page->usage_input_value, in_val);
+  gint64 hit = totals.cache_hit_tokens;
+  gint64 miss = totals.cache_miss_tokens;
+  gint64 reason = totals.reasoning_tokens;
+  gint64 reason_clamped = CLAMP (reason, 0, totals.completion_tokens);
+  gint64 reg_out = MAX (0, totals.completion_tokens - reason_clamped);
+
   if (totals.prompt_tokens > 0)
     {
-      g_autofree gchar *hit = format_int64_grouped (totals.cache_hit_tokens);
-      g_autofree gchar *miss = format_int64_grouped (totals.cache_miss_tokens);
-      g_autofree gchar *sub = g_strdup_printf (
-          _ ("Cache hit %s (%u%%) · Cache miss %s"), hit,
-          usage_percent (totals.cache_hit_tokens, totals.prompt_tokens), miss);
-      adw_action_row_set_subtitle (page->usage_input, sub);
+      g_autofree gchar *rate = g_strdup_printf (
+          "%u%%", usage_percent (hit, totals.prompt_tokens));
+      g_autofree gchar *hit_str = format_int64_grouped (hit);
+      g_autofree gchar *sub = g_strdup_printf (_ ("%s cached"), hit_str);
+      gtk_label_set_text (page->usage_cache_value, rate);
+      gtk_label_set_text (page->usage_cache_sub, sub);
     }
   else
     {
-      adw_action_row_set_subtitle (page->usage_input, "");
+      gtk_label_set_text (page->usage_cache_value, "—");
+      gtk_label_set_text (page->usage_cache_sub, _ ("No input"));
     }
 
-  g_autofree gchar *out_val = format_int64_grouped (totals.completion_tokens);
-  gtk_label_set_text (page->usage_output_value, out_val);
-  if (totals.reasoning_tokens > 0)
-    {
-      g_autofree gchar *reason = format_int64_grouped (totals.reasoning_tokens);
-      g_autofree gchar *sub = g_strdup_printf (
-          _ ("Includes %s reasoning tokens"), reason);
-      adw_action_row_set_subtitle (page->usage_output, sub);
-    }
-  else
-    {
-      adw_action_row_set_subtitle (page->usage_output, "");
-    }
+  g_autofree gchar *in_str = format_int64_grouped (totals.prompt_tokens);
+  g_autofree gchar *out_str = format_int64_grouped (totals.completion_tokens);
+  g_autofree gchar *summary =
+      g_strdup_printf (_ ("Input %s · Output %s"), in_str, out_str);
+  gtk_label_set_text (page->usage_comp_summary, summary);
 
-  g_autofree gchar *total_val =
-      format_int64_grouped (totals.prompt_tokens + totals.completion_tokens);
-  gtk_label_set_text (page->usage_total_value, total_val);
+  g_autofree gchar *hit_val = format_int64_grouped (hit);
+  g_autofree gchar *miss_val = format_int64_grouped (miss);
+  g_autofree gchar *reg_val = format_int64_grouped (reg_out);
+  g_autofree gchar *reason_val = format_int64_grouped (reason);
+  gtk_label_set_text (page->usage_hit_value, hit_val);
+  gtk_label_set_text (page->usage_miss_value, miss_val);
+  gtk_label_set_text (page->usage_out_value, reg_val);
+  gtk_label_set_text (page->usage_reason_value, reason_val);
+
+  page->comp_hit = MAX (0, hit);
+  page->comp_miss = MAX (0, miss);
+  page->comp_out = MAX (0, reg_out);
+  page->comp_reason = MAX (0, reason);
+  gtk_widget_queue_draw (page->usage_comp_bar);
 
   for (guint i = 0; i < page->model_rows->len; i++)
     {
@@ -1107,45 +1537,7 @@ refresh_usage_page (UsagePageState *page)
       for (guint i = 0; i < models->len; i++)
         {
           const ModelUsage *entry = g_ptr_array_index (models, i);
-          const UsageSummary *m = &entry->totals;
-          GtkWidget *row = adw_action_row_new ();
-          adw_preferences_row_set_use_markup (ADW_PREFERENCES_ROW (row), FALSE);
-          adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row),
-                                         model_display_name (entry->model));
-          g_autofree gchar *m_req_num = format_int64_grouped (m->requests);
-          g_autofree gchar *m_req = g_strdup_printf (
-              ngettext ("%s request", "%s requests",
-                        m->requests == 1 ? 1 : 2),
-              m_req_num);
-          g_autofree gchar *m_in = format_int64_grouped (m->prompt_tokens);
-          g_autofree gchar *m_out = format_int64_grouped (m->completion_tokens);
-          g_autoptr (GString) sub = g_string_new (NULL);
-          if (m->prompt_tokens > 0)
-            {
-              g_string_append_printf (
-                  sub, _ ("%s · Input %s (%u%% cached) · Output %s"), m_req,
-                  m_in, usage_percent (m->cache_hit_tokens, m->prompt_tokens),
-                  m_out);
-            }
-          else
-            {
-              g_string_append_printf (sub, _ ("%s · Input %s · Output %s"),
-                                      m_req, m_in, m_out);
-            }
-          if (m->reasoning_tokens > 0)
-            {
-              g_autofree gchar *m_reason =
-                  format_int64_grouped (m->reasoning_tokens);
-              g_string_append_printf (sub, _ (" · Reasoning %s"), m_reason);
-            }
-          adw_action_row_set_subtitle (ADW_ACTION_ROW (row), sub->str);
-
-          g_autofree gchar *m_total =
-              format_int64_grouped (m->prompt_tokens + m->completion_tokens);
-          GtkWidget *suffix = gtk_label_new (m_total);
-          gtk_widget_set_valign (suffix, GTK_ALIGN_CENTER);
-          gtk_widget_add_css_class (suffix, "numeric");
-          adw_action_row_add_suffix (ADW_ACTION_ROW (row), suffix);
+          GtkWidget *row = build_model_usage_row (entry, grand_total);
           adw_preferences_group_add (page->models_group, row);
           g_ptr_array_add (page->model_rows, row);
         }
@@ -1163,11 +1555,18 @@ refresh_usage_page (UsagePageState *page)
 }
 
 static void
-on_usage_range_selected (GObject    *combo G_GNUC_UNUSED,
-                         GParamSpec *pspec G_GNUC_UNUSED,
-                         gpointer    data)
+on_usage_range_toggled (GtkToggleButton *button,
+                        gpointer         data)
 {
-  refresh_usage_page (data);
+  if (!gtk_toggle_button_get_active (button))
+    return;
+  UsagePageState *page = data;
+  guint index =
+      GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (button), "range-index"));
+  if (index == page->usage_range_index)
+    return;
+  page->usage_range_index = index;
+  refresh_usage_page (page);
 }
 
 static void
@@ -1179,8 +1578,7 @@ on_balance_refresh_clicked (GtkButton *button G_GNUC_UNUSED,
     {
       settings_toast (GTK_WIDGET (page->dialog),
                       _ ("DeepSeek API key required"));
-      adw_action_row_set_subtitle (page->balance_row,
-                                   _ ("API key not configured"));
+      set_balance_status (page, _ ("API key not configured"), FALSE);
       return;
     }
   fetch_balance_url (page, BALANCE_URL);
@@ -1259,51 +1657,82 @@ setup_usage_page (GtkBuilder           *builder,
 {
   UsagePageState *page = g_new0 (UsagePageState, 1);
   page->dialog = dialog;
-  page->balance_row = ADW_ACTION_ROW (
-      gtk_builder_get_object (builder, "balance_row"));
+  page->balance_badge =
+      GTK_WIDGET (gtk_builder_get_object (builder, "balance_badge"));
+  page->balance_status =
+      GTK_WIDGET (gtk_builder_get_object (builder, "balance_status"));
+  page->balance_items =
+      GTK_WIDGET (gtk_builder_get_object (builder, "balance_items"));
   page->balance_spinner =
       GTK_WIDGET (gtk_builder_get_object (builder, "balance_spinner"));
   page->balance_refresh =
       GTK_WIDGET (gtk_builder_get_object (builder, "balance_refresh"));
-  page->usage_range = ADW_COMBO_ROW (
-      gtk_builder_get_object (builder, "usage_range"));
-  page->usage_requests = ADW_ACTION_ROW (
-      gtk_builder_get_object (builder, "usage_requests"));
-  page->usage_requests_value = GTK_LABEL (
-      gtk_builder_get_object (builder, "usage_requests_value"));
-  page->usage_input = ADW_ACTION_ROW (
-      gtk_builder_get_object (builder, "usage_input"));
-  page->usage_input_value = GTK_LABEL (
-      gtk_builder_get_object (builder, "usage_input_value"));
-  page->usage_output = ADW_ACTION_ROW (
-      gtk_builder_get_object (builder, "usage_output"));
-  page->usage_output_value = GTK_LABEL (
-      gtk_builder_get_object (builder, "usage_output_value"));
-  page->usage_total = ADW_ACTION_ROW (
-      gtk_builder_get_object (builder, "usage_total"));
+  page->usage_range_box =
+      GTK_WIDGET (gtk_builder_get_object (builder, "usage_range_box"));
   page->usage_total_value = GTK_LABEL (
       gtk_builder_get_object (builder, "usage_total_value"));
+  page->usage_total_sub = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_total_sub"));
+  page->usage_requests_value = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_requests_value"));
+  page->usage_requests_sub = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_requests_sub"));
+  page->usage_cache_value = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_cache_value"));
+  page->usage_cache_sub = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_cache_sub"));
+  page->usage_comp_summary = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_comp_summary"));
+  page->usage_comp_bar =
+      GTK_WIDGET (gtk_builder_get_object (builder, "usage_comp_bar"));
+  page->usage_swatch_hit =
+      GTK_WIDGET (gtk_builder_get_object (builder, "usage_swatch_hit"));
+  page->usage_swatch_miss =
+      GTK_WIDGET (gtk_builder_get_object (builder, "usage_swatch_miss"));
+  page->usage_swatch_out =
+      GTK_WIDGET (gtk_builder_get_object (builder, "usage_swatch_out"));
+  page->usage_swatch_reason =
+      GTK_WIDGET (gtk_builder_get_object (builder, "usage_swatch_reason"));
+  page->usage_hit_value = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_hit_value"));
+  page->usage_miss_value = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_miss_value"));
+  page->usage_out_value = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_out_value"));
+  page->usage_reason_value = GTK_LABEL (
+      gtk_builder_get_object (builder, "usage_reason_value"));
   page->models_group = ADW_PREFERENCES_GROUP (
       gtk_builder_get_object (builder, "usage_models_group"));
   page->clear_usage =
       GTK_WIDGET (gtk_builder_get_object (builder, "clear_usage"));
   page->model_rows = g_ptr_array_new ();
 
-  g_autoptr (GtkStringList) range_model = gtk_string_list_new (NULL);
+  GtkToggleButton *group = NULL;
   for (guint i = 0; i < G_N_ELEMENTS (USAGE_RANGES); i++)
-    gtk_string_list_append (range_model, _ (USAGE_RANGES[i].label));
-  adw_combo_row_set_model (page->usage_range, G_LIST_MODEL (range_model));
-  adw_combo_row_set_selected (page->usage_range, 0);
+    {
+      GtkWidget *button =
+          gtk_toggle_button_new_with_label (_ (USAGE_RANGES[i].label));
+      gtk_widget_set_tooltip_text (button, _ (USAGE_RANGES[i].tooltip));
+      gtk_widget_add_css_class (button, "usage-range-btn");
+      g_object_set_data (G_OBJECT (button), "range-index",
+                         GUINT_TO_POINTER (i));
+      if (group != NULL)
+        gtk_toggle_button_set_group (GTK_TOGGLE_BUTTON (button), group);
+      else
+        group = GTK_TOGGLE_BUTTON (button);
+      if (i == 0)
+        gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), TRUE);
+      g_signal_connect (button, "toggled",
+                        G_CALLBACK (on_usage_range_toggled), page);
+      gtk_box_append (GTK_BOX (page->usage_range_box), button);
+    }
 
-  adw_action_row_set_subtitle (
-      page->balance_row,
-      app->api_key != NULL ? _ ("Click refresh to check")
-                           : _ ("API key not configured"));
+  gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (page->usage_comp_bar),
+                                  draw_usage_comp_bar, page, NULL);
+  reset_balance_state (page);
 
   g_object_set_data_full (G_OBJECT (dialog), "usage-page", page,
                           usage_page_state_free);
-  g_signal_connect (page->usage_range, "notify::selected",
-                    G_CALLBACK (on_usage_range_selected), page);
   g_signal_connect (page->balance_refresh, "clicked",
                     G_CALLBACK (on_balance_refresh_clicked), page);
   g_signal_connect (page->clear_usage, "clicked",

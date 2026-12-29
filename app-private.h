@@ -331,22 +331,52 @@ typedef struct
 
 typedef struct
 {
+  gchar    *currency;
+  gchar    *total;
+  gchar    *topped_up;
+  gchar    *granted;
+  gboolean  non_zero;
+} BalanceInfo;
+
+typedef struct
+{
+  gboolean   available;
+  GPtrArray *items; /* Owned BalanceInfo elements. */
+} BalanceData;
+
+typedef struct
+{
   AdwPreferencesDialog *dialog;
-  AdwActionRow         *balance_row;
+  GtkWidget            *balance_badge;
+  GtkWidget            *balance_status;
+  GtkWidget            *balance_items;
   GtkWidget            *balance_spinner;
   GtkWidget            *balance_refresh;
-  AdwComboRow          *usage_range;
-  AdwActionRow         *usage_requests;
-  GtkLabel             *usage_requests_value;
-  AdwActionRow         *usage_input;
-  GtkLabel             *usage_input_value;
-  AdwActionRow         *usage_output;
-  GtkLabel             *usage_output_value;
-  AdwActionRow         *usage_total;
+  GtkWidget            *usage_range_box;
   GtkLabel             *usage_total_value;
+  GtkLabel             *usage_total_sub;
+  GtkLabel             *usage_requests_value;
+  GtkLabel             *usage_requests_sub;
+  GtkLabel             *usage_cache_value;
+  GtkLabel             *usage_cache_sub;
+  GtkLabel             *usage_comp_summary;
+  GtkWidget            *usage_comp_bar;
+  GtkWidget            *usage_swatch_hit;
+  GtkWidget            *usage_swatch_miss;
+  GtkWidget            *usage_swatch_out;
+  GtkWidget            *usage_swatch_reason;
+  GtkLabel             *usage_hit_value;
+  GtkLabel             *usage_miss_value;
+  GtkLabel             *usage_out_value;
+  GtkLabel             *usage_reason_value;
   AdwPreferencesGroup  *models_group;
   GtkWidget            *clear_usage;
 
+  gint64                comp_hit;
+  gint64                comp_miss;
+  gint64                comp_out;
+  gint64                comp_reason;
+  guint                 usage_range_index;
   GPtrArray            *model_rows; /* Borrowed rows owned by models_group. */
   GCancellable         *balance_cancel;
   gboolean              balance_loaded;
@@ -748,8 +778,13 @@ void               on_settings_clicked        (GtkButton *button,
                                                gpointer   data);
 void               on_settings_key_apply      (AdwEntryRow *row,
                                                gpointer     data);
-/* Return an owned formatted balance string, or NULL. */
-gchar             *parse_balance_response     (GBytes *bytes);
+/* Free owned balance data returned by parse_balance_data(). */
+void               balance_data_free          (BalanceData *data);
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (BalanceData, balance_data_free)
+/* Return owned parsed balance details, or NULL on invalid payload. */
+BalanceData       *parse_balance_data         (GBytes *bytes);
+void               render_balance_data        (UsagePageState    *page,
+                                               const BalanceData *data);
 void               prompt_api_key             (void);
 /* Return borrowed PromptEditorState owned by dialog. */
 PromptEditorState *prompt_editor_state        (AdwAlertDialog *dialog);

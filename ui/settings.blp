@@ -207,22 +207,63 @@ Adw.PreferencesDialog settings_dialog {
     Adw.PreferencesGroup {
       title: _("Account");
 
-      Adw.ActionRow balance_row {
-        title: _("DeepSeek balance");
-        use-markup: false;
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 10;
+        styles [ "card", "usage-balance-card" ]
 
-        [suffix]
-        Gtk.Spinner balance_spinner {
-          visible: false;
-          valign: center;
+        Gtk.Box {
+          spacing: 8;
+
+          Gtk.Label {
+            label: _("DeepSeek balance");
+            xalign: 0;
+            valign: center;
+            use-markup: false;
+            styles [ "usage-card-label" ]
+          }
+
+          Gtk.Label balance_badge {
+            label: C_("balance-status", "Unavailable");
+            visible: false;
+            valign: center;
+            use-markup: false;
+            styles [ "usage-status-badge" ]
+          }
+
+          Gtk.Box {
+            hexpand: true;
+          }
+
+          Gtk.Spinner balance_spinner {
+            visible: false;
+            valign: center;
+          }
+
+          Gtk.Button balance_refresh {
+            valign: center;
+            icon-name: "view-refresh-symbolic";
+            tooltip-text: _("Refresh balance");
+            styles [ "flat", "circular", "usage-refresh-btn" ]
+          }
         }
 
-        [suffix]
-        Gtk.Button balance_refresh {
-          valign: center;
-          icon-name: "view-refresh-symbolic";
-          tooltip-text: _("Refresh balance");
-          styles [ "flat" ]
+        Gtk.Label balance_status {
+          xalign: 0;
+          wrap: true;
+          use-markup: false;
+          styles [ "dimmed" ]
+        }
+
+        Gtk.FlowBox balance_items {
+          visible: false;
+          selection-mode: none;
+          min-children-per-line: 1;
+          max-children-per-line: 2;
+          column-spacing: 28;
+          row-spacing: 12;
+          homogeneous: false;
+          styles [ "usage-balance-items" ]
         }
       }
     }
@@ -230,51 +271,237 @@ Adw.PreferencesDialog settings_dialog {
     Adw.PreferencesGroup {
       title: _("Overview");
 
-      Adw.ComboRow usage_range {
-        title: _("Time range");
+      [header-suffix]
+      Gtk.Box usage_range_box {
+        valign: center;
+        spacing: 2;
+        styles [ "usage-range-track" ]
       }
 
-      Adw.ActionRow usage_requests {
-        title: _("Requests");
-        use-markup: false;
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 10;
 
-        [suffix]
-        Gtk.Label usage_requests_value {
-          valign: center;
-          styles [ "numeric" ]
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 12;
+          styles [ "card", "usage-comp-card" ]
+
+          Gtk.Box {
+            orientation: vertical;
+            spacing: 4;
+
+            Gtk.Box {
+              spacing: 12;
+
+              Gtk.Label {
+                label: _("Total tokens");
+                hexpand: true;
+                xalign: 0;
+                styles [ "usage-card-label" ]
+              }
+
+              Gtk.Label usage_comp_summary {
+                xalign: 1;
+                ellipsize: end;
+                styles [ "caption", "dimmed", "numeric" ]
+              }
+            }
+
+            Gtk.Box {
+              spacing: 12;
+
+              Gtk.Label usage_total_value {
+                hexpand: true;
+                xalign: 0;
+                ellipsize: end;
+                styles [ "usage-balance-amount", "numeric" ]
+              }
+
+              Gtk.Label usage_total_sub {
+                xalign: 1;
+                valign: end;
+                ellipsize: end;
+                styles [ "usage-stat-sub", "numeric" ]
+              }
+            }
+          }
+
+          Gtk.DrawingArea usage_comp_bar {
+            hexpand: true;
+            content-height: 10;
+            can-focus: false;
+            can-target: false;
+          }
+
+          Gtk.Grid {
+            column-homogeneous: true;
+            column-spacing: 24;
+            row-spacing: 7;
+
+            Gtk.Box {
+              spacing: 8;
+
+              layout {
+                column: 0;
+                row: 0;
+              }
+
+              Gtk.Box usage_swatch_hit {
+                valign: center;
+                styles [ "usage-swatch", "usage-hit" ]
+              }
+
+              Gtk.Label {
+                label: _("Cache hit");
+                hexpand: true;
+                xalign: 0;
+                ellipsize: end;
+                styles [ "usage-legend-label" ]
+              }
+
+              Gtk.Label usage_hit_value {
+                xalign: 1;
+                styles [ "usage-legend-value", "numeric" ]
+              }
+            }
+
+            Gtk.Box {
+              spacing: 8;
+
+              layout {
+                column: 0;
+                row: 1;
+              }
+
+              Gtk.Box usage_swatch_miss {
+                valign: center;
+                styles [ "usage-swatch", "usage-miss" ]
+              }
+
+              Gtk.Label {
+                label: _("Cache miss");
+                hexpand: true;
+                xalign: 0;
+                ellipsize: end;
+                styles [ "usage-legend-label" ]
+              }
+
+              Gtk.Label usage_miss_value {
+                xalign: 1;
+                styles [ "usage-legend-value", "numeric" ]
+              }
+            }
+
+            Gtk.Box {
+              spacing: 8;
+
+              layout {
+                column: 1;
+                row: 0;
+              }
+
+              Gtk.Box usage_swatch_out {
+                valign: center;
+                styles [ "usage-swatch", "usage-out" ]
+              }
+
+              Gtk.Label {
+                label: _("Regular output");
+                hexpand: true;
+                xalign: 0;
+                ellipsize: end;
+                styles [ "usage-legend-label" ]
+              }
+
+              Gtk.Label usage_out_value {
+                xalign: 1;
+                styles [ "usage-legend-value", "numeric" ]
+              }
+            }
+
+            Gtk.Box {
+              spacing: 8;
+
+              layout {
+                column: 1;
+                row: 1;
+              }
+
+              Gtk.Box usage_swatch_reason {
+                valign: center;
+                styles [ "usage-swatch", "usage-reason" ]
+              }
+
+              Gtk.Label {
+                label: _("Reasoning");
+                hexpand: true;
+                xalign: 0;
+                ellipsize: end;
+                styles [ "usage-legend-label" ]
+              }
+
+              Gtk.Label usage_reason_value {
+                xalign: 1;
+                styles [ "usage-legend-value", "numeric" ]
+              }
+            }
+          }
         }
-      }
 
-      Adw.ActionRow usage_input {
-        title: _("Input tokens");
-        use-markup: false;
+        Gtk.Box {
+          homogeneous: true;
+          spacing: 10;
 
-        [suffix]
-        Gtk.Label usage_input_value {
-          valign: center;
-          styles [ "numeric" ]
-        }
-      }
+          Gtk.Box {
+            orientation: vertical;
+            spacing: 4;
+            styles [ "card", "usage-stat-card" ]
 
-      Adw.ActionRow usage_output {
-        title: _("Output tokens");
-        use-markup: false;
+            Gtk.Label {
+              label: _("Requests");
+              xalign: 0;
+              ellipsize: end;
+              styles [ "usage-card-label" ]
+            }
 
-        [suffix]
-        Gtk.Label usage_output_value {
-          valign: center;
-          styles [ "numeric" ]
-        }
-      }
+            Gtk.Label usage_requests_value {
+              xalign: 0;
+              ellipsize: end;
+              styles [ "usage-stat-value", "numeric" ]
+            }
 
-      Adw.ActionRow usage_total {
-        title: _("Total tokens");
-        use-markup: false;
+            Gtk.Label usage_requests_sub {
+              xalign: 0;
+              ellipsize: end;
+              styles [ "usage-stat-sub", "numeric" ]
+            }
+          }
 
-        [suffix]
-        Gtk.Label usage_total_value {
-          valign: center;
-          styles [ "numeric", "heading" ]
+          Gtk.Box {
+            orientation: vertical;
+            spacing: 4;
+            styles [ "card", "usage-stat-card" ]
+
+            Gtk.Label {
+              label: _("Cache hit rate");
+              xalign: 0;
+              ellipsize: end;
+              styles [ "usage-card-label" ]
+            }
+
+            Gtk.Label usage_cache_value {
+              xalign: 0;
+              ellipsize: end;
+              styles [ "usage-stat-value", "numeric" ]
+            }
+
+            Gtk.Label usage_cache_sub {
+              xalign: 0;
+              ellipsize: end;
+              styles [ "usage-stat-sub", "numeric" ]
+            }
+          }
         }
       }
     }

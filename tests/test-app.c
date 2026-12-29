@@ -3393,29 +3393,43 @@ usage_parse_and_format (void)
       "\"total_balance\":\"110.00\",\"granted_balance\":\"10.00\","
       "\"topped_up_balance\":\"100.00\"}]}";
   g_autoptr (GBytes) cny = g_bytes_new_static (cny_json, sizeof cny_json - 1);
-  g_autofree gchar *cny_text = parse_balance_response (cny);
-  g_assert_cmpstr (cny_text, ==,
-                   "¥110.00 (Topped up ¥100.00 · Granted ¥10.00)");
+  g_autoptr (BalanceData) cny_data = parse_balance_data (cny);
+  g_assert_nonnull (cny_data);
+  g_assert_true (cny_data->available);
+  g_assert_cmpuint (cny_data->items->len, ==, 1);
+  const BalanceInfo *cny_info = g_ptr_array_index (cny_data->items, 0);
+  g_assert_cmpstr (cny_info->currency, ==, "CNY");
+  g_assert_cmpstr (cny_info->total, ==, "110.00");
+  g_assert_cmpstr (cny_info->topped_up, ==, "100.00");
+  g_assert_cmpstr (cny_info->granted, ==, "10.00");
+  g_assert_true (cny_info->non_zero);
 
   static const gchar usd_json[] =
       "{\"is_available\":false,\"balance_infos\":[{\"currency\":\"USD\","
       "\"total_balance\":\"0.00\",\"granted_balance\":\"0.00\","
       "\"topped_up_balance\":\"0.00\"}]}";
   g_autoptr (GBytes) usd = g_bytes_new_static (usd_json, sizeof usd_json - 1);
-  g_autofree gchar *usd_text = parse_balance_response (usd);
-  g_assert_cmpstr (usd_text, ==,
-                   "$0.00 (Topped up $0.00 · Granted $0.00) · Unavailable");
+  g_autoptr (BalanceData) usd_data = parse_balance_data (usd);
+  g_assert_nonnull (usd_data);
+  g_assert_false (usd_data->available);
+  g_assert_cmpuint (usd_data->items->len, ==, 1);
+  const BalanceInfo *usd_info = g_ptr_array_index (usd_data->items, 0);
+  g_assert_cmpstr (usd_info->currency, ==, "USD");
+  g_assert_cmpstr (usd_info->total, ==, "0.00");
+  g_assert_false (usd_info->non_zero);
 
   static const gchar empty_json[] =
       "{\"is_available\":false,\"balance_infos\":[]}";
   g_autoptr (GBytes) empty_bal =
       g_bytes_new_static (empty_json, sizeof empty_json - 1);
-  g_autofree gchar *empty_text = parse_balance_response (empty_bal);
-  g_assert_cmpstr (empty_text, ==, "No balance data · Unavailable");
+  g_autoptr (BalanceData) empty_data = parse_balance_data (empty_bal);
+  g_assert_nonnull (empty_data);
+  g_assert_false (empty_data->available);
+  g_assert_cmpuint (empty_data->items->len, ==, 0);
 
   static const gchar bad_json[] = "{\"balance_infos\":[]}";
   g_autoptr (GBytes) bad = g_bytes_new_static (bad_json, sizeof bad_json - 1);
-  g_assert_null (parse_balance_response (bad));
+  g_assert_null (parse_balance_data (bad));
 }
 
 static void
@@ -3563,17 +3577,33 @@ usage_stream_and_ui (void)
   UsagePageState *page = setup_usage_page (builder, dialog);
   adw_dialog_present (ADW_DIALOG (dialog), app->window);
   g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "3");
-  g_assert_cmpstr (gtk_label_get_text (page->usage_input_value), ==, "34,000");
-  g_assert_cmpstr (gtk_label_get_text (page->usage_output_value), ==, "1,450");
   g_assert_cmpstr (gtk_label_get_text (page->usage_total_value), ==, "35,450");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_cache_value), ==, "76%");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_hit_value), ==, "26,000");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_miss_value), ==, "8,000");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_out_value), ==, "970");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_reason_value), ==, "480");
   g_assert_cmpuint (page->model_rows->len, ==, 2);
   g_assert_true (gtk_widget_get_sensitive (page->clear_usage));
 
   /* Switch range to Today: excludes the 40-day-old deepseek-v4-pro event. */
-  adw_combo_row_set_selected (page->usage_range, 1);
+  GtkWidget *all_btn = gtk_widget_get_first_child (page->usage_range_box);
+  GtkWidget *today_btn = gtk_widget_get_next_sibling (all_btn);
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (today_btn), TRUE);
   g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "2");
-  g_assert_cmpstr (gtk_label_get_text (page->usage_input_value), ==, "14,000");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_total_value), ==, "14,450");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_cache_value), ==, "71%");
   g_assert_cmpuint (page->model_rows->len, ==, 1);
+
+  /* Record an API event whose cache_miss_tokens differs from prompt - hit to
+     ensure the page displays stored counts verbatim. */
+  UsageRecord mismatch = { now_ms, "other-chat", "deepseek-v4-pro", "chat",
+                           1000, 600, 350, 100, 20 };
+  g_assert_true (store_record_usage (app->db, &mismatch, &error));
+  g_assert_no_error (error);
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (all_btn), TRUE);
+  g_assert_cmpstr (gtk_label_get_text (page->usage_hit_value), ==, "26,600");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_miss_value), ==, "8,350");
 
   /* Clear usage history and verify both Settings and context update. */
   queue_usage (&comp);
@@ -3582,6 +3612,7 @@ usage_stream_and_ui (void)
   g_assert_true (save_session ());
   g_assert_cmpstr (gtk_label_get_text (page->usage_requests_value), ==, "0");
   g_assert_cmpstr (gtk_label_get_text (page->usage_total_value), ==, "0");
+  g_assert_cmpstr (gtk_label_get_text (page->usage_cache_value), ==, "—");
   g_assert_false (gtk_widget_get_sensitive (page->clear_usage));
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (app->context_usage_requests)),
                    ==, "No usage yet");
@@ -4464,7 +4495,9 @@ balance_key_change_cancels_stale_fetch (void)
   on_settings_key_apply (key_row, NULL);
   g_assert_null (page->balance_cancel);
   g_assert_false (page->balance_loaded);
-  g_assert_cmpstr (adw_action_row_get_subtitle (page->balance_row), ==,
+  g_assert_true (gtk_widget_get_visible (page->balance_status));
+  g_assert_false (gtk_widget_get_visible (page->balance_items));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (page->balance_status)), ==,
                    "Click refresh to check");
 
   /* Release the stale response; it must neither overwrite the UI nor mark
@@ -4474,7 +4507,7 @@ balance_key_change_cancels_stale_fetch (void)
   for (int i = 0; i < 20; i++)
     g_main_context_iteration (NULL, FALSE);
   g_assert_false (page->balance_loaded);
-  g_assert_cmpstr (adw_action_row_get_subtitle (page->balance_row), ==,
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (page->balance_status)), ==,
                    "Click refresh to check");
 
   /* Fetching again uses key-new and populates the new balance. */
@@ -4482,12 +4515,119 @@ balance_key_change_cancels_stale_fetch (void)
   while (page->balance_cancel != NULL)
     g_main_context_iteration (NULL, TRUE);
   g_assert_true (page->balance_loaded);
-  g_assert_cmpstr (adw_action_row_get_subtitle (page->balance_row), ==,
-                   "¥99.00");
+  g_assert_false (gtk_widget_get_visible (page->balance_status));
+  g_assert_true (gtk_widget_get_visible (page->balance_items));
+  g_assert_true (widget_contains_label (page->balance_items, "¥99.00"));
 
   adw_dialog_close (ADW_DIALOG (dialog));
   g_clear_object (&builder);
   soup_server_disconnect (server);
+  teardown ();
+}
+
+static void
+balance_render_and_wrap (void)
+{
+  if (!setup_ui ())
+    return;
+  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
+      "/io/github/fanenr/gchat/settings.ui");
+  AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG (
+      gtk_builder_get_object (builder, "settings_dialog"));
+  UsagePageState *page = setup_usage_page (builder, dialog);
+  adw_dialog_present (ADW_DIALOG (dialog), app->window);
+  g_assert_true (GTK_IS_FLOW_BOX (page->balance_items));
+
+  /* Non-zero balance sorts ahead of zero, which is dimmed. */
+  static const gchar mixed_json[] =
+      "{\"is_available\":true,\"balance_infos\":["
+      "{\"currency\":\"USD\",\"total_balance\":\"0.00\","
+      "\"topped_up_balance\":\"0.00\",\"granted_balance\":\"0.00\"},"
+      "{\"currency\":\"CNY\",\"total_balance\":\"42.60\","
+      "\"topped_up_balance\":\"42.60\",\"granted_balance\":\"0.00\"}]}";
+  g_autoptr (GBytes) mixed =
+      g_bytes_new_static (mixed_json, sizeof mixed_json - 1);
+  g_autoptr (BalanceData) mixed_data = parse_balance_data (mixed);
+  g_assert_nonnull (mixed_data);
+  render_balance_data (page, mixed_data);
+  g_assert_false (gtk_widget_get_visible (page->balance_badge));
+  g_assert_false (gtk_widget_get_visible (page->balance_status));
+  g_assert_true (gtk_widget_get_visible (page->balance_items));
+
+  GtkFlowBoxChild *first =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (page->balance_items), 0);
+  GtkFlowBoxChild *second =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (page->balance_items), 1);
+  g_assert_nonnull (first);
+  g_assert_nonnull (second);
+  GtkWidget *first_col = gtk_flow_box_child_get_child (first);
+  GtkWidget *second_col = gtk_flow_box_child_get_child (second);
+  GtkWidget *first_amt = gtk_widget_get_first_child (first_col);
+  GtkWidget *first_sub = gtk_widget_get_next_sibling (first_amt);
+  GtkWidget *second_amt = gtk_widget_get_first_child (second_col);
+  GtkWidget *second_sub = gtk_widget_get_next_sibling (second_amt);
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (first_amt)), ==, "¥42.60");
+  g_assert_false (gtk_widget_has_css_class (first_amt, "zero"));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (first_sub)), ==,
+                   "Topped up ¥42.60 · Granted ¥0.00");
+  g_assert_true (gtk_label_get_wrap (GTK_LABEL (first_amt)));
+  g_assert_true (gtk_label_get_wrap (GTK_LABEL (first_sub)));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (second_amt)), ==, "$0.00");
+  g_assert_true (gtk_widget_has_css_class (second_amt, "zero"));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (second_sub)), ==,
+                   "Topped up $0.00 · Granted $0.00");
+  g_assert_true (gtk_label_get_wrap (GTK_LABEL (second_sub)));
+
+  /* All-zero unavailable balance keeps full contrast and shows the badge. */
+  static const gchar zero_unavail_json[] =
+      "{\"is_available\":false,\"balance_infos\":["
+      "{\"currency\":\"USD\",\"total_balance\":\"0.00\","
+      "\"topped_up_balance\":\"0.00\",\"granted_balance\":\"0.00\"}]}";
+  g_autoptr (GBytes) zero_unavail =
+      g_bytes_new_static (zero_unavail_json, sizeof zero_unavail_json - 1);
+  g_autoptr (BalanceData) zero_data = parse_balance_data (zero_unavail);
+  g_assert_nonnull (zero_data);
+  render_balance_data (page, zero_data);
+  g_assert_true (gtk_widget_get_visible (page->balance_badge));
+  GtkFlowBoxChild *only =
+      gtk_flow_box_get_child_at_index (GTK_FLOW_BOX (page->balance_items), 0);
+  GtkWidget *only_amt =
+      gtk_widget_get_first_child (gtk_flow_box_child_get_child (only));
+  g_assert_false (gtk_widget_has_css_class (only_amt, "zero"));
+
+  /* Empty balance list hides the grid and shows a status message. */
+  static const gchar empty_json[] =
+      "{\"is_available\":false,\"balance_infos\":[]}";
+  g_autoptr (GBytes) empty =
+      g_bytes_new_static (empty_json, sizeof empty_json - 1);
+  g_autoptr (BalanceData) empty_data = parse_balance_data (empty);
+  g_assert_nonnull (empty_data);
+  render_balance_data (page, empty_data);
+  g_assert_true (gtk_widget_get_visible (page->balance_badge));
+  g_assert_true (gtk_widget_get_visible (page->balance_status));
+  g_assert_false (gtk_widget_get_visible (page->balance_items));
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (page->balance_status)), ==,
+                   "No balance data");
+
+  /* Long dual-currency balances stay wrappable without widening the dialog. */
+  static const gchar long_json[] =
+      "{\"is_available\":true,\"balance_infos\":["
+      "{\"currency\":\"USD\",\"total_balance\":\"123456.78\","
+      "\"topped_up_balance\":\"100000.00\",\"granted_balance\":\"23456.78\"},"
+      "{\"currency\":\"CNY\",\"total_balance\":\"987654.32\","
+      "\"topped_up_balance\":\"888888.00\",\"granted_balance\":\"98766.32\"}]}";
+  g_autoptr (GBytes) long_bal =
+      g_bytes_new_static (long_json, sizeof long_json - 1);
+  g_autoptr (BalanceData) long_data = parse_balance_data (long_bal);
+  g_assert_nonnull (long_data);
+  render_balance_data (page, long_data);
+  int min_w = 0, nat_w = 0;
+  gtk_widget_measure (page->balance_items, GTK_ORIENTATION_HORIZONTAL, -1,
+                      &min_w, &nat_w, NULL, NULL);
+  g_assert_cmpint (min_w, <=, 300);
+
+  adw_dialog_close (ADW_DIALOG (dialog));
+  g_clear_object (&builder);
   teardown ();
 }
 
@@ -5778,6 +5918,7 @@ main (int    argc,
   g_test_add_func ("/app/stale-retry-toast-ignored", stale_retry_toast_ignored);
   g_test_add_func ("/app/balance/key-change-cancels-stale-fetch",
                    balance_key_change_cancels_stale_fetch);
+  g_test_add_func ("/app/balance/render-and-wrap", balance_render_and_wrap);
   g_test_add_func ("/app/update/version-compare", update_version_compare);
   g_test_add_func ("/app/update/parse-release", update_parse_release_cases);
   g_test_add_func ("/app/update/check-due", update_check_throttle);

@@ -397,3 +397,72 @@ popover.choice-popover .choice-segment.active label { font-weight: 600; }
   background: alpha(@window_fg_color, .45);
 }
 .chat-scrollbar.faded { opacity: 0; }
+.usage-balance-card { padding: 14px 16px; }
+.usage-balance-amount { font-size: 26px; font-weight: 700; line-height: 1.1; }
+.usage-balance-amount.zero { color: alpha(@window_fg_color, .45); }
+.usage-balance-items > flowboxchild { padding: 0; }
+.usage-status-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: alpha(@warning_color, .16);
+  color: @warning_color;
+}
+.usage-refresh-btn { min-width: 28px; min-height: 28px; padding: 0; }
+.usage-range-track {
+  background: alpha(@window_fg_color, .06);
+  border-radius: 9px;
+  padding: 2px;
+}
+.usage-range-btn {
+  min-height: 24px;
+  min-width: 0;
+  padding: 2px 10px;
+  border-radius: 7px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  font-size: 12px;
+  font-weight: normal;
+  color: alpha(@window_fg_color, .68);
+}
+.usage-range-btn:hover {
+  color: @window_fg_color;
+  background: alpha(@window_fg_color, .06);
+}
+.usage-range-btn:checked, .usage-range-btn:checked:hover {
+  background: alpha(@window_fg_color, .14);
+  color: @window_fg_color;
+  font-weight: 600;
+}
+.usage-stat-card { padding: 12px 15px; }
+.usage-stat-value { font-size: 22px; font-weight: 700; line-height: 1.15; }
+.usage-card-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: alpha(@window_fg_color, .58);
+}
+.usage-stat-sub { font-size: 12px; color: alpha(@window_fg_color, .52); }
+.usage-comp-card { padding: 14px 16px; }
+.usage-swatch { min-width: 8px; min-height: 8px; border-radius: 3px; }
+.usage-hit { color: #2a9d6f; background-color: #2a9d6f; }
+.usage-miss { color: #3584e4; background-color: #3584e4; }
+.usage-out { color: #7e6bc4; background-color: #7e6bc4; }
+.usage-reason { color: #d98a1c; background-color: #d98a1c; }
+.usage-model-bar { color: #3584e4; }
+.usage-legend-label { font-size: 12px; color: alpha(@window_fg_color, .72); }
+.usage-legend-value { font-size: 12px; font-weight: 500; }
+.usage-model-row { padding: 13px 14px; }
+.usage-model-total { font-size: 14px; font-weight: 700; }
+.usage-share-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: alpha(@window_fg_color, .07);
+  color: alpha(@window_fg_color, .68);
+}
+.usage-metric-label { font-size: 11px; color: alpha(@window_fg_color, .52); }
+.usage-metric-value { font-size: 11px; font-weight: 500; }
+.usage-model-metrics > flowboxchild { padding: 0; }

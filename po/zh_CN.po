@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 10:06+0800\n"
+"POT-Creation-Date: 2026-12-29 16:16+0800\n"
 "PO-Revision-Date: 2026-11-13 21:20+0800\n"
 "Last-Translator: gchat contributors\n"
 "Language-Team: Simplified Chinese\n"
@@ -13,189 +13,189 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: app.c:134 net.c:2123
+#: app.c:137 net.c:2123
 msgid "Off"
 msgstr "关闭"
 
-#: app.c:135
+#: app.c:138
 msgid "Low"
 msgstr "低"
 
-#: app.c:136
+#: app.c:139
 msgid "High"
 msgstr "高"
 
-#: app.c:137
+#: app.c:140
 msgid "Max"
 msgstr "最高"
 
-#: app.c:272
+#: app.c:275
 msgid "Context compressed. Original messages were kept"
 msgstr "上下文已压缩，原消息已保留"
 
-#: app.c:297
+#: app.c:300
 #, c-format
 msgid "gchat %s is available"
 msgstr "发现新版本 gchat %s"
 
-#: app.c:302 ui/settings.blp:327
+#: app.c:305 ui/settings.blp:554
 msgid "View"
 msgstr "查看"
 
-#: app.c:346 chat-view.c:1874 chat-view.c:1882
+#: app.c:349 chat-view.c:1874 chat-view.c:1882
 msgid "Retry"
 msgstr "重试"
 
-#: app.c:362
+#: app.c:365
 #, c-format
 msgid "Stop compressing (%s+.)"
 msgstr "停止压缩 (%s+.)"
 
-#: app.c:363
+#: app.c:366
 #, c-format
 msgid "Stop generating (%s+.)"
 msgstr "停止生成 (%s+.)"
 
-#: app.c:368 ui/content.blp:560
+#: app.c:371 ui/content.blp:560
 msgid "Send"
 msgstr "发送"
 
-#: app.c:398
+#: app.c:401
 msgid "Earlier"
 msgstr "更早"
 
-#: app.c:402 settings.c:542
+#: app.c:405 settings.c:565
 msgid "Today"
 msgstr "今天"
 
-#: app.c:404
+#: app.c:407
 msgid "Yesterday"
 msgstr "昨天"
 
-#: app.c:462 app.c:758 app.c:863 ui/sidebar.blp:45
+#: app.c:465 app.c:761 app.c:866 ui/sidebar.blp:45
 msgid "New chat"
 msgstr "新对话"
 
-#: app.c:631
+#: app.c:634
 msgid "Rename conversation"
 msgstr "重命名会话"
 
-#: app.c:640 app.c:761 settings.c:320 settings.c:1225 ui/content.blp:176
+#: app.c:643 app.c:764 settings.c:320 settings.c:1624 ui/content.blp:176
 msgid "Cancel"
 msgstr "取消"
 
-#: app.c:640 chat-view.c:1181 settings.c:59 settings.c:321
+#: app.c:643 chat-view.c:1181 settings.c:59 settings.c:321
 msgid "Save"
 msgstr "保存"
 
-#: app.c:675
+#: app.c:678
 #, c-format
 msgid "%s (Copy)"
 msgstr "%s（副本）"
 
-#: app.c:676 app.c:835 chat-view.c:1177
+#: app.c:679 app.c:838 chat-view.c:1177
 msgid "Copy"
 msgstr "复制"
 
-#: app.c:757
+#: app.c:760
 #, c-format
 msgid "Delete “%s” and all its messages and drafts? This cannot be undone"
 msgstr "要删除“%s”及其全部消息和草稿吗？此操作无法撤销"
 
-#: app.c:760
+#: app.c:763
 msgid "Delete conversation?"
 msgstr "删除对话？"
 
-#: app.c:762 app.c:847
+#: app.c:765 app.c:850
 msgid "Delete"
 msgstr "删除"
 
-#: app.c:833
+#: app.c:836
 msgid "Unpin"
 msgstr "取消置顶"
 
-#: app.c:833
+#: app.c:836
 msgid "Pin"
 msgstr "置顶"
 
-#: app.c:836
+#: app.c:839
 msgid "Rename"
 msgstr "重命名"
 
-#: app.c:869
+#: app.c:872
 msgid "Delete conversation"
 msgstr "删除对话"
 
-#: app.c:896
+#: app.c:899
 msgid "Right-click for conversation menu"
 msgstr "右键打开会话菜单"
 
-#: app.c:946
+#: app.c:949
 msgid "Pinned"
 msgstr "置顶"
 
-#: app.c:1198 settings.c:266 settings.c:268 settings.c:675 settings.c:742
+#: app.c:1201 settings.c:266 settings.c:268 settings.c:699 settings.c:766
 msgid "Failed to save setting"
 msgstr "无法保存设置"
 
-#: app.c:1327
+#: app.c:1330
 msgid "Model"
 msgstr "模型"
 
-#: app.c:1340
+#: app.c:1343
 msgid "Reasoning level"
 msgstr "推理级别"
 
-#: app.c:1463
+#: app.c:1466
 msgid "Compressing context. Click ■ to stop"
 msgstr "正在压缩上下文，点 ■ 可停止"
 
-#: app.c:1464 image-cache.c:814 image-cache.c:865
+#: app.c:1467 image-cache.c:814 image-cache.c:865
 msgid "Generating. Click ■ to stop"
 msgstr "正在生成，点 ■ 可停止"
 
-#: app.c:1669 net.c:469
+#: app.c:1672 net.c:469
 msgid "Failed to save conversation"
 msgstr "会话保存失败"
 
-#: app.c:1706
+#: app.c:1709
 #, c-format
 msgid "New chat (%s+N)"
 msgstr "新对话 (%s+N)"
 
-#: app.c:1707
+#: app.c:1710
 #, c-format
 msgid "Search conversations (%s+F)"
 msgstr "搜索对话 (%s+F)"
 
-#: app.c:1708
+#: app.c:1711
 #, c-format
 msgid "Settings (%s+,)"
 msgstr "设置 (%s+,)"
 
-#: app.c:1714 ui/sidebar.blp:52
+#: app.c:1717 ui/sidebar.blp:52
 msgid "Search conversations"
 msgstr "搜索对话"
 
-#: app.c:1720
+#: app.c:1723
 msgid "No conversations found"
 msgstr "未找到对话"
 
-#: app.c:1811
+#: app.c:1814
 #, c-format
 msgid "Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"
 msgstr "模型 (%s+Shift+M) · 推理级别 (%s+Shift+T)"
 
-#: app.c:1822
+#: app.c:1825
 #, c-format
 msgid "Enter to send · Shift+Enter for a new line · %s+N for a new chat"
 msgstr "Enter 发送 · Shift+Enter 换行 · %s+N 新对话"
 
-#: app.c:1886
+#: app.c:1890
 msgid "Message DeepSeek. Enter to send, Shift+Enter for a new line"
 msgstr "给 DeepSeek 发消息，Enter 发送，Shift+Enter 换行"
 
-#: app.c:2166
+#: app.c:2171
 #, c-format
 msgid "Unable to open conversation database: %s\n"
 msgstr "无法打开会话数据库：%s\n"
@@ -208,23 +208,23 @@ msgstr "已复制"
 msgid "Token usage"
 msgstr "Token 用量"
 
-#: chat-view.c:154
+#: chat-view.c:154 settings.c:1401
 msgid "Input"
 msgstr "输入"
 
-#: chat-view.c:161 ui/content.blp:433
+#: chat-view.c:161 ui/content.blp:433 ui/settings.blp:356
 msgid "Cache hit"
 msgstr "缓存命中"
 
-#: chat-view.c:163
+#: chat-view.c:163 ui/settings.blp:383
 msgid "Cache miss"
 msgstr "缓存未命中"
 
-#: chat-view.c:168
+#: chat-view.c:168 settings.c:1411
 msgid "Output"
 msgstr "输出"
 
-#: chat-view.c:173 ui/content.blp:453
+#: chat-view.c:173 settings.c:1416 ui/content.blp:453 ui/settings.blp:437
 msgid "Reasoning"
 msgstr "推理"
 
@@ -257,7 +257,7 @@ msgid "Save image"
 msgstr "保存图片"
 
 #: chat-view.c:1060 chat-view.c:1875 chat-view.c:1877 chat-view.c:1883
-#: chat-view.c:2839 image-cache.c:318 image-cache.c:322 md-widgets.c:829
+#: chat-view.c:2840 image-cache.c:318 image-cache.c:322 md-widgets.c:922
 msgid "Image unavailable"
 msgstr "图片不可用"
 
@@ -286,7 +286,7 @@ msgstr "下一张图片"
 msgid "Remove image %u"
 msgstr "移除第 %u 张图片"
 
-#: chat-view.c:1933 md-widgets.c:945
+#: chat-view.c:1933 md-widgets.c:1038
 msgid "Load image"
 msgstr "加载图片"
 
@@ -349,23 +349,23 @@ msgid "Context compressed · %u message"
 msgid_plural "Context compressed · %u messages"
 msgstr[0] "上下文已压缩 · %u 条消息"
 
-#: chat-view.c:2733
+#: chat-view.c:2734
 msgid "Context summary"
 msgstr "上下文摘要"
 
-#: chat-view.c:2765
+#: chat-view.c:2766
 msgid "Edit and resend"
 msgstr "编辑后重发"
 
-#: chat-view.c:2772
+#: chat-view.c:2773
 msgid "Regenerate"
 msgstr "重新生成"
 
-#: chat-view.c:2778
+#: chat-view.c:2779
 msgid "Delete message"
 msgstr "删除这条消息"
 
-#: chat-view.c:2858 image-cache.c:307
+#: chat-view.c:2859 image-cache.c:307
 msgid "Attached image"
 msgstr "已附加图片"
 
@@ -405,19 +405,19 @@ msgstr "图片超过 8 MiB 的上限"
 msgid "Unsupported image format"
 msgstr "不支持的图片格式"
 
-#: md-widgets.c:563
+#: md-widgets.c:656
 msgid "Code copied"
 msgstr "代码已复制"
 
-#: md-widgets.c:656
+#: md-widgets.c:749
 msgid "Copy code"
 msgstr "复制代码"
 
-#: md-widgets.c:938
+#: md-widgets.c:1031
 msgid "Image"
 msgstr "图片"
 
-#: md-widgets.c:944
+#: md-widgets.c:1037
 #, c-format
 msgid "Load image: %s"
 msgstr "加载图片：%s"
@@ -442,7 +442,7 @@ msgstr "正在搜索网页…"
 msgid "Thinking…"
 msgstr "思考中…"
 
-#: net.c:755 net.c:768 net.c:770 net.c:1016 net.c:2565 settings.c:956
+#: net.c:755 net.c:768 net.c:770 net.c:1016 net.c:2565 settings.c:1104
 msgid "Request failed"
 msgstr "请求失败"
 
@@ -543,11 +543,11 @@ msgstr "DeepSeek 未返回完整摘要"
 msgid "Finish or cancel editing before regenerating"
 msgstr "正在编辑，发送或取消编辑后再重新生成"
 
-#: net.c:2734
+#: net.c:2734 settings.c:1457
 msgid "No usage yet"
 msgstr "暂无记录"
 
-#: net.c:2743 settings.c:1116
+#: net.c:2743
 #, c-format
 msgid "%s request"
 msgid_plural "%s requests"
@@ -564,11 +564,11 @@ msgstr[0] "%s 次压缩"
 msgid "Input %s · Output %s · Total %s"
 msgstr "输入 %s · 输出 %s · 总计 %s"
 
-#: settings.c:40 settings.c:1338
+#: settings.c:40 settings.c:1768
 msgid "API key saved"
 msgstr "API 密钥已保存"
 
-#: settings.c:42 settings.c:1342
+#: settings.c:42 settings.c:1772
 msgid "Failed to save API key"
 msgstr "API 密钥保存失败"
 
@@ -577,7 +577,7 @@ msgstr "API 密钥保存失败"
 msgid "Your key is saved in %s for future use"
 msgstr "填写后保存在 %s，之后无需再输入"
 
-#: settings.c:52 settings.c:1180
+#: settings.c:52 settings.c:1580
 msgid "DeepSeek API key required"
 msgstr "需要 DeepSeek API Key"
 
@@ -627,158 +627,173 @@ msgstr "适用于此会话的后续回复"
 msgid "System prompt mode"
 msgstr "系统提示词模式"
 
-#: settings.c:535
+#: settings.c:550
 msgid "System default"
 msgstr "跟随系统"
 
-#: settings.c:536
+#: settings.c:551
 msgid "Light"
 msgstr "浅色"
 
-#: settings.c:537
+#: settings.c:552
 msgid "Dark"
 msgstr "深色"
 
-#: settings.c:538
+#: settings.c:553
 msgid "System language"
 msgstr "跟随系统"
 
-#: settings.c:541
+#: settings.c:564
+msgid "All"
+msgstr "全部"
+
+#: settings.c:564
 msgid "All time"
 msgstr "全部时间"
 
-#: settings.c:543
+#: settings.c:566
+msgid "7d"
+msgstr "7 天"
+
+#: settings.c:566
 msgid "Last 7 days"
 msgstr "最近 7 天"
 
-#: settings.c:544
+#: settings.c:567
+msgid "30d"
+msgstr "30 天"
+
+#: settings.c:567
 msgid "Last 30 days"
 msgstr "最近 30 天"
 
-#: settings.c:606
+#: settings.c:630
 msgid "Failed to save theme"
 msgstr "主题保存失败"
 
-#: settings.c:619
+#: settings.c:643
 msgid "Failed to save language"
 msgstr "语言保存失败"
 
-#: settings.c:622
+#: settings.c:646
 msgid "Restart the app to apply language changes"
 msgstr "重启应用后语言设置生效"
 
-#: settings.c:883
-#, c-format
-msgid "%s (Topped up %s · Granted %s)"
-msgstr "%s（充值 %s · 赠送 %s）"
-
-#: settings.c:893
+#: settings.c:976
 msgid "No balance data"
 msgstr "暂无余额信息"
 
-#: settings.c:897
-msgid "Unavailable"
-msgstr "余额不可用"
+#: settings.c:1030
+#, c-format
+msgid "Topped up %s · Granted %s"
+msgstr "充值 %s · 赠送 %s"
 
-#: settings.c:922 settings.c:1299
+#: settings.c:1069
 msgid "Click refresh to check"
 msgstr "点击刷新查看余额"
 
-#: settings.c:923 settings.c:989 settings.c:1182 settings.c:1300
+#: settings.c:1070 settings.c:1136 settings.c:1581
 msgid "API key not configured"
 msgstr "未配置 API 密钥"
 
-#: settings.c:951 settings.c:975
+#: settings.c:1098 settings.c:1122
 msgid "Failed to check balance: invalid response"
 msgstr "查询余额失败：响应格式无效"
 
-#: settings.c:955
+#: settings.c:1103
 #, c-format
 msgid "Failed to check balance: %s"
 msgstr "查询余额失败：%s"
 
-#: settings.c:965
+#: settings.c:1113
 #, c-format
 msgid "Failed to check balance: HTTP %u %s"
 msgstr "查询余额失败：HTTP %u %s"
 
-#: settings.c:1009
+#: settings.c:1156
 msgid "Checking balance…"
 msgstr "正在查询余额…"
 
-#: settings.c:1045
-#, c-format
-msgid "%s chat · %s compressions"
-msgstr "%s 次对话 · %s 次压缩"
+#: settings.c:1397
+msgctxt "usage-metric"
+msgid "Requests"
+msgstr "请求"
 
-#: settings.c:1060
-#, c-format
-msgid "Cache hit %s (%u%%) · Cache miss %s"
-msgstr "缓存命中 %s（%u%%）· 未命中 %s"
+#: settings.c:1407
+msgid "Cached"
+msgstr "缓存"
 
-#: settings.c:1075
+#: settings.c:1452
 #, c-format
-msgid "Includes %s reasoning tokens"
-msgstr "含推理 %s token"
+msgid "In %u%% · Out %u%%"
+msgstr "输入 %u%% · 输出 %u%%"
 
-#: settings.c:1098
+#: settings.c:1468
+#, c-format
+msgid "%s chat · %s comp."
+msgstr "%s 对话 · %s 压缩"
+
+#: settings.c:1473
+msgid "No requests"
+msgstr "暂无请求"
+
+#: settings.c:1487
+#, c-format
+msgid "%s cached"
+msgstr "命中 %s"
+
+#: settings.c:1494
+msgid "No input"
+msgstr "暂无输入"
+
+#: settings.c:1500
+#, c-format
+msgid "Input %s · Output %s"
+msgstr "输入 %s · 输出 %s"
+
+#: settings.c:1529
 msgid "No usage recorded"
 msgstr "暂无用量记录"
 
-#: settings.c:1125
-#, c-format
-msgid "%s · Input %s (%u%% cached) · Output %s"
-msgstr "%s · 输入 %s（缓存 %u%%）· 输出 %s"
-
-#: settings.c:1131
-#, c-format
-msgid "%s · Input %s · Output %s"
-msgstr "%s · 输入 %s · 输出 %s"
-
-#: settings.c:1138
-#, c-format
-msgid " · Reasoning %s"
-msgstr " · 推理 %s"
-
-#: settings.c:1204
+#: settings.c:1603
 msgid "Failed to clear usage history"
 msgstr "清空用量记录失败"
 
-#: settings.c:1212
+#: settings.c:1611
 msgid "Usage history cleared"
 msgstr "已清空用量记录"
 
-#: settings.c:1221
+#: settings.c:1620
 msgid "Clear usage history?"
 msgstr "清空用量记录？"
 
-#: settings.c:1222
+#: settings.c:1621
 msgid ""
 "Recorded request and token statistics will be permanently removed. "
 "Conversations will not be deleted."
 msgstr "已保存的请求和 token 统计将被永久删除，会话内容不受影响。"
 
-#: settings.c:1225 ui/settings.blp:297
+#: settings.c:1624 ui/settings.blp:524
 msgid "Clear"
 msgstr "清空"
 
-#: settings.c:1325
+#: settings.c:1755
 msgid "API key cannot be empty"
 msgstr "API 密钥不能为空"
 
-#: settings.c:1450 settings.c:1488
+#: settings.c:1880 settings.c:1918
 msgid "Failed to save font"
 msgstr "字体保存失败"
 
-#: settings.c:1472
+#: settings.c:1902
 msgid "Failed to save font size"
 msgstr "字号保存失败"
 
-#: settings.c:1585
+#: settings.c:2015
 msgid "DEEPSEEK_API_KEY environment variable (overrides this setting)"
 msgstr "环境变量 DEEPSEEK_API_KEY（优先级高于这里）"
 
-#: settings.c:1587
+#: settings.c:2017
 #, c-format
 msgid "Local configuration file: %s"
 msgstr "本机配置文件：%s"
@@ -801,27 +816,27 @@ msgstr "没有版本号的会话数据库不是空库"
 msgid "Invalid conversation database data"
 msgstr "会话数据库中的数据无效"
 
-#: update.c:219
+#: update.c:218
 #, c-format
 msgid "%s · Checking for updates…"
 msgstr "%s · 正在检查更新…"
 
-#: update.c:224
+#: update.c:223
 #, c-format
 msgid "%s · Update available: %s"
 msgstr "%s · 发现新版本：%s"
 
-#: update.c:233
+#: update.c:232
 #, c-format
 msgid "%s · Up to date"
 msgstr "%s · 已是最新版本"
 
-#: update.c:236
+#: update.c:235
 #, c-format
 msgid "%s · No releases yet"
 msgstr "%s · 暂无可用发布"
 
-#: update.c:240
+#: update.c:239
 #, c-format
 msgid "%s · Update check failed"
 msgstr "%s · 检查更新失败"
@@ -1022,74 +1037,75 @@ msgstr "用量"
 msgid "Account"
 msgstr "账户"
 
-#: ui/settings.blp:211
+#: ui/settings.blp:219
 msgid "DeepSeek balance"
 msgstr "DeepSeek 账户余额"
 
-#: ui/settings.blp:224
+#: ui/settings.blp:227
+msgctxt "balance-status"
+msgid "Unavailable"
+msgstr "不可用"
+
+#: ui/settings.blp:246
 msgid "Refresh balance"
 msgstr "刷新余额"
 
-#: ui/settings.blp:231
+#: ui/settings.blp:272
 msgid "Overview"
 msgstr "概览"
 
-#: ui/settings.blp:234
-msgid "Time range"
-msgstr "时间范围"
-
-#: ui/settings.blp:238
-msgid "Requests"
-msgstr "请求次数"
-
-#: ui/settings.blp:249
-msgid "Input tokens"
-msgstr "输入 Token"
-
-#: ui/settings.blp:260
-msgid "Output tokens"
-msgstr "输出 Token"
-
-#: ui/settings.blp:271
+#: ui/settings.blp:298
 msgid "Total tokens"
 msgstr "总 Token"
 
-#: ui/settings.blp:283
+#: ui/settings.blp:410
+msgid "Regular output"
+msgstr "常规输出"
+
+#: ui/settings.blp:462
+msgid "Requests"
+msgstr "请求次数"
+
+#: ui/settings.blp:487
+msgid "Cache hit rate"
+msgstr "缓存命中率"
+
+#: ui/settings.blp:510
 msgid "By model"
 msgstr "按模型统计"
 
-#: ui/settings.blp:287
+#: ui/settings.blp:514
 msgid "Data"
 msgstr "数据"
 
-#: ui/settings.blp:290
+#: ui/settings.blp:517
 msgid "Clear usage history"
 msgstr "清空用量记录"
 
-#: ui/settings.blp:291
+#: ui/settings.blp:518
 msgid "Remove recorded statistics without deleting conversations"
 msgstr "清除已保存的统计记录，不影响会话内容"
 
-#: ui/settings.blp:307
+#: ui/settings.blp:534
 msgid "Other"
 msgstr "其他"
 
-#: ui/settings.blp:311
+#: ui/settings.blp:538
 msgid "About"
 msgstr "关于"
 
-#: ui/settings.blp:335
+#: ui/settings.blp:562
 msgid "Check for updates"
 msgstr "检查更新"
 
-#: ui/settings.blp:341
+#: ui/settings.blp:568
 msgid "Check for updates automatically"
 msgstr "自动检查更新"
 
-#: ui/settings.blp:345
+#: ui/settings.blp:572
 msgid "Conversation data"
 msgstr "会话数据"
 
-#: ui/settings.blp:350
+#: ui/settings.blp:577
 msgid "Source code"
 msgstr "源代码"
