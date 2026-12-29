@@ -16,6 +16,7 @@
 typedef struct
 {
   GWeakRef         widget;
+  GProxyResolver  *resolver;
   gchar           *url;
   GCancellable    *cancel;
   guint            timeout;

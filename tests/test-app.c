@@ -7,6 +7,7 @@
 #include "app-private.h"
 #include "i18n.h"
 #include "md-private.h"
+#include "proxy-private.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -3058,6 +3059,240 @@ open_settings_dialog (AdwDialog **dialog_out)
   return builder;
 }
 
+#ifdef __APPLE__
+static gchar **
+inline_pac_routes (CFStringRef script)
+{
+  const void *keys[] = { kCFNetworkProxiesProxyAutoConfigEnable,
+                         kCFNetworkProxiesProxyAutoConfigJavaScript };
+  const void *values[] = { kCFBooleanTrue, script };
+  CFDictionaryRef config = CFDictionaryCreate (
+      NULL, keys, values, G_N_ELEMENTS (keys), &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks);
+  g_autoptr (GError) error = NULL;
+  gchar **routes = proxy_mac_routes (config, API_URL, NULL, &error);
+  CFRelease (config);
+  g_assert_no_error (error);
+  return routes;
+}
+
+static void
+proxy_inline_pac (void)
+{
+  g_auto (GStrv) routes = inline_pac_routes (
+      CFSTR ("function FindProxyForURL(url, host) {"
+             "  return 'PROXY localhost:8080';"
+             "}"));
+  g_assert_nonnull (routes);
+  g_assert_cmpstr (routes[0], ==, "http://localhost:8080");
+  g_assert_null (routes[1]);
+  g_auto (GStrv) failed = inline_pac_routes (
+      CFSTR ("function FindProxyForURL(url, host) { throw 'failed'; }"));
+  g_assert_null (failed);
+}
+#endif
+
+static void
+proxy_routes (void)
+{
+  const gchar *invalid[] = {
+    NULL, "", "http://host", "http://host:0", "http://host:65536",
+    "ftp://host:80", "http://user:pass@host:80", "http://host:80/path",
+    "socks5://host:1080?test", "http://host:80#name", "http://bad host:123"
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (invalid); i++)
+    {
+      g_autoptr (SoupSession) session =
+          proxy_session_new ("manual", invalid[i]);
+      GProxyResolver *resolver = soup_session_get_proxy_resolver (session);
+      g_assert_nonnull (resolver);
+      g_autoptr (GError) error = NULL;
+      g_auto (GStrv) routes =
+          g_proxy_resolver_lookup (resolver, API_URL, NULL, &error);
+      g_assert_null (routes);
+      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_FAILED);
+    }
+  g_autoptr (SoupSession) direct = proxy_session_new ("disabled", NULL);
+  g_assert_null (soup_session_get_proxy_resolver (direct));
+  g_autoptr (SoupSession) system = proxy_session_new (NULL, NULL);
+  g_assert_nonnull (soup_session_get_proxy_resolver (system));
+  g_autofree gchar *ipv6 = proxy_uri ("socks5", "::1", 1080);
+  g_assert_cmpstr (ipv6, ==, "socks5://[::1]:1080");
+  const gchar *valid[] = { "http://localhost:7890", ipv6 };
+  for (guint i = 0; i < G_N_ELEMENTS (valid); i++)
+    {
+      g_autoptr (SoupSession) session = proxy_session_new ("manual", valid[i]);
+      GProxyResolver *resolver = soup_session_get_proxy_resolver (session);
+      g_auto (GStrv) routes =
+          g_proxy_resolver_lookup (resolver, API_URL, NULL, NULL);
+      g_assert_nonnull (routes);
+      g_assert_cmpstr (routes[0], ==, valid[i]);
+      g_assert_null (routes[1]);
+    }
+}
+
+/* Respond locally without ever resolving or contacting the target host. */
+static gpointer
+proxy_server (gpointer data)
+{
+  g_autoptr (GSocket) socket = g_socket_accept (data, NULL, NULL);
+  g_assert_nonnull (socket);
+  g_socket_set_timeout (socket, 5);
+  g_autoptr (GSocketConnection) connection =
+      g_socket_connection_factory_create_connection (socket);
+  GIOStream *stream = G_IO_STREAM (connection);
+  g_autoptr (GDataInputStream) input =
+      g_data_input_stream_new (g_io_stream_get_input_stream (stream));
+  GOutputStream *out = g_io_stream_get_output_stream (stream);
+  GBufferedInputStream *buffer = G_BUFFERED_INPUT_STREAM (input);
+  g_assert_cmpint (g_buffered_input_stream_fill (buffer, 1, NULL, NULL), ==, 1);
+  guint8 version;
+  gsize peeked = g_buffered_input_stream_peek (buffer, &version, 0, 1);
+  g_assert_cmpuint (peeked, ==, 1);
+  gboolean socks = version == 5;
+  if (socks)
+    {
+      g_data_input_stream_read_byte (input, NULL, NULL);
+      guint8 methods = g_data_input_stream_read_byte (input, NULL, NULL);
+      g_assert_cmpint (methods, >, 0);
+      for (guint i = 0; i < methods; i++)
+        g_data_input_stream_read_byte (input, NULL, NULL);
+      g_assert_true (g_output_stream_write_all (out, "\5\0", 2, NULL, NULL,
+                                                NULL));
+      /* SOCKS5 CONNECT with a 12-byte domain name and port 80. */
+      const gchar request[] = "\x05\x01\x00\x03\x0ctest.invalid\x00\x50";
+      gchar bytes[sizeof request - 1];
+      gsize count;
+      g_assert_true (g_input_stream_read_all (
+          G_INPUT_STREAM (input), bytes, sizeof bytes, &count, NULL, NULL));
+      g_assert_cmpmem (bytes, count, request, sizeof bytes);
+      const gchar reply[] = "\5\0\0\1\177\0\0\1\0\120";
+      g_assert_true (g_output_stream_write_all (out, reply, sizeof reply - 1,
+                                                NULL, NULL, NULL));
+    }
+  g_data_input_stream_set_newline_type (input,
+                                        G_DATA_STREAM_NEWLINE_TYPE_CR_LF);
+  g_autofree gchar *line = g_data_input_stream_read_line (input, NULL, NULL,
+                                                         NULL);
+  const gchar *expected =
+      socks ? "GET / HTTP/1.1" : "GET http://test.invalid/ HTTP/1.1";
+  g_assert_cmpstr (line, ==, expected);
+  do
+    {
+      g_clear_pointer (&line, g_free);
+      line = g_data_input_stream_read_line (input, NULL, NULL, NULL);
+      g_assert_nonnull (line);
+    }
+  while (*line != '\0');
+  const gchar response[] =
+      "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+  g_assert_true (g_output_stream_write_all (out, response, sizeof response - 1,
+                                            NULL, NULL, NULL));
+  return GINT_TO_POINTER (socks);
+}
+
+static void
+proxy_connections (void)
+{
+  g_autoptr (GSocket) listener = g_socket_new (
+      G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, NULL);
+  g_autoptr (GSocketAddress) local =
+      g_inet_socket_address_new_from_string ("127.0.0.1", 0);
+  if (listener == NULL || !g_socket_bind (listener, local, FALSE, NULL) ||
+      !g_socket_listen (listener, NULL))
+    {
+      g_test_skip ("Cannot listen on loopback");
+      return;
+    }
+  g_socket_set_timeout (listener, 5);
+  g_autoptr (GSocketAddress) addr = g_socket_get_local_address (listener, NULL);
+  guint port = g_inet_socket_address_get_port (G_INET_SOCKET_ADDRESS (addr));
+  const gchar *schemes[] = { "http", "socks5" };
+  for (guint i = 0; i < G_N_ELEMENTS (schemes); i++)
+    {
+      g_autofree gchar *url = proxy_uri (schemes[i], "127.0.0.1", port);
+      g_autoptr (SoupSession) session = proxy_session_new ("manual", url);
+      soup_session_set_timeout (session, 5);
+      g_autoptr (SoupMessage) msg =
+          soup_message_new (SOUP_METHOD_GET, "http://test.invalid/");
+      GThread *thread = g_thread_new ("proxy", proxy_server, listener);
+      g_autoptr (GError) error = NULL;
+      g_autoptr (GBytes) body =
+          soup_session_send_and_read (session, msg, NULL, &error);
+      g_assert_no_error (error);
+      g_assert_cmpuint (soup_message_get_status (msg), ==, 204);
+      g_assert_cmpuint (GPOINTER_TO_UINT (g_thread_join (thread)), ==, i);
+    }
+}
+
+static void
+proxy_preferences (void)
+{
+  if (!setup_ui ())
+    return;
+  g_assert_true (config_set_pair ("proxy_mode", NULL, "proxy_url", NULL));
+  AdwDialog *dialog = NULL;
+  g_autoptr (GtkBuilder) builder = open_settings_dialog (&dialog);
+  setup_proxy_settings (builder);
+  AdwActionRow *nav = ADW_ACTION_ROW (
+      gtk_builder_get_object (builder, "proxy_nav_row"));
+  AdwComboRow *mode = ADW_COMBO_ROW (
+      gtk_builder_get_object (builder, "proxy_mode"));
+  GtkWidget *host = GTK_WIDGET (gtk_builder_get_object (builder, "proxy_host"));
+  GtkWidget *apply =
+      GTK_WIDGET (gtk_builder_get_object (builder, "proxy_apply"));
+  g_assert_cmpuint (adw_combo_row_get_selected (mode), ==, 1);
+  g_assert_cmpstr (adw_action_row_get_subtitle (nav), ==, "System");
+  g_assert_false (gtk_widget_get_sensitive (apply));
+  g_assert_false (gtk_widget_has_css_class (apply, "suggested-action"));
+  g_assert_false (gtk_widget_get_visible (host));
+  g_signal_emit_by_name (nav, "activated");
+  g_assert_true (adw_preferences_dialog_pop_subpage (
+      ADW_PREFERENCES_DIALOG (dialog)));
+  adw_combo_row_set_selected (mode, 2);
+  g_assert_true (gtk_widget_get_visible (host));
+  g_assert_true (gtk_widget_get_sensitive (apply));
+  g_assert_true (gtk_widget_has_css_class (apply, "suggested-action"));
+  adw_combo_row_set_selected (mode, 1);
+  g_assert_false (gtk_widget_get_sensitive (apply));
+  g_assert_false (gtk_widget_has_css_class (apply, "suggested-action"));
+  adw_combo_row_set_selected (mode, 2);
+  gtk_editable_set_text (GTK_EDITABLE (host), "user@host");
+  g_signal_emit_by_name (apply, "clicked");
+  g_assert_null (config_get ("proxy_mode"));
+  gtk_editable_set_text (GTK_EDITABLE (host), "localhost");
+  g_signal_emit_by_name (apply, "clicked");
+  g_autofree gchar *manual = config_get ("proxy_mode");
+  g_assert_cmpstr (manual, ==, "manual");
+  g_assert_cmpstr (adw_action_row_get_subtitle (nav), ==,
+                   "HTTP · localhost:7890");
+  g_assert_false (gtk_widget_get_sensitive (apply));
+  g_assert_false (gtk_widget_has_css_class (apply, "suggested-action"));
+  GtkEditable *port = GTK_EDITABLE (
+      gtk_builder_get_object (builder, "proxy_port"));
+  gtk_editable_set_text (port, "8080");
+  g_assert_true (gtk_widget_get_sensitive (apply));
+  gtk_editable_set_text (port, "7890");
+  g_assert_false (gtk_widget_get_sensitive (apply));
+  gtk_editable_set_text (port, "8080");
+  g_signal_emit_by_name (apply, "clicked");
+  g_assert_false (gtk_widget_get_sensitive (apply));
+  g_assert_cmpstr (adw_action_row_get_subtitle (nav), ==,
+                   "HTTP · localhost:8080");
+  g_autoptr (SoupSession) old = g_object_ref (app->session);
+  adw_combo_row_set_selected (mode, 0);
+  g_signal_emit_by_name (apply, "clicked");
+  g_assert_true (old != app->session);
+  g_assert_null (soup_session_get_proxy_resolver (app->session));
+  g_assert_nonnull (soup_session_get_proxy_resolver (old));
+  g_assert_cmpstr (adw_action_row_get_subtitle (nav), ==, "Disabled");
+  g_autofree gchar *saved = config_get ("proxy_url");
+  g_assert_cmpstr (saved, ==, "http://localhost:8080");
+  g_assert_true (config_set_pair ("proxy_mode", NULL, "proxy_url", NULL));
+  adw_dialog_close (dialog);
+  teardown ();
+}
+
 static void
 settings_preferences_and_feedback (void)
 {
@@ -3142,6 +3377,13 @@ settings_preferences_and_feedback (void)
           gtk_builder_get_object (builder, "message_font_size"));
       const gchar *message = "Failed to save setting";
       g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*cannot write*");
+      if (kind < 2)
+        {
+          AdwNavigationPage *context_page = ADW_NAVIGATION_PAGE (
+              gtk_builder_get_object (builder, "context_subpage"));
+          adw_preferences_dialog_push_subpage (ADW_PREFERENCES_DIALOG (dialog),
+                                               context_page);
+        }
       switch (kind)
         {
         case 0:
@@ -5894,6 +6136,12 @@ main (int    argc,
   g_test_add_func ("/app/blank-selection/edge-scroll",
                    chat_blank_selection_scroll);
   g_test_add_func ("/app/settings/deferred-toasts", deferred_window_toasts);
+  g_test_add_func ("/app/proxy/routes", proxy_routes);
+#ifdef __APPLE__
+  g_test_add_func ("/app/proxy/inline-pac", proxy_inline_pac);
+#endif
+  g_test_add_func ("/app/proxy/connections", proxy_connections);
+  g_test_add_func ("/app/proxy/preferences", proxy_preferences);
   g_test_add_func ("/app/settings/preferences-and-feedback",
                    settings_preferences_and_feedback);
   g_test_add_func ("/app/config-and-font-helpers", config_and_font_helpers);

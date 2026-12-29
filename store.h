@@ -213,3 +213,7 @@ gchar       *config_get           (const gchar       *name);
    refuse to overwrite an invalid configuration. */
 gboolean     config_set           (const gchar       *name,
                                    const gchar       *value);
+gboolean     config_set_pair      (const gchar       *name,
+                                   const gchar       *value,
+                                   const gchar       *other,
+                                   const gchar       *second);

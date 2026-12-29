@@ -13,6 +13,8 @@ typedef void (*MdImageCallback) (GtkWidget  *widget,
 /* Apply the remote image policy to subsequently rendered Markdown. */
 void       md_set_auto_load_images       (gboolean         enabled);
 gboolean   md_get_auto_load_images       (void);
+/* Retain the resolver for future image requests. NULL means direct. */
+void       md_set_proxy_resolver         (GProxyResolver  *resolver);
 
 /* Return TRUE when url is an HTTPS URL without userinfo. */
 gboolean   md_image_url_allowed          (const gchar     *url);

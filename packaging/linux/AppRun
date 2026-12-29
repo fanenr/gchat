@@ -8,6 +8,8 @@ export XKB_CONFIG_ROOT="$APPDIR/usr/share/xkeyboard-config-2"
 export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"
 export FONTCONFIG_PATH="${FONTCONFIG_PATH:-/etc/fonts}"
 export GIO_MODULE_DIR="$APPDIR/usr/lib/gio/modules"
+# Ask the desktop portal for proxy settings outside the bundled GIO modules.
+export GIO_USE_PORTALS="${GIO_USE_PORTALS:-1}"
 if [ -z "${SSL_CERT_FILE:-}" ]; then
   for cert in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
     if [ -r "$cert" ]; then

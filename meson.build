@@ -80,12 +80,16 @@ app_core_sources = files(
   'chat-view.c',
   'image-cache.c',
   'net.c',
+  'proxy.c',
   'selection.c',
   'settings.c',
   'update.c',
 )
 md_sources = files('md-widgets.c', 'md-view.c', 'md-stream.c', 'image-decode.c')
 app_deps = store_deps + md_deps
+if host_machine.system() == 'darwin'
+  app_deps += dependency('appleframeworks', modules: ['CFNetwork'])
+endif
 
 gchat = executable('gchat',
   ['main.c', 'store.c', resources] + app_core_sources + md_sources,

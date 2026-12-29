@@ -24,6 +24,8 @@
 | 键 | 取值 / 默认值 |
 | --- | --- |
 | `api_key` | DeepSeek API 密钥（设置环境变量 `DEEPSEEK_API_KEY` 时，运行期优先使用环境变量） |
+| `proxy_mode` | `"disabled"`、`"system"`（默认）或 `"manual"` |
+| `proxy_url` | 带端口的手动代理 URI，如 `http://127.0.0.1:7890` 或 `socks5://[::1]:1080`。不含凭据、路径、查询参数或片段。切换至其他模式时保留此值。 |
 | `theme` | `"system"`（默认）、`"light"` 或 `"dark"` |
 | `language` | `"system"`（默认）、`"en"` 或 `"zh_CN"`（重启后生效） |
 | `web_enabled` | `"true"` 或 `"false"`（默认 `"false"`） |

@@ -4,6 +4,7 @@ image-cache.c
 image-decode.c
 md-widgets.c
 net.c
+proxy.c
 settings.c
 store.c
 update.c

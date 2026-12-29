@@ -12,17 +12,12 @@ Adw.PreferencesDialog settings_dialog {
     title: _("General");
     icon-name: "emblem-system-symbolic";
 
-    Adw.PreferencesGroup {
+    Adw.PreferencesGroup api_group {
       title: "API";
 
       Adw.PasswordEntryRow key_row {
         title: _("API key");
         show-apply-button: true;
-      }
-
-      Adw.ActionRow key_source {
-        title: _("Key source");
-        use-markup: false;
       }
     }
 
@@ -47,8 +42,6 @@ Adw.PreferencesDialog settings_dialog {
     }
 
     Adw.PreferencesGroup {
-      title: _("Context");
-
       Adw.ActionRow default_prompt_row {
         title: _("Default system prompt");
         subtitle-lines: 1;
@@ -62,37 +55,28 @@ Adw.PreferencesDialog settings_dialog {
         }
       }
 
-      Adw.SwitchRow auto_compact {
-        title: _("Automatically compress context");
+      Adw.ActionRow context_nav_row {
+        title: _("Context compression");
+        use-markup: false;
+        activatable: true;
+
+        [suffix]
+        Gtk.Image {
+          icon-name: "go-next-symbolic";
+          valign: center;
+        }
       }
 
-      Adw.SpinRow context_threshold {
-        title: _("Compression threshold");
-        numeric: true;
-        adjustment: Gtk.Adjustment {
-          lower: 1024;
-          upper: 1000000;
-          step-increment: 1000;
-          page-increment: 10000;
-        };
-      }
+      Adw.ActionRow proxy_nav_row {
+        title: _("Network proxy");
+        use-markup: false;
+        activatable: true;
 
-      Adw.SpinRow context_keep_turns {
-        title: _("Recent turns to keep");
-        numeric: true;
-        snap-to-ticks: true;
-        adjustment: Gtk.Adjustment {
-          lower: 0;
-          upper: 100;
-          step-increment: 1;
-          page-increment: 5;
-        };
-      }
-    }
-
-    Adw.PreferencesGroup {
-      Adw.ComboRow language {
-        title: _("Language");
+        [suffix]
+        Gtk.Image {
+          icon-name: "go-next-symbolic";
+          valign: center;
+        }
       }
     }
   }
@@ -103,8 +87,14 @@ Adw.PreferencesDialog settings_dialog {
     icon-name: "preferences-desktop-appearance-symbolic";
 
     Adw.PreferencesGroup {
+      title: _("Interface");
+
       Adw.ComboRow theme {
         title: _("Theme");
+      }
+
+      Adw.ComboRow language {
+        title: _("Language");
       }
     }
 
@@ -573,6 +563,11 @@ Adw.PreferencesDialog settings_dialog {
         use-markup: false;
       }
 
+      Adw.ActionRow config_path {
+        title: _("Configuration file");
+        use-markup: false;
+      }
+
       Adw.ActionRow {
         title: _("Source code");
 
@@ -585,4 +580,101 @@ Adw.PreferencesDialog settings_dialog {
       }
     }
   }
+}
+
+Adw.NavigationPage context_subpage {
+  title: _("Context compression");
+  tag: "context";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        description: _("Automatic and manual compression keep the same number of recent turns.");
+
+        Adw.SwitchRow auto_compact {
+          title: _("Automatically compress context");
+        }
+
+        Adw.SpinRow context_threshold {
+          title: _("Compression threshold");
+          numeric: true;
+          adjustment: Gtk.Adjustment {
+            lower: 1024;
+            upper: 1000000;
+            step-increment: 1000;
+            page-increment: 10000;
+          };
+        }
+
+        Adw.SpinRow context_keep_turns {
+          title: _("Recent turns to keep");
+          numeric: true;
+          snap-to-ticks: true;
+          adjustment: Gtk.Adjustment {
+            lower: 0;
+            upper: 100;
+            step-increment: 1;
+            page-increment: 5;
+          };
+        }
+      }
+    };
+  };
+}
+
+Adw.NavigationPage proxy_subpage {
+  title: _("Network proxy");
+  tag: "proxy";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        Adw.ComboRow proxy_mode {
+          title: _("Proxy mode");
+        }
+
+        Adw.ComboRow proxy_type {
+          title: _("Proxy type");
+        }
+
+        Adw.EntryRow proxy_host {
+          title: _("Server");
+          input-purpose: url;
+        }
+
+        Adw.SpinRow proxy_port {
+          title: _("Port");
+          numeric: true;
+          adjustment: Gtk.Adjustment {
+            lower: 1;
+            upper: 65535;
+            step-increment: 1;
+            page-increment: 100;
+          };
+        }
+
+        Gtk.Box {
+          halign: end;
+          spacing: 8;
+          margin-top: 12;
+
+          Gtk.Button proxy_test {
+            label: _("Test connection");
+            tooltip-text: _("Connect to DeepSeek without sending your API key");
+          }
+
+          Gtk.Button proxy_apply {
+            label: _("Apply");
+            sensitive: false;
+          }
+        }
+      }
+    };
+  };
 }

@@ -1025,6 +1025,9 @@ response_cb (GObject      *src,
   else
     {
       g_autoptr (GDataInputStream) lines = g_data_input_stream_new (body);
+      /* Keep this stream's session alive across proxy changes. */
+      g_object_set_data_full (G_OBJECT (lines), "session", g_object_ref (src),
+                              g_object_unref);
       g_data_input_stream_set_newline_type (lines,
                                             G_DATA_STREAM_NEWLINE_TYPE_ANY);
       g_data_input_stream_read_line_async (lines, G_PRIORITY_DEFAULT,

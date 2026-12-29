@@ -7,6 +7,7 @@
 #include "app-private.h"
 
 #include "i18n.h"
+#include "proxy-private.h"
 
 #include <string.h>
 
@@ -597,6 +598,363 @@ settings_toast (GtkWidget   *source,
                                     g_steal_pointer (&toast));
 }
 
+static void
+on_subpage_row_activated (AdwActionRow *row G_GNUC_UNUSED,
+                          gpointer      data)
+{
+  AdwNavigationPage *page = ADW_NAVIGATION_PAGE (data);
+  AdwPreferencesDialog *dialog =
+      g_object_get_data (G_OBJECT (page), "preferences-dialog");
+  if (dialog != NULL)
+    adw_preferences_dialog_push_subpage (dialog, page);
+}
+
+static void
+bind_subpage_row (GtkBuilder           *builder,
+                  AdwPreferencesDialog *dialog,
+                  const gchar          *row_id,
+                  const gchar          *page_id)
+{
+  AdwActionRow *row = ADW_ACTION_ROW (
+      gtk_builder_get_object (builder, row_id));
+  AdwNavigationPage *page = ADW_NAVIGATION_PAGE (
+      gtk_builder_get_object (builder, page_id));
+  g_object_set_data (G_OBJECT (page), "preferences-dialog", dialog);
+  g_object_set_data_full (G_OBJECT (dialog), page_id, g_object_ref_sink (page),
+                          g_object_unref);
+  g_signal_connect (row, "activated", G_CALLBACK (on_subpage_row_activated),
+                    page);
+}
+
+static void
+refresh_context_nav_row (AdwActionRow *row)
+{
+  if (row == NULL)
+    return;
+  g_autofree gchar *threshold = format_int64_grouped (app->context_threshold);
+  g_autofree gchar *turns = g_strdup_printf (
+      ngettext ("keep %u turn", "keep %u turns", app->context_keep_turns),
+      app->context_keep_turns);
+  const gchar *mode = app->auto_compact ? _ ("Auto") : _ ("Manual");
+  g_autofree gchar *subtitle =
+      g_strdup_printf (_ ("%s · %s tokens · %s"), mode, threshold, turns);
+  adw_action_row_set_subtitle (row, subtitle);
+}
+
+static void
+refresh_dialog_context_nav (GtkWidget *row)
+{
+  GtkWidget *dialog =
+      gtk_widget_get_ancestor (row, ADW_TYPE_PREFERENCES_DIALOG);
+  if (dialog != NULL)
+    {
+      refresh_context_nav_row (
+          g_object_get_data (G_OBJECT (dialog), "context-nav-row"));
+    }
+}
+
+typedef struct
+{
+  AdwActionRow *nav_row;
+  AdwComboRow  *mode;
+  AdwComboRow  *type;
+  GtkEditable  *host;
+  AdwSpinRow   *port;
+  GtkWidget    *apply;
+  GtkWidget    *test;
+  GCancellable *cancel;
+
+  guint         saved_mode;
+  guint         saved_type;
+  gchar        *saved_host;
+  gint          saved_port;
+  gboolean      saved_invalid;
+} ProxySettings;
+
+static const gchar *const proxy_modes[] = { "disabled", "system", "manual" };
+
+static void
+proxy_settings_free (gpointer data)
+{
+  ProxySettings *settings = data;
+  g_cancellable_cancel (settings->cancel);
+  g_clear_object (&settings->cancel);
+  g_free (settings->saved_host);
+  g_free (settings);
+}
+
+static gboolean
+proxy_is_dirty (const ProxySettings *settings)
+{
+  if (settings->saved_invalid)
+    return TRUE;
+  guint mode = adw_combo_row_get_selected (settings->mode);
+  if (mode != settings->saved_mode)
+    return TRUE;
+  if (mode != 2)
+    return FALSE;
+  /* The spin row commits typed text only on activation or focus loss. */
+  const gchar *text = gtk_editable_get_text (GTK_EDITABLE (settings->port));
+  guint64 port;
+  return adw_combo_row_get_selected (settings->type) != settings->saved_type ||
+         g_strcmp0 (gtk_editable_get_text (settings->host),
+                    settings->saved_host) != 0 ||
+         !g_ascii_string_to_unsigned (text, 10, 1, 65535, &port, NULL) ||
+         (gint) port != settings->saved_port;
+}
+
+static void
+set_proxy_apply_state (ProxySettings *settings,
+                       gboolean       dirty)
+{
+  gtk_widget_set_sensitive (settings->apply, dirty);
+  if (dirty)
+    gtk_widget_add_css_class (settings->apply, "suggested-action");
+  else
+    gtk_widget_remove_css_class (settings->apply, "suggested-action");
+}
+
+static void
+refresh_proxy_nav_row (AdwActionRow *row,
+                       guint         mode,
+                       const gchar  *url)
+{
+  if (row == NULL)
+    return;
+  if (mode == 0)
+    {
+      adw_action_row_set_subtitle (row, _ ("Disabled"));
+      return;
+    }
+  if (mode == 1)
+    {
+      adw_action_row_set_subtitle (row, _ ("System"));
+      return;
+    }
+  g_autoptr (GUri) uri = url != NULL ? g_uri_parse (url, 0, NULL) : NULL;
+  if (uri == NULL)
+    {
+      adw_action_row_set_subtitle (row, _ ("Invalid configuration"));
+      return;
+    }
+  const gchar *proto =
+      g_str_equal (g_uri_get_scheme (uri), "socks5") ? "SOCKS5" : "HTTP";
+  const gchar *host = g_uri_get_host (uri);
+  gint port = g_uri_get_port (uri);
+  gboolean bracket =
+      host != NULL && host[0] != '[' && strchr (host, ':') != NULL;
+  g_autofree gchar *subtitle =
+      bracket ? g_strdup_printf ("%s · [%s]:%d", proto, host, port)
+              : g_strdup_printf ("%s · %s:%d", proto, host, port);
+  adw_action_row_set_subtitle (row, subtitle);
+}
+
+static void
+proxy_changed (GObject    *object G_GNUC_UNUSED,
+               GParamSpec *pspec G_GNUC_UNUSED,
+               gpointer    data)
+{
+  ProxySettings *settings = data;
+  gboolean manual = adw_combo_row_get_selected (settings->mode) == 2;
+  gtk_widget_set_visible (GTK_WIDGET (settings->type), manual);
+  gtk_widget_set_visible (GTK_WIDGET (settings->host), manual);
+  gtk_widget_set_visible (GTK_WIDGET (settings->port), manual);
+  g_cancellable_cancel (settings->cancel);
+  g_clear_object (&settings->cancel);
+  gtk_widget_set_sensitive (settings->test, TRUE);
+  set_proxy_apply_state (settings, proxy_is_dirty (settings));
+}
+
+typedef struct
+{
+  SoupMessage   *message;
+  GCancellable  *cancel;
+  ProxySettings *settings; /* Valid until cancellation on edit or close. */
+  guint          timeout;
+} ProxyTest;
+
+static gboolean
+proxy_timeout (gpointer data)
+{
+  ProxyTest *test = data;
+  test->timeout = 0;
+  if (!g_cancellable_is_cancelled (test->cancel))
+    {
+      gtk_widget_set_sensitive (test->settings->test, TRUE);
+      settings_toast (test->settings->test, _ ("Connection timed out"));
+      g_cancellable_cancel (test->cancel);
+    }
+  return G_SOURCE_REMOVE;
+}
+
+static void
+proxy_test_done (GObject      *source,
+                 GAsyncResult *result,
+                 gpointer      data)
+{
+  ProxyTest *test = data;
+  g_clear_handle_id (&test->timeout, g_source_remove);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GInputStream) stream =
+      soup_session_send_finish (SOUP_SESSION (source), result, &error);
+  if (!g_cancellable_is_cancelled (test->cancel))
+    {
+      GtkWidget *button = test->settings->test;
+      gtk_widget_set_sensitive (button, TRUE);
+      guint status = soup_message_get_status (test->message);
+      if (error != NULL)
+        {
+          settings_toast (button, error->message);
+        }
+      else if (status == SOUP_STATUS_UNAUTHORIZED ||
+               SOUP_STATUS_IS_SUCCESSFUL (status))
+        {
+          settings_toast (button, _ ("Connection successful"));
+        }
+      else
+        {
+          g_autofree gchar *message =
+              g_strdup_printf (_ ("Connection failed (HTTP %u)"), status);
+          settings_toast (button, message);
+        }
+    }
+  g_object_unref (test->message);
+  g_object_unref (test->cancel);
+  g_free (test);
+}
+
+static void
+proxy_clicked (GtkButton *button,
+               gpointer   data)
+{
+  ProxySettings *settings = data;
+  guint selected = adw_combo_row_get_selected (settings->mode);
+  const gchar *mode = proxy_modes[selected];
+  g_autofree gchar *url = NULL;
+  if (selected == 2)
+    {
+      adw_spin_row_update (settings->port);
+      gboolean socks = adw_combo_row_get_selected (settings->type) == 1;
+      const gchar *scheme = socks ? "socks5" : "http";
+      url = proxy_uri (scheme, gtk_editable_get_text (settings->host),
+                       adw_spin_row_get_value (settings->port));
+      if (url == NULL)
+        {
+          settings_toast (GTK_WIDGET (button), _ ("Invalid proxy address"));
+          return;
+        }
+    }
+  g_autoptr (SoupSession) session = proxy_session_new (mode, url);
+  if (GTK_WIDGET (button) == settings->apply)
+    {
+      const gchar *key = url != NULL ? "proxy_url" : NULL;
+      if (!config_set_pair ("proxy_mode", mode, key, url))
+        {
+          settings_toast (settings->apply, _ ("Failed to save setting"));
+          return;
+        }
+      g_set_object (&app->session, session);
+      md_set_proxy_resolver (soup_session_get_proxy_resolver (session));
+      settings->saved_mode = selected;
+      settings->saved_invalid = FALSE;
+      if (selected == 2)
+        {
+          settings->saved_type = adw_combo_row_get_selected (settings->type);
+          g_free (settings->saved_host);
+          settings->saved_host =
+              g_strdup (gtk_editable_get_text (settings->host));
+          settings->saved_port = (gint) adw_spin_row_get_value (settings->port);
+        }
+      refresh_proxy_nav_row (settings->nav_row, selected, url);
+      set_proxy_apply_state (settings, FALSE);
+      settings_toast (settings->apply, _ ("Proxy settings applied"));
+      return;
+    }
+
+  gtk_widget_set_sensitive (settings->test, FALSE);
+  g_clear_object (&settings->cancel);
+  settings->cancel = g_cancellable_new ();
+  ProxyTest *test = g_new0 (ProxyTest, 1);
+  test->settings = settings;
+  test->cancel = g_object_ref (settings->cancel);
+  test->timeout = g_timeout_add_seconds (15, proxy_timeout, test);
+  test->message = soup_message_new (SOUP_METHOD_GET, BALANCE_URL);
+  soup_message_add_flags (test->message, SOUP_MESSAGE_NO_REDIRECT);
+  soup_session_send_async (session, test->message, G_PRIORITY_DEFAULT,
+                           test->cancel, proxy_test_done, test);
+}
+
+void
+setup_proxy_settings (GtkBuilder *builder)
+{
+  ProxySettings *settings = g_new0 (ProxySettings, 1);
+  GObject *dialog = gtk_builder_get_object (builder, "settings_dialog");
+  g_object_set_data_full (dialog, "proxy-settings", settings,
+                          proxy_settings_free);
+  settings->nav_row = ADW_ACTION_ROW (
+      gtk_builder_get_object (builder, "proxy_nav_row"));
+  settings->mode =
+      ADW_COMBO_ROW (gtk_builder_get_object (builder, "proxy_mode"));
+  settings->type =
+      ADW_COMBO_ROW (gtk_builder_get_object (builder, "proxy_type"));
+  settings->host = GTK_EDITABLE (
+      gtk_builder_get_object (builder, "proxy_host"));
+  settings->port = ADW_SPIN_ROW (
+      gtk_builder_get_object (builder, "proxy_port"));
+  settings->apply = GTK_WIDGET (
+      gtk_builder_get_object (builder, "proxy_apply"));
+  settings->test = GTK_WIDGET (gtk_builder_get_object (builder, "proxy_test"));
+  bind_subpage_row (builder, ADW_PREFERENCES_DIALOG (dialog), "proxy_nav_row",
+                    "proxy_subpage");
+
+  const gchar *modes[] = { _ ("Disabled"), _ ("System"), _ ("Manual"), NULL };
+  const gchar *types[] = { "HTTP", "SOCKS5", NULL };
+  g_autoptr (GtkStringList) labels = gtk_string_list_new (modes);
+  g_autoptr (GtkStringList) protocols = gtk_string_list_new (types);
+  adw_combo_row_set_model (settings->mode, G_LIST_MODEL (labels));
+  adw_combo_row_set_model (settings->type, G_LIST_MODEL (protocols));
+  g_autofree gchar *mode = config_get ("proxy_mode");
+  g_autofree gchar *saved = config_get ("proxy_url");
+  g_autofree gchar *url = proxy_parse (saved);
+  g_autoptr (GUri) uri = url != NULL ? g_uri_parse (url, 0, NULL) : NULL;
+  guint selected = 1;
+  for (guint i = 0; i < G_N_ELEMENTS (proxy_modes); i++)
+    {
+      if (g_strcmp0 (mode, proxy_modes[i]) == 0)
+        selected = i;
+    }
+  adw_combo_row_set_selected (settings->mode, selected);
+  gboolean socks =
+      uri != NULL && g_str_equal (g_uri_get_scheme (uri), "socks5");
+  adw_combo_row_set_selected (settings->type, socks);
+  const gchar *host = uri != NULL ? g_uri_get_host (uri) : "127.0.0.1";
+  gint port = uri != NULL ? g_uri_get_port (uri) : 7890;
+  gtk_editable_set_text (settings->host, host);
+  adw_spin_row_set_value (settings->port, port);
+  gboolean invalid =
+      (selected == 2 && uri == NULL) ||
+      (mode != NULL && !g_str_equal (mode, proxy_modes[selected]));
+  settings->saved_mode = selected;
+  settings->saved_type = socks;
+  settings->saved_host = g_strdup (host);
+  settings->saved_port = port;
+  settings->saved_invalid = invalid;
+  refresh_proxy_nav_row (settings->nav_row, selected, url);
+  proxy_changed (NULL, NULL, settings);
+  g_signal_connect (settings->mode, "notify::selected",
+                    G_CALLBACK (proxy_changed), settings);
+  g_signal_connect (settings->type, "notify::selected",
+                    G_CALLBACK (proxy_changed), settings);
+  g_signal_connect (settings->host, "notify::text",
+                    G_CALLBACK (proxy_changed), settings);
+  g_signal_connect (settings->port, "notify::text",
+                    G_CALLBACK (proxy_changed), settings);
+  g_signal_connect (settings->apply, "clicked", G_CALLBACK (proxy_clicked),
+                    settings);
+  g_signal_connect (settings->test, "clicked", G_CALLBACK (proxy_clicked),
+                    settings);
+}
+
 static gboolean
 save_selected_choice (AdwComboRow  *row,
                       const gchar  *key,
@@ -702,6 +1060,8 @@ on_switch_preference_changed (AdwSwitchRow *row,
   *saved = active;
   if (saved == &app->auto_load_images)
     md_set_auto_load_images (active);
+  if (saved == &app->auto_compact)
+    refresh_dialog_context_nav (GTK_WIDGET (row));
   refresh_context ();
 }
 
@@ -767,6 +1127,8 @@ on_uint_preference_changed (AdwSpinRow *row,
       return;
     }
   *saved = value;
+  if (saved == &app->context_threshold || saved == &app->context_keep_turns)
+    refresh_dialog_context_nav (GTK_WIDGET (row));
   refresh_context ();
 }
 
@@ -1997,25 +2359,28 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
       "/io/github/fanenr/gchat/settings.ui");
   AdwDialog *dialog = ADW_DIALOG (
       gtk_builder_get_object (builder, "settings_dialog"));
+  AdwPreferencesGroup *api_group = ADW_PREFERENCES_GROUP (
+      gtk_builder_get_object (builder, "api_group"));
   AdwEntryRow *key_row = ADW_ENTRY_ROW (
       gtk_builder_get_object (builder, "key_row"));
-  AdwActionRow *key_source = ADW_ACTION_ROW (
-      gtk_builder_get_object (builder, "key_source"));
   AdwActionRow *session = ADW_ACTION_ROW (
       gtk_builder_get_object (builder, "session_path"));
+  AdwActionRow *config = ADW_ACTION_ROW (
+      gtk_builder_get_object (builder, "config_path"));
 
   if (app->api_key != NULL)
     gtk_editable_set_text (GTK_EDITABLE (key_row), app->api_key);
   g_signal_connect (key_row, "apply", G_CALLBACK (on_settings_key_apply), NULL);
 
   const gchar *env = g_getenv ("DEEPSEEK_API_KEY");
-  g_autofree gchar *config_file = store_config_path ();
-  g_autofree gchar *source =
-      (env != NULL && *env)
-          ? g_strdup (_ ("DEEPSEEK_API_KEY environment variable (overrides "
-                         "this setting)"))
-          : g_strdup_printf (_ ("Local configuration file: %s"), config_file);
-  adw_action_row_set_subtitle (key_source, source);
+  if (env != NULL && *env)
+    {
+      g_autofree gchar *source = g_markup_escape_text (
+          _ ("DEEPSEEK_API_KEY environment variable (overrides this setting)"),
+          -1);
+      adw_preferences_group_set_description (api_group, source);
+    }
+  setup_proxy_settings (builder);
 
   setup_combo_preference (builder, "theme", THEMES, G_N_ELEMENTS (THEMES),
                           G_CALLBACK (on_theme_selected));
@@ -2033,6 +2398,12 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
   setup_uint_preference (builder, "context_threshold", &app->context_threshold);
   setup_uint_preference (builder, "context_keep_turns",
                          &app->context_keep_turns);
+  AdwActionRow *context_nav_row = ADW_ACTION_ROW (
+      gtk_builder_get_object (builder, "context_nav_row"));
+  g_object_set_data (G_OBJECT (dialog), "context-nav-row", context_nav_row);
+  refresh_context_nav_row (context_nav_row);
+  bind_subpage_row (builder, ADW_PREFERENCES_DIALOG (dialog),
+                    "context_nav_row", "context_subpage");
   AdwActionRow *default_prompt_row = ADW_ACTION_ROW (
       gtk_builder_get_object (builder, "default_prompt_row"));
   refresh_default_prompt_row (default_prompt_row);
@@ -2049,5 +2420,7 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
 
   g_autofree gchar *session_path = store_session_path ();
   adw_action_row_set_subtitle (session, session_path);
+  g_autofree gchar *config_path = store_config_path ();
+  adw_action_row_set_subtitle (config, config_path);
   adw_dialog_present (dialog, app->window);
 }

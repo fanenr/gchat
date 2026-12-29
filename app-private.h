@@ -800,6 +800,7 @@ void               setup_combo_preference     (GtkBuilder   *builder,
 /* Borrow setting, key, and saved; they must outlive the dialog. */
 void               setup_font_settings        (GtkBuilder        *builder,
                                                const FontSetting *setting);
+void               setup_proxy_settings       (GtkBuilder *builder);
 void               setup_switch_preference    (GtkBuilder  *builder,
                                                const gchar *key,
                                                gboolean    *saved);

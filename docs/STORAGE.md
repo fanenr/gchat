@@ -24,6 +24,8 @@
 | Key | Values / Default |
 | --- | --- |
 | `api_key` | DeepSeek API key (overridden at runtime if `DEEPSEEK_API_KEY` is set) |
+| `proxy_mode` | `"disabled"`, `"system"` (default), or `"manual"` |
+| `proxy_url` | Manual proxy URI with an explicit port, e.g. `http://127.0.0.1:7890` or `socks5://[::1]:1080`. No credentials, path, query, or fragment. Other modes retain this value. |
 | `theme` | `"system"` (default), `"light"`, or `"dark"` |
 | `language` | `"system"` (default), `"en"`, or `"zh_CN"` (applied on restart) |
 | `web_enabled` | `"true"` or `"false"` (default `"false"`) |

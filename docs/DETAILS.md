@@ -36,6 +36,14 @@ This document covers the code structure, session handling, and packaging of `gch
 
 Each module removes its own timers and frame callbacks. `app.c` coordinates cleanup before destroying the window and repeats it to remove callbacks queued during destruction.
 
+### Proxy routing
+
+`proxy.c` creates the `SoupSession` for chat, compression, balance and update checks. Applying proxy settings replaces the session for new requests. Active requests retain their session. Each remote image task captures the resolver before starting its worker. The connection test uses a separate session with the unsaved settings. It queries the balance endpoint without credentials or redirects and accepts HTTP 401 or 2xx.
+
+Disabled mode bypasses proxy resolution. Manual mode uses `GSimpleProxyResolver` with one HTTP or SOCKS5 proxy and no direct fallback. Invalid manual settings block requests. System mode requests a fresh connection so a pooled connection cannot bypass a new proxy decision.
+
+On macOS, CFNetwork reads system settings and runs inline or URL-based PAC scripts on a worker with cancellation and a ten-second deadline. Only the script can select a direct connection. If PAC execution fails, the request fails. The resolver passes supported routes to GIO in order. GIO supplies the destination scheme, host and port, not the request path. PAC rules that depend on paths cannot distinguish requests to the same origin. Linux uses the default GIO resolver. AppImage enables the desktop portal by default. System proxy and PAC support depend on the installed backend.
+
 ### Requests and streaming
 
 `net.c` builds the request from the effective system prompt, the summary, messages outside the summary, and the current question, in that order. Without a summary, the request includes the full history. Unsent drafts and saved reasoning stay local. For requests with images, a `GTask` worker encodes a private snapshot of the messages.

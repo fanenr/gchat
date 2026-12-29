@@ -772,6 +772,14 @@ md_code_card (const gchar *lang,
 
 /* ---------- remote images ---------- */
 
+static GProxyResolver *image_resolver;
+
+void
+md_set_proxy_resolver (GProxyResolver *resolver)
+{
+  g_set_object (&image_resolver, resolver);
+}
+
 static void
 image_request_free (gpointer data)
 {
@@ -779,6 +787,7 @@ image_request_free (gpointer data)
   g_clear_handle_id (&request->timeout, g_source_remove);
   g_weak_ref_clear (&request->widget);
   g_free (request->url);
+  g_clear_object (&request->resolver);
   g_clear_object (&request->cancel);
   g_free (request);
 }
@@ -804,16 +813,15 @@ md_image_url_allowed (const gchar *url)
 
 /* Remote images use a separate session without API credentials. */
 static GdkPixbuf *
-load_remote_image (const gchar  *url,
-                   gint          max_width,
-                   gint          max_height,
+load_remote_image (ImageRequest *request,
                    GCancellable *cancel)
 {
   g_autoptr (SoupSession) session = soup_session_new ();
   g_autoptr (SoupMessage) message =
-      soup_message_new (SOUP_METHOD_GET, url);
+      soup_message_new (SOUP_METHOD_GET, request->url);
   if (message == NULL)
     return NULL;
+  soup_session_set_proxy_resolver (session, request->resolver);
   soup_session_set_timeout (session, 15);
   soup_message_set_flags (message, SOUP_MESSAGE_NO_REDIRECT |
                                        SOUP_MESSAGE_DO_NOT_USE_AUTH_CACHE);
@@ -829,8 +837,8 @@ load_remote_image (const gchar  *url,
   g_autoptr (GBytes) bytes = image_read_stream (stream, cancel, NULL);
   if (bytes == NULL)
     return NULL;
-  return decode_image_scaled (bytes, IMAGE_REMOTE, max_width, max_height, NULL,
-                              NULL, NULL);
+  return decode_image_scaled (bytes, IMAGE_REMOTE, request->max_width,
+                              request->max_height, NULL, NULL, NULL);
 }
 
 static MdImageLoader image_loader;
@@ -852,8 +860,7 @@ image_load_thread (GTask        *task,
   GdkPixbuf *pixbuf =
       loader != NULL
           ? loader (request->url, cancel)
-          : load_remote_image (request->url, request->max_width,
-                               request->max_height, cancel);
+          : load_remote_image (request, cancel);
   g_task_return_pointer (task, pixbuf, g_object_unref);
 }
 
@@ -963,6 +970,7 @@ start_remote_image (GtkWidget       *widget,
   ImageRequest *request = g_new0 (ImageRequest, 1);
   g_weak_ref_init (&request->widget, widget);
   request->url = g_strdup (url);
+  g_set_object (&request->resolver, image_resolver);
   request->cancel = g_object_ref (cancel);
   request->timeout = g_timeout_add_seconds (20, md_image_timed_out, request);
   request->max_width = max_width;

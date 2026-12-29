@@ -1640,6 +1640,15 @@ gboolean
 config_set (const gchar *name,
             const gchar *value)
 {
+  return config_set_pair (name, value, NULL, NULL);
+}
+
+gboolean
+config_set_pair (const gchar *name,
+                 const gchar *value,
+                 const gchar *other,
+                 const gchar *second)
+{
   g_autofree gchar *path = store_config_path ();
   g_autoptr (JsonObject) root = NULL;
 
@@ -1674,5 +1683,7 @@ config_set (const gchar *name,
     }
 
   json_object_set_string_member (root, name, value != NULL ? value : "");
+  if (other != NULL)
+    json_object_set_string_member (root, other, second != NULL ? second : "");
   return write_config (path, g_steal_pointer (&root));
 }

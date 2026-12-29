@@ -10,6 +10,7 @@
 #ifdef __APPLE__
 #include "macos-bundle.h"
 #endif
+#include "proxy-private.h"
 
 #ifdef GDK_WINDOWING_MACOS
 #include <gdk/macos/gdkmacos.h>
@@ -2220,8 +2221,10 @@ gchat_main (int     argc,
   app->api_key = (env_key != NULL && *env_key)
                      ? g_strdup (env_key)
                      : config_get ("api_key");
-  app->session = soup_session_new_with_options ("user-agent",
-                                                "gchat/" GCHAT_VERSION, NULL);
+  g_autofree gchar *mode = config_get ("proxy_mode");
+  g_autofree gchar *url = config_get ("proxy_url");
+  app->session = proxy_session_new (mode, url);
+  md_set_proxy_resolver (soup_session_get_proxy_resolver (app->session));
 
   /* Prevent GTK initialization from resetting the locale prepared by
      i18n_init(). */
@@ -2251,6 +2254,7 @@ app_clear (void)
       g_clear_object (&app->window);
     }
   g_clear_object (&app->session);
+  md_set_proxy_resolver (NULL);
   request_clear ();
   g_clear_object (&app->image_cancel);
   update_clear ();
