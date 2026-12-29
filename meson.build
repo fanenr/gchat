@@ -83,6 +83,7 @@ app_core_sources = files(
   'net.c',
   'selection.c',
   'settings.c',
+  'update.c',
 )
 md_sources = files('md-widgets.c', 'md-view.c', 'md-stream.c', 'image-decode.c')
 app_deps = store_deps + md_deps

@@ -6,6 +6,7 @@ md-widgets.c
 net.c
 settings.c
 store.c
+update.c
 ui/content.blp
 ui/settings.blp
 ui/shell.blp

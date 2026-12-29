@@ -14,6 +14,7 @@
 - **Context**: Set a default or per-session system prompt. Summarize earlier messages manually or automatically without deleting the originals or attachments. See [Context management](docs/DETAILS.md#context-management).
 - **Usage**: Inspect token counts per reply and totals per session. **Settings → Usage** shows statistics by time range and model, along with your account balance.
 - **Appearance and language**: Follow the system theme or choose light or dark. Set separate fonts and sizes for prose and code. Restart after switching between English and Simplified Chinese.
+- **Updates**: Checks GitHub Releases for newer versions automatically on startup (configurable in **Settings → Other → About**) and lets you open the release page when a new version is available.
 
 ## Build and run
 
@@ -156,6 +157,8 @@ Sessions and attachments live in `~/.local/share/gchat/`. To back them up, quit 
 The API key and preferences live separately in `~/.config/gchat/config.json`. You can also set `DEEPSEEK_API_KEY` to override the saved key.
 
 **Share user metadata** is off by default. When enabled, `gchat` sends the local date, weekday, app platform, and interface language with new messages. It does not send your location.
+
+**Check for updates automatically** is on by default. When at least 24 hours have passed since the last successful check (including `404` when no release exists), `gchat` queries the GitHub Releases API on startup without sending your DeepSeek API key. Failed automatic checks stay silent.
 
 ## Tests
 

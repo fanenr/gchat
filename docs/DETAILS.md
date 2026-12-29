@@ -16,6 +16,7 @@ This document covers the code structure, session handling, and packaging of `gch
 | `image-cache.c` | Attachment previews, bounded LRU texture and metadata caches, file import and clipboard paste |
 | `net.c` | `libsoup3` HTTP/SSE streaming, worker-thread request encoding, context estimation, and compression |
 | `settings.c` | Settings dialog, API key and prompt editors, theme/font CSS, and usage/balance page |
+| `update.c` | GitHub Releases update check, version comparison, throttling, and release link opening |
 | `md.h`, `md-private.h`, `md-widgets.c`, `md-view.c`, `md-stream.c` | `md4c` Markdown renderer, code cards, tables, remote images, and incremental streaming engine |
 | `store.c` / `store.h` | `Message` reference management, SQLite schema and persistence, process lock, and configuration cache |
 | `i18n.c` / `i18n.h` | Startup locale matching and `gettext` setup |
@@ -78,6 +79,12 @@ For example, five question-and-answer pairs contain ten messages. Keeping two re
 Chat requests set `stream_options.include_usage`. Both chat and compression requests read input, cache hit and miss, output, and reasoning token counts from `usage`. The cache hit count comes from `prompt_cache_hit_tokens` or, if absent, `prompt_tokens_details.cached_tokens`.
 
 Each assistant message stores its own usage snapshot. The independent `usage_events` table provides session totals and statistics by time range and model in **Settings → Usage**. Clearing usage history leaves messages and snapshots intact. Opening the usage page or clicking refresh queries `GET /user/balance` asynchronously with the active API key.
+
+### Update checks
+
+When **Check for updates automatically** is enabled (the default), `gchat` queries `GET https://api.github.com/repos/fanenr/gchat/releases/latest` three seconds after startup if at least 24 hours have passed since the last successful check (including `404` responses when no release exists). The request omits the DeepSeek API key and cancels any non-HTTPS redirect.
+
+`update.c` ignores drafts and prereleases, accepts optional `v`/`V`-prefixed two- or three-part numeric versions, and accepts only `https://github.com/...` release URLs. When a newer version is found, automatic checks show a toast with a **View** button, and **Settings → Other → About** displays the version and button. Automatic failures stay silent without updating `last_update_check`. Manual checks in **Settings → Other → About** bypass throttling and update the version row status directly.
 
 ### Markdown and media
 

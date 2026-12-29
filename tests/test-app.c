@@ -2971,6 +2971,7 @@ open_settings_dialog (AdwDialog **dialog_out)
   setup_switch_preference (builder, "auto_compact", &app->auto_compact);
   setup_switch_preference (builder, "latest_reminder", &app->latest_reminder);
   setup_switch_preference (builder, "auto_load_images", &app->auto_load_images);
+  setup_switch_preference (builder, "check_updates", &app->check_updates);
   setup_uint_preference (builder, "context_keep_turns",
                          &app->context_keep_turns);
   setup_combo_preference (builder, "language", LANGUAGES,
@@ -3010,6 +3011,16 @@ settings_preferences_and_feedback (void)
   g_assert_true (load_bool_preference ("auto_load_images", FALSE));
   adw_switch_row_set_active (images, FALSE);
   g_assert_false (load_bool_preference ("auto_load_images", FALSE));
+  g_assert_true (load_bool_preference ("check_updates", TRUE));
+  AdwSwitchRow *updates = ADW_SWITCH_ROW (
+      gtk_builder_get_object (builder, "check_updates"));
+  g_assert_false (adw_switch_row_get_active (updates));
+  adw_switch_row_set_active (updates, TRUE);
+  g_assert_true (app->check_updates);
+  g_assert_true (load_bool_preference ("check_updates", FALSE));
+  adw_switch_row_set_active (updates, FALSE);
+  g_assert_false (app->check_updates);
+  g_assert_false (load_bool_preference ("check_updates", TRUE));
 
   AdwComboRow *lang = ADW_COMBO_ROW (
       gtk_builder_get_object (builder, "language"));
@@ -4406,6 +4417,349 @@ balance_key_change_cancels_stale_fetch (void)
 }
 
 static void
+update_version_compare (void)
+{
+  guint parts[3];
+  g_assert_true (update_parse_version ("0.1.0", parts));
+  g_assert_cmpuint (parts[0], ==, 0);
+  g_assert_cmpuint (parts[1], ==, 1);
+  g_assert_cmpuint (parts[2], ==, 0);
+
+  g_assert_true (update_parse_version ("v1.2", parts));
+  g_assert_cmpuint (parts[0], ==, 1);
+  g_assert_cmpuint (parts[1], ==, 2);
+  g_assert_cmpuint (parts[2], ==, 0);
+
+  g_assert_true (update_parse_version ("V2.10.3", parts));
+  g_assert_cmpuint (parts[0], ==, 2);
+  g_assert_cmpuint (parts[1], ==, 10);
+  g_assert_cmpuint (parts[2], ==, 3);
+
+  g_assert_false (update_parse_version (NULL, parts));
+  g_assert_false (update_parse_version ("", parts));
+  g_assert_false (update_parse_version ("v", parts));
+  g_assert_false (update_parse_version ("1", parts));
+  g_assert_false (update_parse_version ("1.2.3.4", parts));
+  g_assert_false (update_parse_version ("0.2.0-rc.1", parts));
+  g_assert_false (update_parse_version ("0.2.a", parts));
+  g_assert_false (update_parse_version ("999999999999.0.0", parts));
+
+  g_assert_true (update_is_newer ("0.1.0", "v0.2.0"));
+  g_assert_true (update_is_newer ("0.2.0", "0.10.0"));
+  g_assert_true (update_is_newer ("0.1.0", "1.0"));
+  g_assert_false (update_is_newer ("0.1.0", "v0.1.0"));
+  g_assert_false (update_is_newer ("0.2.0", "0.1.9"));
+  g_assert_false (update_is_newer ("0.1.0", "0.2.0-beta.1"));
+}
+
+static void
+update_parse_release_cases (void)
+{
+  static const gchar valid_json[] =
+      "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,"
+      "\"html_url\":\"https://github.com/fanenr/gchat/releases/tag/v0.2.0\"}";
+  g_autoptr (GBytes) valid = g_bytes_new_static (valid_json,
+                                                 sizeof valid_json - 1);
+  g_autoptr (UpdateInfo) info = parse_update_release (valid);
+  g_assert_nonnull (info);
+  g_assert_cmpstr (info->version, ==, "0.2.0");
+  g_assert_cmpstr (info->url, ==,
+                   "https://github.com/fanenr/gchat/releases/tag/v0.2.0");
+
+  static const gchar draft_json[] =
+      "{\"tag_name\":\"v0.2.0\",\"draft\":true,\"prerelease\":false,"
+      "\"html_url\":\"https://github.com/fanenr/gchat/releases/tag/v0.2.0\"}";
+  g_autoptr (GBytes) draft = g_bytes_new_static (draft_json,
+                                                 sizeof draft_json - 1);
+  g_assert_null (parse_update_release (draft));
+
+  static const gchar pre_json[] =
+      "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":true,"
+      "\"html_url\":\"https://github.com/fanenr/gchat/releases/tag/v0.2.0\"}";
+  g_autoptr (GBytes) pre = g_bytes_new_static (pre_json, sizeof pre_json - 1);
+  g_assert_null (parse_update_release (pre));
+
+  static const gchar http_json[] =
+      "{\"tag_name\":\"v0.2.0\",\"html_url\":"
+      "\"http://github.com/fanenr/gchat/releases/tag/v0.2.0\"}";
+  g_autoptr (GBytes) http = g_bytes_new_static (http_json,
+                                                sizeof http_json - 1);
+  g_assert_null (parse_update_release (http));
+
+  static const gchar foreign_json[] =
+      "{\"tag_name\":\"v0.2.0\",\"html_url\":"
+      "\"https://example.com/fanenr/gchat/releases/tag/v0.2.0\"}";
+  g_autoptr (GBytes) foreign = g_bytes_new_static (foreign_json,
+                                                   sizeof foreign_json - 1);
+  g_assert_null (parse_update_release (foreign));
+
+  g_assert_false (update_url_valid (
+      "https://user@github.com/fanenr/gchat/releases/tag/v0.2.0"));
+  g_assert_false (update_url_valid (
+      "https://github.com:8443/fanenr/gchat/releases/tag/v0.2.0"));
+}
+
+static void
+update_check_throttle (void)
+{
+  g_assert_true (config_set ("last_update_check", NULL));
+  g_assert_true (update_check_due (100000));
+
+  g_assert_true (config_set ("last_update_check", "not-a-number"));
+  g_assert_true (update_check_due (100000));
+
+  g_assert_true (config_set ("last_update_check", "100000"));
+  g_assert_false (update_check_due (100000 + UPDATE_CHECK_INTERVAL_SEC - 1));
+  g_assert_true (update_check_due (100000 + UPDATE_CHECK_INTERVAL_SEC));
+  /* Clock moving backward allows a check instead of stalling indefinitely. */
+  g_assert_true (update_check_due (99999));
+  g_assert_true (config_set ("last_update_check", NULL));
+}
+
+typedef struct
+{
+  guint              status;
+  const gchar       *body;
+  gboolean           saw_auth;
+  guint              target_requests;
+  SoupServerMessage *paused_slow;
+  const gchar       *target_url;
+} UpdateServerState;
+
+static void
+update_server_handler (SoupServer        *server G_GNUC_UNUSED,
+                       SoupServerMessage *msg,
+                       const char        *path,
+                       GHashTable        *query G_GNUC_UNUSED,
+                       gpointer           user_data)
+{
+  UpdateServerState *state = user_data;
+  if (g_str_equal (path, "/redirect-http"))
+    {
+      SoupMessageHeaders *headers =
+          soup_server_message_get_response_headers (msg);
+      soup_server_message_set_status (msg, SOUP_STATUS_FOUND, NULL);
+      soup_message_headers_append (headers, "Location", state->target_url);
+      return;
+    }
+  if (g_str_equal (path, "/target"))
+    {
+      state->target_requests++;
+      soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
+      soup_server_message_set_response (msg, "application/json",
+                                        SOUP_MEMORY_COPY, "{}", 2);
+      return;
+    }
+  if (g_str_equal (path, "/slow"))
+    {
+      static const gchar stale_body[] =
+          "{\"tag_name\":\"v88.0.0\",\"draft\":false,\"prerelease\":false,"
+          "\"html_url\":"
+          "\"https://github.com/fanenr/gchat/releases/tag/v88.0.0\"}";
+      soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
+      soup_server_message_set_response (msg, "application/json",
+                                        SOUP_MEMORY_COPY, stale_body,
+                                        strlen (stale_body));
+      state->paused_slow = g_object_ref (msg);
+      soup_server_message_pause (msg);
+      return;
+    }
+  SoupMessageHeaders *headers = soup_server_message_get_request_headers (msg);
+  if (soup_message_headers_get_one (headers, "Authorization") != NULL)
+    state->saw_auth = TRUE;
+  soup_server_message_set_status (msg, state->status, NULL);
+  const gchar *body = state->body != NULL ? state->body : "";
+  soup_server_message_set_response (msg, "application/json", SOUP_MEMORY_COPY,
+                                    body, strlen (body));
+}
+
+static void
+update_http_behavior (void)
+{
+  if (!setup_ui ())
+    return;
+  app->session = soup_session_new ();
+  g_free (app->api_key);
+  app->api_key = g_strdup ("secret-key");
+  g_assert_true (config_set ("last_update_check", NULL));
+
+  UpdateServerState state = { 0 };
+  g_autoptr (SoupServer) server = soup_server_new (NULL, NULL);
+  soup_server_add_handler (server, "/releases/latest", update_server_handler,
+                           &state, NULL);
+  soup_server_add_handler (server, "/redirect-http", update_server_handler,
+                           &state, NULL);
+  soup_server_add_handler (server, "/target", update_server_handler,
+                           &state, NULL);
+  soup_server_add_handler (server, "/slow", update_server_handler,
+                           &state, NULL);
+  g_autoptr (GError) error = NULL;
+  if (!soup_server_listen_local (server, 0, 0, &error))
+    {
+      g_test_skip (error != NULL ? error->message : "localhost listen failed");
+      teardown ();
+      return;
+    }
+  GSList *uris = soup_server_get_uris (server);
+  g_assert_nonnull (uris);
+  g_autofree gchar *base = g_uri_to_string (uris->data);
+  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
+  g_autofree gchar *url = g_strconcat (base, "releases/latest", NULL);
+  g_autofree gchar *redirect_url = g_strconcat (base, "redirect-http", NULL);
+  g_autofree gchar *target_url = g_strconcat (base, "target", NULL);
+  g_autofree gchar *slow_url = g_strconcat (base, "slow", NULL);
+  state.target_url = target_url;
+
+  g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
+      "/cc/arthur63/gchat/settings.ui");
+  AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG (
+      gtk_builder_get_object (builder, "settings_dialog"));
+  AdwActionRow *version = ADW_ACTION_ROW (
+      gtk_builder_get_object (builder, "version"));
+  GtkWidget *action =
+      GTK_WIDGET (gtk_builder_get_object (builder, "update_action"));
+  GtkWidget *check =
+      GTK_WIDGET (gtk_builder_get_object (builder, "update_check"));
+  setup_update_ui (builder, dialog);
+
+  /* Automatic failure stays silent and does not record last_update_check. */
+  state.status = SOUP_STATUS_INTERNAL_SERVER_ERROR;
+  state.body = "{}";
+  check_updates_url (url, FALSE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (state.saw_auth);
+  g_assert_cmpint (app->update.status, ==, UPDATE_IDLE);
+  g_assert_null (app->update.available);
+  g_autofree gchar *saved_time = config_get ("last_update_check");
+  g_assert_null (saved_time);
+  g_assert_cmpstr (adw_action_row_get_subtitle (version), ==,
+                   GCHAT_VERSION " · GTK 4 + libadwaita");
+  g_assert_false (gtk_widget_get_visible (action));
+
+  /* Manual failure updates the About row without showing a toast. */
+  check_updates_url (url, TRUE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpint (app->update.status, ==, UPDATE_FAILED);
+  g_assert_cmpstr (adw_action_row_get_subtitle (version), ==,
+                   GCHAT_VERSION " · Update check failed");
+  g_assert_false (widget_contains_label (app->toasts, "Update check failed"));
+
+  /* Non-HTTPS redirect cancels the request, clears state, and allows retry. */
+  app->update.status = UPDATE_IDLE;
+  check_updates_url (redirect_url, FALSE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpuint (state.target_requests, ==, 0);
+  g_assert_cmpint (app->update.status, ==, UPDATE_IDLE);
+  g_assert_true (gtk_widget_get_sensitive (check));
+
+  check_updates_url (redirect_url, TRUE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpuint (state.target_requests, ==, 0);
+  g_assert_cmpint (app->update.status, ==, UPDATE_FAILED);
+  g_assert_true (gtk_widget_get_sensitive (check));
+  g_assert_cmpstr (adw_action_row_get_subtitle (version), ==,
+                   GCHAT_VERSION " · Update check failed");
+
+  /* Matching the current version reports up to date and records the check. */
+  state.status = SOUP_STATUS_OK;
+  state.body =
+      "{\"tag_name\":\"v" GCHAT_VERSION "\","
+      "\"draft\":false,\"prerelease\":false,\"html_url\":"
+      "\"https://github.com/fanenr/gchat/releases/tag/v" GCHAT_VERSION "\"}";
+  check_updates_url (url, TRUE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpint (app->update.status, ==, UPDATE_UP_TO_DATE);
+  g_assert_null (app->update.available);
+  saved_time = config_get ("last_update_check");
+  g_assert_nonnull (saved_time);
+  g_clear_pointer (&saved_time, g_free);
+  g_assert_cmpstr (adw_action_row_get_subtitle (version), ==,
+                   GCHAT_VERSION " · Up to date");
+
+  /* 404 is treated as no releases yet and records last_update_check. */
+  g_assert_true (config_set ("last_update_check", NULL));
+  state.status = SOUP_STATUS_NOT_FOUND;
+  state.body = "{\"message\":\"Not Found\"}";
+  check_updates_url (url, FALSE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpint (app->update.status, ==, UPDATE_NO_RELEASES);
+  saved_time = config_get ("last_update_check");
+  g_assert_nonnull (saved_time);
+  g_clear_pointer (&saved_time, g_free);
+  g_assert_cmpstr (adw_action_row_get_subtitle (version), ==,
+                   GCHAT_VERSION " · No releases yet");
+
+  /* Replacing a slow request ignores the stale callback once released. */
+  state.status = SOUP_STATUS_OK;
+  state.body =
+      "{\"tag_name\":\"v99.0.0\",\"draft\":false,\"prerelease\":false,"
+      "\"html_url\":\"https://github.com/fanenr/gchat/releases/tag/v99.0.0\"}";
+  check_updates_url (slow_url, FALSE);
+  while (state.paused_slow == NULL)
+    g_main_context_iteration (NULL, TRUE);
+  GCancellable *stale_cancel = app->update.cancel;
+  g_object_add_weak_pointer (G_OBJECT (stale_cancel),
+                             (gpointer *) &stale_cancel);
+  check_updates_url (url, FALSE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  soup_server_message_unpause (state.paused_slow);
+  g_clear_object (&state.paused_slow);
+  gint64 deadline = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
+  while (stale_cancel != NULL && g_get_monotonic_time () < deadline)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_null (stale_cancel);
+  g_assert_false (state.saw_auth);
+  g_assert_cmpint (app->update.status, ==, UPDATE_AVAILABLE);
+  g_assert_nonnull (app->update.available);
+  g_assert_cmpstr (app->update.available->version, ==, "99.0.0");
+  g_assert_cmpstr (adw_action_row_get_subtitle (version), ==,
+                   GCHAT_VERSION " · Update available: 99.0.0");
+  g_assert_true (gtk_widget_get_visible (action));
+  g_assert_true (widget_contains_label (app->toasts,
+                                        "gchat 99.0.0 is available"));
+
+  /* A later failure keeps the already-discovered update intact. */
+  state.status = SOUP_STATUS_FORBIDDEN;
+  state.body = "{}";
+  check_updates_url (url, TRUE);
+  while (app->update.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpint (app->update.status, ==, UPDATE_AVAILABLE);
+  g_assert_nonnull (app->update.available);
+  g_assert_true (gtk_widget_get_visible (action));
+
+  /* Closing the dialog detaches its widgets cleanly before teardown. */
+  adw_dialog_present (ADW_DIALOG (dialog), app->window);
+  adw_dialog_close (ADW_DIALOG (dialog));
+  g_clear_object (&builder);
+  g_assert_null (app->update.widgets);
+
+  /* Disabling automatic checks prevents scheduling the startup timer. */
+  g_clear_pointer (&app->update.available, update_info_free);
+  app->update.status = UPDATE_IDLE;
+  g_assert_true (config_set ("last_update_check", NULL));
+  app->check_updates = FALSE;
+  schedule_update_check ();
+  g_assert_cmpuint (app->update.timer, ==, 0);
+  app->check_updates = TRUE;
+  schedule_update_check ();
+  g_assert_cmpuint (app->update.timer, !=, 0);
+  cancel_update_check ();
+  g_assert_cmpuint (app->update.timer, ==, 0);
+
+  soup_server_disconnect (server);
+  g_assert_true (config_set ("last_update_check", NULL));
+  teardown ();
+}
+
+static void
 malformed_stream (void)
 {
   if (!setup_ui ())
@@ -5348,6 +5702,10 @@ main (int    argc,
   g_test_add_func ("/app/stale-retry-toast-ignored", stale_retry_toast_ignored);
   g_test_add_func ("/app/balance/key-change-cancels-stale-fetch",
                    balance_key_change_cancels_stale_fetch);
+  g_test_add_func ("/app/update/version-compare", update_version_compare);
+  g_test_add_func ("/app/update/parse-release", update_parse_release_cases);
+  g_test_add_func ("/app/update/check-due", update_check_throttle);
+  g_test_add_func ("/app/update/http-behavior", update_http_behavior);
   g_test_add_func ("/app/sse-stream/malformed", malformed_stream);
   g_test_add_func ("/app/input-key-capture", input_key_capture);
   g_test_add_func ("/app/choice-shortcuts", choice_shortcuts);

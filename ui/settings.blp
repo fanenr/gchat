@@ -313,6 +313,32 @@ Adw.PreferencesDialog settings_dialog {
       Adw.ActionRow version {
         title: "gchat";
         use-markup: false;
+
+        [suffix]
+        Gtk.Spinner update_spinner {
+          visible: false;
+          valign: center;
+        }
+
+        [suffix]
+        Gtk.Button update_action {
+          visible: false;
+          valign: center;
+          label: _("View");
+          styles [ "suggested-action" ]
+        }
+
+        [suffix]
+        Gtk.Button update_check {
+          valign: center;
+          icon-name: "view-refresh-symbolic";
+          tooltip-text: _("Check for updates");
+          styles [ "flat" ]
+        }
+      }
+
+      Adw.SwitchRow check_updates {
+        title: _("Check for updates automatically");
       }
 
       Adw.ActionRow session_path {

@@ -14,6 +14,7 @@
 
 #define API_URL "https://api.deepseek.com/chat/completions"
 #define BALANCE_URL "https://api.deepseek.com/user/balance"
+#define UPDATE_URL "https://api.github.com/repos/fanenr/gchat/releases/latest"
 
 #define CHAT_BAR_FADE_MS 1200
 #define STREAM_MIN_CHARS_PER_SEC 45.0
@@ -23,6 +24,9 @@
 #define INPUT_MAX_HEIGHT 210
 #define ATTACHMENT_THUMB_SIZE 64
 #define BALANCE_MAX_BYTES (64 * 1024)
+#define UPDATE_MAX_BYTES (512 * 1024)
+#define UPDATE_CHECK_DELAY_SEC 3
+#define UPDATE_CHECK_INTERVAL_SEC (24 * 60 * 60)
 #define SUMMARY_MAX_BYTES (256 * 1024)
 #define REQUEST_MAX_SIZE (48 * 1024 * 1024)
 #define REQUEST_MAX_IMAGES 600
@@ -116,6 +120,38 @@ typedef struct
   guint      retry_source;
 } UsageState;
 
+typedef enum
+{
+  UPDATE_IDLE,
+  UPDATE_UP_TO_DATE,
+  UPDATE_NO_RELEASES,
+  UPDATE_AVAILABLE,
+  UPDATE_FAILED
+} UpdateStatus;
+
+typedef struct
+{
+  gchar *version;
+  gchar *url;
+} UpdateInfo;
+
+typedef struct
+{
+  AdwActionRow *row;     /* Borrowed row in the open settings dialog. */
+  GtkWidget    *spinner; /* Borrowed spinner widget in row. */
+  GtkWidget    *action;  /* Borrowed release link button in row. */
+  GtkWidget    *check;   /* Borrowed refresh button in row. */
+} UpdateRowWidgets;
+
+typedef struct
+{
+  GCancellable     *cancel;
+  guint             timer;
+  UpdateInfo       *available; /* Owned when a newer release is known. */
+  UpdateStatus      status;
+  UpdateRowWidgets *widgets;   /* Borrowed while the settings dialog is open. */
+} UpdateState;
+
 typedef struct
 {
   Stick chat, input;
@@ -163,6 +199,7 @@ typedef struct
   ReplyState    reply;
   SearchState   sidebar_search;
   UsageState    usage;
+  UpdateState   update;
   ScrollState   scroll;
   InputLayout   layout;
   HistoryState  history;
@@ -188,7 +225,7 @@ typedef struct
 
   gboolean      syncing, preedit, closing, save_failed;
   gboolean      web_enabled, auto_title, confirm_delete_chat, latest_reminder;
-  gboolean      auto_load_images;
+  gboolean      auto_load_images, check_updates;
 
   guint         draft_save_source;
   gdouble       context_fraction;
@@ -325,6 +362,8 @@ extern const FontSetting FONT_SETTINGS[2];
 void          app_clear                (void);
 void          app_toast                (const gchar *msg);
 void          app_toast_retry          (const gchar *msg);
+void          app_toast_update         (const gchar *version,
+                                        const gchar *url);
 void          build_shell              (void);
 void          clear_box_children       (GtkBox *box);
 void          clear_edit               (Chat *chat);
@@ -732,3 +771,24 @@ UsagePageState    *setup_usage_page           (GtkBuilder           *builder,
                                                AdwPreferencesDialog *dialog);
 gint64             usage_range_since          (const gchar *range,
                                                GDateTime   *now);
+
+/* update.c */
+void        cancel_update_check   (void);
+void        check_updates_url     (const gchar *url,
+                                   gboolean     manual);
+void        open_update_url       (const gchar *url,
+                                   GtkWindow   *parent);
+/* Return an owned UpdateInfo parsed from a GitHub release response, or NULL. */
+UpdateInfo *parse_update_release  (GBytes *bytes);
+void        schedule_update_check (void);
+void        setup_update_ui       (GtkBuilder           *builder,
+                                   AdwPreferencesDialog *dialog);
+gboolean    update_check_due      (gint64 now_sec);
+void        update_clear          (void);
+void        update_info_free      (UpdateInfo *info);
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (UpdateInfo, update_info_free)
+gboolean    update_is_newer       (const gchar *current,
+                                   const gchar *candidate);
+gboolean    update_parse_version  (const gchar *text,
+                                   guint        parts[3]);
+gboolean    update_url_valid      (const gchar *url);

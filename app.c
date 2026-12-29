@@ -274,6 +274,38 @@ toast_context_compressed (void)
   show_window_toast (toast);
 }
 
+static void
+on_update_toast_clicked (AdwToast *toast,
+                         gpointer  data G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing)
+    return;
+  const gchar *url = g_object_get_data (G_OBJECT (toast), "update-url");
+  open_update_url (url,
+                   app->window != NULL ? GTK_WINDOW (app->window) : NULL);
+}
+
+void
+app_toast_update (const gchar *version,
+                  const gchar *url)
+{
+  if (app == NULL || app->closing || app->toasts == NULL ||
+      version == NULL || !update_url_valid (url))
+    {
+      return;
+    }
+  g_autofree gchar *msg = g_strdup_printf (_ ("gchat %s is available"),
+                                           version);
+  AdwToast *toast = adw_toast_new (msg);
+  g_object_set_data_full (G_OBJECT (toast), "update-url", g_strdup (url),
+                          g_free);
+  adw_toast_set_button_label (toast, _ ("View"));
+  adw_toast_set_timeout (toast, 8);
+  g_signal_connect (toast, "button-clicked",
+                    G_CALLBACK (on_update_toast_clicked), NULL);
+  show_window_toast (toast);
+}
+
 void
 invalidate_retry (void)
 {
@@ -1591,6 +1623,7 @@ cancel_ui_updates (void)
   cancel_request_updates ();
   cancel_history_scroll ();
   cancel_scroll_updates ();
+  cancel_update_check ();
   g_clear_handle_id (&app->layout.fit_source, g_source_remove);
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
 }
@@ -2096,6 +2129,7 @@ activate (GtkApplication *gtk_app,
 
   if (app->api_key == NULL)
     prompt_api_key ();
+  schedule_update_check ();
 }
 
 int
@@ -2150,6 +2184,7 @@ gchat_main (int     argc,
   app->web_enabled = load_bool_preference ("web_enabled", FALSE);
   app->latest_reminder = load_bool_preference ("latest_reminder", FALSE);
   app->auto_load_images = load_bool_preference ("auto_load_images", FALSE);
+  app->check_updates = load_bool_preference ("check_updates", TRUE);
   md_set_auto_load_images (app->auto_load_images);
   app->auto_compact = load_bool_preference ("auto_compact", FALSE);
   app->context_threshold = load_context_threshold ();
@@ -2213,6 +2248,7 @@ app_clear (void)
   g_clear_object (&app->session);
   request_clear ();
   g_clear_object (&app->image_cancel);
+  update_clear ();
   invalidate_retry ();
   g_ptr_array_unref (app->chats);
   g_ptr_array_unref (app->deleted_chat_ids);

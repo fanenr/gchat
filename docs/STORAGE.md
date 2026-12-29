@@ -29,6 +29,8 @@
 | `web_enabled` | `"true"` or `"false"` (default `"false"`) |
 | `auto_title` | `"true"` (default) or `"false"` |
 | `auto_load_images` | `"true"` or `"false"` (default `"false"`); automatically fetch remote Markdown images |
+| `check_updates` | `"true"` (default) or `"false"`; check GitHub Releases automatically on startup |
+| `last_update_check` | Nonnegative Unix timestamp in seconds of the last successful update check |
 | `latest_reminder` | `"true"` or `"false"` (default `"false"`); sends date, weekday, platform, and language with new user messages |
 | `confirm_delete_chat` | `"true"` (default) or `"false"` |
 | `default_system_prompt` | Multiline text; empty or absent disables the default system prompt |

@@ -16,6 +16,7 @@
 | `image-cache.c` | 附件预览、有界 LRU 纹理和元数据缓存、文件导入与剪贴板粘贴 |
 | `net.c` | `libsoup3` HTTP/SSE 流式读取、工作线程请求编码、上下文估算与压缩 |
 | `settings.c` | 设置弹窗、API 密钥与提示词编辑、主题/字体 CSS 与用量统计/余额页 |
+| `update.c` | GitHub Releases 检查更新、版本比较、节流与发布页跳转 |
 | `md.h`、`md-private.h`、`md-widgets.c`、`md-view.c`、`md-stream.c` | `md4c` Markdown 渲染器、代码块卡片、表格、远程图片与增量流式引擎 |
 | `store.c` / `store.h` | `Message` 引用管理、SQLite 表结构与读写、进程锁和配置文件缓存 |
 | `i18n.c` / `i18n.h` | 启动时的语言环境匹配与 `gettext` 初始化 |
@@ -78,6 +79,12 @@
 聊天请求通过 `stream_options.include_usage` 获取用量。聊天和压缩请求都从 `usage` 读取输入、缓存命中与未命中、输出和推理 token 数。缓存命中数优先使用 `prompt_cache_hit_tokens`，缺失时读取 `prompt_tokens_details.cached_tokens`。
 
 助手消息保存单条回复的用量快照。`usage_events` 独立记录请求用量，供会话累计统计和「设置 → 用量」按时间、模型汇总。清空用量记录不影响消息或快照。打开用量页或点击刷新时，`gchat` 使用当前 API 密钥异步请求 `GET /user/balance`。
+
+### 检查更新
+
+开启「自动检查更新」（默认开启）时，如果距上次成功检查（含无可用发布的 `404` 响应）已满 24 小时，`gchat` 会在启动 3 秒后请求 `GET https://api.github.com/repos/fanenr/gchat/releases/latest`。该请求不携带 DeepSeek API 密钥，并取消任何非 HTTPS 重定向。
+
+`update.c` 忽略草稿和预发布版本，接受可选 `v`/`V` 前缀的两段或三段数字版本号，且只接受 `https://github.com/...` 发布页链接。发现新版本时，自动检查显示带「查看」按钮的通知条，「设置 → 其他 → 关于」也会显示版本号和该按钮。自动检查失败时保持静默，且不更新 `last_update_check`。手动检查跳过节流，并直接更新版本行状态。
 
 ### Markdown 与媒体
 

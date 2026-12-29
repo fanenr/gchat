@@ -29,6 +29,8 @@
 | `web_enabled` | `"true"` 或 `"false"`（默认 `"false"`） |
 | `auto_title` | `"true"`（默认）或 `"false"` |
 | `auto_load_images` | `"true"` 或 `"false"`（默认 `"false"`）；是否自动加载 Markdown 远程图片 |
+| `check_updates` | `"true"`（默认）或 `"false"`；启动时是否自动检查 GitHub Releases 更新 |
+| `last_update_check` | 上次成功检查更新的 Unix 秒级时间戳（非负整数） |
 | `latest_reminder` | `"true"` 或 `"false"`（默认 `"false"`）；开启时随新用户消息发送日期、星期、平台和语言 |
 | `confirm_delete_chat` | `"true"`（默认）或 `"false"` |
 | `default_system_prompt` | 多行文本；为空或缺失时不发送默认系统提示词 |

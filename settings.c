@@ -1571,8 +1571,6 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
       gtk_builder_get_object (builder, "key_row"));
   AdwActionRow *key_source = ADW_ACTION_ROW (
       gtk_builder_get_object (builder, "key_source"));
-  AdwActionRow *version = ADW_ACTION_ROW (
-      gtk_builder_get_object (builder, "version"));
   AdwActionRow *session = ADW_ACTION_ROW (
       gtk_builder_get_object (builder, "session_path"));
 
@@ -1598,6 +1596,7 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
   setup_switch_preference (builder, "auto_title", &app->auto_title);
   setup_switch_preference (builder, "latest_reminder", &app->latest_reminder);
   setup_switch_preference (builder, "auto_load_images", &app->auto_load_images);
+  setup_switch_preference (builder, "check_updates", &app->check_updates);
   setup_switch_preference (builder, "confirm_delete_chat",
                            &app->confirm_delete_chat);
   setup_switch_preference (builder, "auto_compact", &app->auto_compact);
@@ -1616,8 +1615,8 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
   for (guint i = 0; i < G_N_ELEMENTS (FONT_SETTINGS); i++)
     setup_font_settings (builder, &FONT_SETTINGS[i]);
   setup_usage_page (builder, ADW_PREFERENCES_DIALOG (dialog));
+  setup_update_ui (builder, ADW_PREFERENCES_DIALOG (dialog));
 
-  adw_action_row_set_subtitle (version, GCHAT_VERSION " · GTK 4 + libadwaita");
   g_autofree gchar *session_path = store_session_path ();
   adw_action_row_set_subtitle (session, session_path);
   adw_dialog_present (dialog, app->window);
