@@ -19,8 +19,8 @@
 | `update.c` | GitHub Releases 检查更新、版本比较、节流与发布页跳转 |
 | `md.h`、`md-private.h`、`md-widgets.c`、`md-view.c`、`md-stream.c` | `md4c` Markdown 渲染器、代码块卡片、表格、远程图片与增量流式引擎 |
 | `store.c` / `store.h` | `Message` 引用管理、SQLite 表结构与读写、进程锁和配置文件缓存 |
-| `i18n.c` / `i18n.h` | 启动时的语言环境匹配与 `gettext` 初始化 |
-| `macos-bundle.c` / `macos-bundle.h` | macOS `.app` 包内的 `XDG_DATA_DIRS`、`GIO_MODULE_DIR`、gettext 词典与 TLS 信任库初始化 |
+| `i18n.c` / `i18n.h` | 启动时的语言环境匹配、`gettext` 初始化与打包依赖库翻译域绑定 |
+| `macos-bundle.c` / `macos-bundle.h` | macOS `.app` 包内的 `XDG_DATA_DIRS`、`GIO_MODULE_DIR` 与 TLS 信任库初始化 |
 | `ui/` | Blueprint 界面定义、CSS 样式与 `GResource` 清单 |
 | `po/` | `gettext` 源文件清单（`POTFILES`）、翻译模板（`gchat.pot`）与简体中文词典（`zh_CN.po`） |
 | `packaging/` | macOS DMG 和 Linux AppImage 打包脚本、Flatpak 清单、桌面元数据及依赖版本检查脚本（`deps/check.py`） |
@@ -210,7 +210,7 @@ DMG 构建使用 `-Oz` 和 `-dead_strip`。签名前，打包脚本将 Mach-O �
 
 `python3 packaging/linux/appimage.py` 构建 x86_64 AppImage。Pixi 安装锁定版本的 C/C++ 工具链、glibc 2.34 sysroot 和协议定义。`recipes.py` 使用 GCC 的 `-Oz` 从源码构建运行库。Meson 保留 `optimization=s`，使 GTK 仍采用发布配置。GTK 使用共享补丁，启用 X11、Wayland 和 OpenGL，不启用 Vulkan。GdkPixbuf 内置 PNG、JPEG 和 GIF 加载器，GIO 使用 OpenSSL 处理 TLS。
 
-脚本使用 `-Dappimage=true` 构建并测试 `gchat`。`appimage.py` 从可执行文件和 GIO 模块分别追踪 ELF 依赖。除系统 glibc 组件外，它拒绝源码构建目录之外的库，设置相对搜索路径，并检查导入的 glibc 符号版本。镜像包含许可证、源码校验和、GTK 设置 schema、Adwaita 图标、GtkSourceView 数据、键盘布局与翻译。`AppRun` 是根据镜像位置解析路径的 Shell 启动器，运行时不需要 Python。应用不使用沙箱，沿用原生版的存储路径。
+脚本使用 `-Dappimage=true` 构建并测试 `gchat`。`appimage.py` 从可执行文件和 GIO 模块分别追踪 ELF 依赖。除系统 glibc 组件外，它拒绝源码构建目录之外的库，设置相对搜索路径，并检查导入的 glibc 符号版本。镜像包含许可证、源码校验和、GTK 设置 schema、Adwaita 图标、GtkSourceView 数据、键盘布局与翻译（含所打包语言的 `glib20`、`gtk40`、`libadwaita` 与 `gtksourceview-5` 词典）。`AppRun` 是根据镜像位置解析路径的 Shell 启动器，运行时不需要 Python。应用不使用沙箱，沿用原生版的存储路径。
 
 可用 `PIXI` 和 `APPIMAGETOOL` 指定工具路径。`--jobs` 可覆盖 `JOBS` 设置的并行度，默认为 8。`--output` 指定输出目录。将 `APPIMAGE_RUNTIME_FILE` 指向本地 x86_64 Type 2 runtime，可跳过 appimagetool 的运行时下载。`.cache/appimage/` 保存 SDK、构建目录和各依赖的日志。删除该缓存可强制从头构建，同时保留共享归档。
 

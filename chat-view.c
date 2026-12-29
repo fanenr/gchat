@@ -2100,7 +2100,7 @@ thought_widget (const gchar *reasoning,
                 GtkWidget  **title_out)
 {
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/thought.ui");
+      "/io/github/fanenr/gchat/thought.ui");
   GtkWidget *root = GTK_WIDGET (gtk_builder_get_object (builder, "thought"));
   GtkWidget *toggle = GTK_WIDGET (gtk_builder_get_object (builder, "toggle"));
   GtkWidget *revealer =

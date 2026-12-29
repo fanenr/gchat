@@ -87,11 +87,26 @@ def relocate(prefix, lib, roots):
           f'{".".join(map(str, highest))}')
 
 
+def stage_library_locales(prefix, share):
+    locale = share / 'locale'
+    languages = {path.parent.parent.name for path in locale.glob('*/LC_MESSAGES/gchat.mo')}
+    domains = ('glib20.mo', 'gtk40.mo', 'libadwaita.mo', 'gtksourceview-5.mo')
+    for language in sorted(languages):
+        relative = Path(language) / 'LC_MESSAGES'
+        destination = locale / relative
+        for domain in domains:
+            source = prefix / 'share/locale' / relative / domain
+            if source.is_file():
+                destination.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination / domain)
+
+
 def stage(prefix, app, env):
     lib = app / 'usr/lib'
     share = app / 'usr/share'
     for subdir in ('icons/Adwaita', 'gtksourceview-5', 'xkeyboard-config-2'):
         shutil.copytree(prefix / 'share' / subdir, share / subdir, symlinks=True)
+    stage_library_locales(prefix, share)
     schemas = share / 'glib-2.0/schemas'
     schemas.mkdir(parents=True)
     for schema in (prefix / 'share/glib-2.0/schemas').glob('org.gtk.gtk4.*.gschema.xml'):

@@ -16,6 +16,24 @@
 - **Appearance and language**: Follow the system theme or choose light or dark. Set separate fonts and sizes for prose and code. Restart after switching between English and Simplified Chinese.
 - **Updates**: Checks GitHub Releases for newer versions automatically on startup (configurable in **Settings → Other → About**) and lets you open the release page when a new version is available.
 
+## Download
+
+Prebuilt packages (macOS DMG, Linux AppImage, and Linux Flatpak) are published on [GitHub Releases](https://github.com/fanenr/gchat/releases/latest) along with `SHA256SUMS.txt`.
+
+- **macOS (`.dmg`)**: Drag `gchat.app` to `/Applications`. Releases without a Developer ID signature trigger macOS Gatekeeper after downloading from a browser; clear the quarantine attribute with:
+
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/gchat.app
+  ```
+
+- **Linux AppImage (`.AppImage`)**: Mark the file executable (`chmod +x`) and run it. Without FUSE, pass `--appimage-extract-and-run`.
+- **Linux Flatpak (`.flatpak`)**: Install and run with:
+
+  ```sh
+  flatpak install --user ./gchat-<version>-x86_64.flatpak
+  flatpak run io.github.fanenr.gchat
+  ```
+
 ## Build and run
 
 Dependencies:
@@ -102,10 +120,10 @@ The first build downloads and compiles the runtime libraries from verified sourc
 
 ### Linux Flatpak
 
-To install a standalone `.flatpak` bundle for your architecture, run:
+To install a standalone `.flatpak` bundle, run:
 
 ```sh
-flatpak install --user ./gchat-x86_64.flatpak
+flatpak install --user ./gchat-<version>-x86_64.flatpak
 flatpak run io.github.fanenr.gchat
 ```
 
@@ -125,9 +143,10 @@ flatpak run --env=FLATPAK_USER_DIR="$flatpak_dir" \
   --user --install-deps-from=flathub --force-clean \
   --state-dir=build-flatpak/state --repo=build-flatpak/repo \
   build-flatpak/app packaging/flatpak/io.github.fanenr.gchat.yml
+version=$(sed -n "s/^project('gchat',.*version: '\([^']*\)'.*/\1/p" meson.build)
 flatpak build-bundle \
   --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-  build-flatpak/repo "build-flatpak/gchat-$(flatpak --default-arch).flatpak" \
+  build-flatpak/repo "build-flatpak/gchat-${version}-$(flatpak --default-arch).flatpak" \
   io.github.fanenr.gchat stable
 ```
 

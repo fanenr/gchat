@@ -10,9 +10,12 @@
 
 /* Return a borrowed supported gettext language code; an unknown choice resolves
    from the system language. */
-const gchar *i18n_resolve (const gchar        *preference,
-                           const gchar *const *languages);
+const gchar *i18n_resolve             (const gchar        *preference,
+                                       const gchar *const *languages);
 
 /* Call at startup, before GTK init; the gettext language does not change at run
    time. */
-void         i18n_init    (const gchar *preference);
+void         i18n_init                (const gchar *preference);
+
+/* Rebind bundled library gettext domains after toolkit initialization. */
+void         i18n_bind_bundle_domains (void);

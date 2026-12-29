@@ -21,7 +21,17 @@
        密钥。DeepSeek 可能会对 API 用量收费。</p>
   </description>
   <launchable type="desktop-id">io.github.fanenr.gchat.desktop</launchable>
+  <content_rating type="oars-1.1" />
   <url type="homepage">https://github.com/fanenr/gchat</url>
   <url type="bugtracker">https://github.com/fanenr/gchat/issues</url>
   <url type="vcs-browser">https://github.com/fanenr/gchat</url>
+  <releases>
+    <release version="0.1.0" date="2026-12-29">
+      <url type="details">https://github.com/fanenr/gchat/releases/tag/v0.1.0</url>
+      <description>
+        <p>Initial release.</p>
+        <p xml:lang="zh-CN">首个正式版本。</p>
+      </description>
+    </release>
+  </releases>
 </component>

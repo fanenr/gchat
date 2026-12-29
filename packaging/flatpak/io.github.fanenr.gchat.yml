@@ -45,9 +45,14 @@ modules:
       - type: dir
         path: ../..
         skip:
-          - .git
+          - .agents
           - .cache
+          - .clice
+          - .docs
+          - .DS_Store
           - .flatpak-builder
+          - .git
+          - .pi
           - build
           - build-appimage
           - build-flatpak

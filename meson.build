@@ -11,13 +11,12 @@ if flatpak and appimage
   error('Choose either the Flatpak or the AppImage install layout')
 endif
 linux_bundle = flatpak or appimage
-app_id = 'cc.arthur63.gchat'
+app_id = 'io.github.fanenr.gchat'
 locale_dir = meson.current_build_dir() / 'po'
 if linux_bundle
   if host_machine.system() != 'linux'
     error('The Linux bundle install layout requires Linux')
   endif
-  app_id = 'io.github.fanenr.gchat'
   if flatpak
     locale_dir = get_option('prefix') / get_option('localedir')
   endif

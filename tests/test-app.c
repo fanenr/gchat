@@ -1593,7 +1593,7 @@ context_ui (void)
   adw_dialog_close (ADW_DIALOG (editor));
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
+      "/io/github/fanenr/gchat/settings.ui");
   AdwActionRow *prompt_row = ADW_ACTION_ROW (
       gtk_builder_get_object (builder, "default_prompt_row"));
   refresh_default_prompt_row (prompt_row);
@@ -2965,7 +2965,7 @@ static GtkBuilder *
 open_settings_dialog (AdwDialog **dialog_out)
 {
   GtkBuilder *builder =
-      gtk_builder_new_from_resource ("/cc/arthur63/gchat/settings.ui");
+      gtk_builder_new_from_resource ("/io/github/fanenr/gchat/settings.ui");
   AdwDialog *dialog = ADW_DIALOG (
       gtk_builder_get_object (builder, "settings_dialog"));
   setup_switch_preference (builder, "auto_compact", &app->auto_compact);
@@ -3172,7 +3172,7 @@ mapped_font_reflow (void)
   g_assert_cmpint (initial, >, 0);
 
   g_autoptr (GtkBuilder) builder =
-      gtk_builder_new_from_resource ("/cc/arthur63/gchat/settings.ui");
+      gtk_builder_new_from_resource ("/io/github/fanenr/gchat/settings.ui");
   setup_font_settings (builder, &FONT_SETTINGS[0]);
   AdwSpinRow *size = ADW_SPIN_ROW (
       gtk_builder_get_object (builder, "message_font_size"));
@@ -3482,7 +3482,7 @@ usage_stream_and_ui (void)
 
   /* Settings Usage page displays global totals, range filter, and clear. */
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
+      "/io/github/fanenr/gchat/settings.ui");
   AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG (
       gtk_builder_get_object (builder, "settings_dialog"));
   UsagePageState *page = setup_usage_page (builder, dialog);
@@ -4370,7 +4370,7 @@ balance_key_change_cancels_stale_fetch (void)
   g_autofree gchar *url = g_strconcat (base, "user/balance", NULL);
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
+      "/io/github/fanenr/gchat/settings.ui");
   AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG (
       gtk_builder_get_object (builder, "settings_dialog"));
   UsagePageState *page = setup_usage_page (builder, dialog);
@@ -4611,7 +4611,7 @@ update_http_behavior (void)
   state.target_url = target_url;
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
+      "/io/github/fanenr/gchat/settings.ui");
   AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG (
       gtk_builder_get_object (builder, "settings_dialog"));
   AdwActionRow *version = ADW_ACTION_ROW (
@@ -4828,8 +4828,8 @@ choice_shortcuts (void)
 {
   if (!setup_ui ())
     return;
-  g_autoptr (AdwApplication) gtk_app =
-      adw_application_new ("cc.arthur63.gchat.Test", G_APPLICATION_NON_UNIQUE);
+  g_autoptr (AdwApplication) gtk_app = adw_application_new (
+      "io.github.fanenr.gchat.Test", G_APPLICATION_NON_UNIQUE);
   g_autoptr (GError) error = NULL;
   g_assert_true (g_application_register (G_APPLICATION (gtk_app), NULL,
                                          &error));

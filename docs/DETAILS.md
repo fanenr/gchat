@@ -19,8 +19,8 @@ This document covers the code structure, session handling, and packaging of `gch
 | `update.c` | GitHub Releases update check, version comparison, throttling, and release link opening |
 | `md.h`, `md-private.h`, `md-widgets.c`, `md-view.c`, `md-stream.c` | `md4c` Markdown renderer, code cards, tables, remote images, and incremental streaming engine |
 | `store.c` / `store.h` | `Message` reference management, SQLite schema and persistence, process lock, and configuration cache |
-| `i18n.c` / `i18n.h` | Startup locale matching and `gettext` setup |
-| `macos-bundle.c` / `macos-bundle.h` | macOS `.app` bundle `XDG_DATA_DIRS`, `GIO_MODULE_DIR`, gettext domains, and TLS trust store setup |
+| `i18n.c` / `i18n.h` | Startup locale matching, `gettext` setup, and bundled library domain rebinding |
+| `macos-bundle.c` / `macos-bundle.h` | macOS `.app` bundle `XDG_DATA_DIRS`, `GIO_MODULE_DIR`, and TLS trust store setup |
 | `ui/` | Blueprint UI definitions, CSS styles, and `GResource` manifest |
 | `po/` | `gettext` source list (`POTFILES`), template (`gchat.pot`), and Simplified Chinese catalog (`zh_CN.po`) |
 | `packaging/` | macOS DMG and Linux AppImage scripts, Flatpak manifest, desktop metadata and dependency checker (`deps/check.py`) |
@@ -210,7 +210,7 @@ The DMG build uses `-Oz` and `-dead_strip`. Before signing, the packager rewrite
 
 `python3 packaging/linux/appimage.py` builds an x86_64 AppImage. Pixi installs the locked C/C++ toolchain, glibc 2.34 sysroot and protocol definitions. `recipes.py` builds the runtime libraries from source with GCC’s `-Oz`. Meson retains `optimization=s` so GTK still selects its release configuration. GTK uses the shared patch, X11, Wayland and OpenGL, without Vulkan. GdkPixbuf includes PNG, JPEG and GIF loaders. GIO uses OpenSSL for TLS.
 
-The script builds and tests `gchat` with `-Dappimage=true`. `appimage.py` follows ELF dependencies from both the executable and the GIO module. It rejects libraries outside the source prefix except for system glibc components, sets relative search paths and checks imported glibc versions. The image includes licenses, source checksums, GTK settings schemas, Adwaita icons, GtkSourceView data, keyboard layouts and translations. `AppRun` is a shell launcher that resolves paths relative to the image. It does not require Python. The app uses native storage without a sandbox.
+The script builds and tests `gchat` with `-Dappimage=true`. `appimage.py` follows ELF dependencies from both the executable and the GIO module. It rejects libraries outside the source prefix except for system glibc components, sets relative search paths and checks imported glibc versions. The image includes licenses, source checksums, GTK settings schemas, Adwaita icons, GtkSourceView data, keyboard layouts and translations (including `glib20`, `gtk40`, `libadwaita`, and `gtksourceview-5` catalogs for bundled languages). `AppRun` is a shell launcher that resolves paths relative to the image. It does not require Python. The app uses native storage without a sandbox.
 
 `PIXI` and `APPIMAGETOOL` override tool paths. `--jobs` overrides `JOBS` (default 8). `--output` selects the output directory. Set `APPIMAGE_RUNTIME_FILE` to a local x86_64 Type 2 runtime to skip appimagetool’s runtime download. `.cache/appimage/` holds the SDK, build trees and per-package logs. Remove this cache to force a clean build without deleting the shared archives.
 

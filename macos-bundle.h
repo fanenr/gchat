@@ -10,6 +10,5 @@ G_BEGIN_DECLS
 
 gchar   *macos_bundle_dup_resources_dir (void);
 gboolean macos_bundle_init              (GError **error);
-void     macos_bundle_bind_domains      (void);
 
 G_END_DECLS

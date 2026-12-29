@@ -16,6 +16,24 @@
 - **外观与语言**：主题可跟随系统，也可选择浅色或深色。正文与代码块可分别设置字体和字号。界面支持英语和简体中文，切换语言后需重启。
 - **更新**：启动时自动检查 GitHub Releases 是否有新版本（可在「设置 → 其他 → 关于」中开关），发现新版本后可跳转到发布页。
 
+## 下载
+
+预编译安装包（macOS DMG、Linux AppImage 与 Linux Flatpak）及 `SHA256SUMS.txt` 发布在 [GitHub Releases](https://github.com/fanenr/gchat/releases/latest)。
+
+- **macOS（`.dmg`）**：将 `gchat.app` 拖入 `/Applications`。未使用 Developer ID 签名的发布包在浏览器下载后会触发 macOS Gatekeeper 拦截，运行以下命令清除隔离属性：
+
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/gchat.app
+  ```
+
+- **Linux AppImage（`.AppImage`）**：赋予执行权限（`chmod +x`）后运行。没有 FUSE 时可加 `--appimage-extract-and-run`。
+- **Linux Flatpak（`.flatpak`）**：安装并运行：
+
+  ```sh
+  flatpak install --user ./gchat-<版本>-x86_64.flatpak
+  flatpak run io.github.fanenr.gchat
+  ```
+
 ## 构建与运行
 
 依赖项：
@@ -102,10 +120,10 @@ python3 packaging/linux/appimage.py
 
 ### Linux Flatpak
 
-安装对应架构的独立 `.flatpak` 安装包时，运行：
+安装独立 `.flatpak` 安装包时，运行：
 
 ```sh
-flatpak install --user ./gchat-x86_64.flatpak
+flatpak install --user ./gchat-<版本>-x86_64.flatpak
 flatpak run io.github.fanenr.gchat
 ```
 
@@ -125,9 +143,10 @@ flatpak run --env=FLATPAK_USER_DIR="$flatpak_dir" \
   --user --install-deps-from=flathub --force-clean \
   --state-dir=build-flatpak/state --repo=build-flatpak/repo \
   build-flatpak/app packaging/flatpak/io.github.fanenr.gchat.yml
+version=$(sed -n "s/^project('gchat',.*version: '\([^']*\)'.*/\1/p" meson.build)
 flatpak build-bundle \
   --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-  build-flatpak/repo "build-flatpak/gchat-$(flatpak --default-arch).flatpak" \
+  build-flatpak/repo "build-flatpak/gchat-${version}-$(flatpak --default-arch).flatpak" \
   io.github.fanenr.gchat stable
 ```
 

@@ -8,7 +8,6 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <gio/gio.h>
-#include <libintl.h>
 #include <limits.h>
 
 gchar *
@@ -58,22 +57,4 @@ macos_bundle_init (GError **error)
 
   g_tls_backend_set_default_database (g_tls_backend_get_default (), database);
   return TRUE;
-}
-
-void
-macos_bundle_bind_domains (void)
-{
-  const gchar *domains[] = { "glib20", "gtk40", "libadwaita" };
-  g_autofree gchar *resources = macos_bundle_dup_resources_dir ();
-  if (resources == NULL)
-    return;
-
-  g_autofree gchar *locale = g_build_filename (resources, "share", "locale",
-                                               NULL);
-  if (!g_file_test (locale, G_FILE_TEST_IS_DIR))
-    return;
-
-  /* The libraries bind their built-in paths during startup. */
-  for (guint i = 0; i < G_N_ELEMENTS (domains); i++)
-    bindtextdomain (domains[i], locale);
 }

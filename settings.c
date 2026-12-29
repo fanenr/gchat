@@ -511,7 +511,8 @@ load_css (void)
   if (dark_css != NULL)
     return;
   g_autoptr (GtkCssProvider) css = gtk_css_provider_new ();
-  gtk_css_provider_load_from_resource (css, "/cc/arthur63/gchat/style.css");
+  gtk_css_provider_load_from_resource (
+      css, "/io/github/fanenr/gchat/style.css");
   gtk_style_context_add_provider_for_display (
       gdk_display_get_default (), GTK_STYLE_PROVIDER (css),
       GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -1564,7 +1565,7 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
   if (request_locks_input ())
     return;
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/settings.ui");
+      "/io/github/fanenr/gchat/settings.ui");
   AdwDialog *dialog = ADW_DIALOG (
       gtk_builder_get_object (builder, "settings_dialog"));
   AdwEntryRow *key_row = ADW_ENTRY_ROW (

@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Arthur <arthur63@163.com> -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <gresources>
-  <gresource prefix="/cc/arthur63/gchat">
+  <gresource prefix="/io/github/fanenr/gchat">
     <file>style.css</file>
     <file>shell.ui</file>
     <file>sidebar.ui</file>

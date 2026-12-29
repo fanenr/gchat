@@ -14,6 +14,9 @@
 #ifdef GDK_WINDOWING_MACOS
 #include <gdk/macos/gdkmacos.h>
 #endif
+#ifdef GCHAT_APPIMAGE
+#include <gtksourceview/gtksource.h>
+#endif
 #include <unistd.h>
 
 /* Keep content aligned and transition smoothly from 85% to 65%. */
@@ -1692,7 +1695,7 @@ static GtkWidget *
 build_sidebar (void)
 {
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/sidebar.ui");
+      "/io/github/fanenr/gchat/sidebar.ui");
   GtkWidget *view = GTK_WIDGET (gtk_builder_get_object (builder, "sidebar"));
   GtkWidget *new_row =
       GTK_WIDGET (gtk_builder_get_object (builder, "new_chat"));
@@ -1731,7 +1734,7 @@ static GtkWidget *
 build_content (void)
 {
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/content.ui");
+      "/io/github/fanenr/gchat/content.ui");
   GtkWidget *view = GTK_WIDGET (gtk_builder_get_object (builder, "content"));
   GtkWidget *toggle =
       GTK_WIDGET (gtk_builder_get_object (builder, "toggle_sidebar"));
@@ -1944,7 +1947,7 @@ build_shell (void)
   gtk_widget_add_controller (app->window, controller);
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
-      "/cc/arthur63/gchat/shell.ui");
+      "/io/github/fanenr/gchat/shell.ui");
   app->toasts = GTK_WIDGET (gtk_builder_get_object (builder, "shell"));
   app->shell_overlay =
       GTK_WIDGET (gtk_builder_get_object (builder, "shell_overlay"));
@@ -2102,9 +2105,10 @@ activate (GtkApplication *gtk_app,
       return;
     }
 
-#ifdef __APPLE__
-  macos_bundle_bind_domains ();
+#ifdef GCHAT_APPIMAGE
+  gtk_source_init ();
 #endif
+  i18n_bind_bundle_domains ();
   g_autofree gchar *theme = config_get ("theme");
   apply_theme (theme);
 

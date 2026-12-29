@@ -10,6 +10,7 @@
 #include "macos-bundle.h"
 #endif
 
+#include <libintl.h>
 #include <locale.h>
 #include <string.h>
 
@@ -91,4 +92,38 @@ i18n_init (const gchar *preference)
   bindtextdomain (GETTEXT_PACKAGE, locale_dir);
   bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
   textdomain (GETTEXT_PACKAGE);
+}
+
+void
+i18n_bind_bundle_domains (void)
+{
+#if defined (GCHAT_APPIMAGE) || defined (__APPLE__)
+  static const gchar *const domains[] = {
+    "glib20",
+    "gtk40",
+    "libadwaita",
+    "gtksourceview-5",
+  };
+  g_autofree gchar *locale = NULL;
+#ifdef GCHAT_APPIMAGE
+  const gchar *appdir = g_getenv ("APPDIR");
+  if (appdir == NULL || !g_path_is_absolute (appdir))
+    return;
+  locale = g_build_filename (appdir, "usr", "share", "locale", NULL);
+#else
+  g_autofree gchar *resources = macos_bundle_dup_resources_dir ();
+  if (resources == NULL)
+    return;
+  locale = g_build_filename (resources, "share", "locale", NULL);
+#endif
+  if (!g_file_test (locale, G_FILE_TEST_IS_DIR))
+    return;
+
+  /* The libraries bind their built-in paths during startup. */
+  for (guint i = 0; i < G_N_ELEMENTS (domains); i++)
+    {
+      bindtextdomain (domains[i], locale);
+      bind_textdomain_codeset (domains[i], "UTF-8");
+    }
+#endif
 }

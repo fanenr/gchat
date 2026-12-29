@@ -81,6 +81,28 @@ class AppImageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'GLIBC_2.38'):
                 appimage.relocate(Path('/prefix'), Path('/lib'), [Path('/bin/gchat')])
 
+    def test_stage_library_locales(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / 'prefix'
+            share = root / 'AppDir/usr/share'
+            (share / 'locale/zh_CN/LC_MESSAGES').mkdir(parents=True)
+            (share / 'locale/zh_CN/LC_MESSAGES/gchat.mo').write_bytes(b'gchat')
+            for lang in ('zh_CN', 'fr'):
+                src = prefix / 'share/locale' / lang / 'LC_MESSAGES'
+                src.mkdir(parents=True)
+                for name in ('glib20.mo', 'gtk40.mo', 'libadwaita.mo', 'gtksourceview-5.mo', 'extra.mo'):
+                    (src / name).write_bytes(f'{lang}:{name}'.encode())
+
+            appimage.stage_library_locales(prefix, share)
+
+            zh_files = sorted(p.name for p in (share / 'locale/zh_CN/LC_MESSAGES').iterdir())
+            self.assertEqual(
+                zh_files,
+                ['gchat.mo', 'glib20.mo', 'gtk40.mo', 'gtksourceview-5.mo', 'libadwaita.mo'],
+            )
+            self.assertFalse((share / 'locale/fr').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
