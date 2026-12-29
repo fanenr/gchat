@@ -462,6 +462,89 @@ md_hscroll_new (GtkWidget *child,
   return GTK_WIDGET (self);
 }
 
+typedef struct
+{
+  double width;
+  double upper;
+} TextSize;
+
+static void
+flush_text_reflow (GdkSurface *surface,
+                   int         width G_GNUC_UNUSED,
+                   int         height G_GNUC_UNUSED,
+                   GHashTable *pending)
+{
+  GHashTableIter iter;
+  gpointer key;
+  g_hash_table_iter_init (&iter, pending);
+  while (g_hash_table_iter_next (&iter, &key, NULL))
+    {
+      GtkWidget *widget = GTK_WIDGET (key);
+      if (!gtk_widget_get_mapped (widget) ||
+          gtk_native_get_surface (gtk_widget_get_native (widget)) != surface)
+        {
+          continue;
+        }
+
+      /* GtkTextView measures its previous layout, then wraps at allocation.
+         Its adjustment cannot report shrinkage below the allocated height. */
+      GtkTextView *view = GTK_TEXT_VIEW (widget);
+      GtkTextIter end;
+      int y, line_height;
+      gtk_text_buffer_get_end_iter (gtk_text_view_get_buffer (view), &end);
+      gtk_text_view_get_line_yrange (view, &end, &y, &line_height);
+      int total = y + line_height + gtk_text_view_get_top_margin (view) +
+                  gtk_text_view_get_bottom_margin (view);
+      if (total == gtk_widget_get_height (widget))
+        continue;
+
+      /* This pass supersedes any idle resize queued by the same reflow. */
+      gpointer id = g_object_steal_data (G_OBJECT (view), "md-resize-pending");
+      if (id != NULL)
+        g_source_remove (GPOINTER_TO_UINT (id));
+      gtk_widget_queue_resize (widget);
+    }
+  g_hash_table_remove_all (pending);
+}
+
+static void
+on_text_map (GtkWidget *widget,
+             gpointer   data G_GNUC_UNUSED)
+{
+  GdkSurface *surface = gtk_native_get_surface (gtk_widget_get_native (widget));
+  if (g_object_get_data (G_OBJECT (surface), "md-reflow") != NULL)
+    return;
+
+  /* Install one handler per surface before its next allocation. GTK ignores
+     resize requests made from within a widget's own allocation. */
+  GHashTable *pending = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+                                               g_object_unref, NULL);
+  g_object_set_data_full (G_OBJECT (surface), "md-reflow", pending,
+                          (GDestroyNotify) g_hash_table_unref);
+  g_signal_connect_after (surface, "layout", G_CALLBACK (flush_text_reflow),
+                          pending);
+}
+
+static void
+on_text_width_changed (GtkAdjustment *adj,
+                       GParamSpec    *pspec G_GNUC_UNUSED,
+                       GtkWidget     *widget)
+{
+  TextSize *size = g_object_get_data (G_OBJECT (widget), "md-text-size");
+  double width = gtk_adjustment_get_page_size (adj);
+  if (size->width == width)
+    return;
+  gboolean initial = size->width == 0;
+  size->width = width;
+  if (initial || !gtk_widget_get_mapped (widget))
+    return;
+
+  GdkSurface *surface = gtk_native_get_surface (gtk_widget_get_native (widget));
+  GHashTable *pending = g_object_get_data (G_OBJECT (surface), "md-reflow");
+  if (pending != NULL)
+    g_hash_table_add (pending, g_object_ref (widget));
+}
+
 static gboolean
 resize_widget_cb (gpointer widget)
 {
@@ -476,33 +559,43 @@ on_text_height_changed (GtkAdjustment *adj,
                         GtkTextView   *view)
 {
   double upper = gtk_adjustment_get_upper (adj);
-  double *last = g_object_get_data (G_OBJECT (view), "md-vadj-upper");
-  if (*last == upper)
+  TextSize *size = g_object_get_data (G_OBJECT (view), "md-text-size");
+  if (size->upper == upper)
     return;
-  *last = upper;
+  size->upper = upper;
 
   /* GTK can change the height during allocation. Invalidate the measurement
      cache once after allocation, even if the height changes several times. */
   if (g_object_get_data (G_OBJECT (view), "md-resize-pending") != NULL)
     return;
-  g_object_set_data (G_OBJECT (view), "md-resize-pending", GINT_TO_POINTER (1));
-  g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, resize_widget_cb,
-                   g_object_ref (view), g_object_unref);
+  guint id = g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, resize_widget_cb,
+                              g_object_ref (view), g_object_unref);
+  g_object_set_data (G_OBJECT (view), "md-resize-pending",
+                     GUINT_TO_POINTER (id));
 }
 
-/* GtkTextView sets upper during allocation. GtkAdjustment lacks explicit
-   notification for upper, so even identical values emit notify::upper. */
+/* GtkTextView updates both adjustments during allocation. Filter identical
+   notifications so measuring a view cannot start a resize loop. */
 void
 md_watch_text_height (GtkTextView *view)
 {
-  GtkAdjustment *adj = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (view));
-  if (adj == NULL)
+  GtkScrollable *scrollable = GTK_SCROLLABLE (view);
+  GtkAdjustment *vadj = gtk_scrollable_get_vadjustment (scrollable);
+  GtkAdjustment *hadj = gtk_scrollable_get_hadjustment (scrollable);
+  if (vadj == NULL)
     return;
-  double *last = g_new (double, 1);
-  *last = gtk_adjustment_get_upper (adj);
-  g_object_set_data_full (G_OBJECT (view), "md-vadj-upper", last, g_free);
-  g_signal_connect_object (adj, "notify::upper",
+  TextSize *size = g_new0 (TextSize, 1);
+  size->upper = gtk_adjustment_get_upper (vadj);
+  g_object_set_data_full (G_OBJECT (view), "md-text-size", size, g_free);
+  g_signal_connect_object (vadj, "notify::upper",
                            G_CALLBACK (on_text_height_changed), view, 0);
+  if (hadj != NULL && gtk_text_view_get_wrap_mode (view) != GTK_WRAP_NONE)
+    {
+      size->width = gtk_adjustment_get_page_size (hadj);
+      g_signal_connect (view, "map", G_CALLBACK (on_text_map), NULL);
+      g_signal_connect_object (hadj, "notify::page-size",
+                               G_CALLBACK (on_text_width_changed), view, 0);
+    }
 }
 
 static GtkWidget *

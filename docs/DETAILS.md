@@ -118,6 +118,8 @@ Each session stores a normal draft and an edit draft separately. Editing display
 
 When switching sessions, `gchat` scrolls to the bottom after `GtkViewport` finishes positioning its child. This keeps the visible content in sync with the scrollbar.
 
+During sidebar animation or window resizing, `GtkTextView` can wrap text at the new width while retaining its previous height. Each wrapping text view reports changes to its own available width. `md-widgets.c` batches these views per surface and checks their last lines after layout. Only views whose text height differs from their allocation need another measurement. When the message column changes width, `selection.c` applies pending scroll corrections after each layout pass in that frame, before painting.
+
 When loading earlier messages, `gchat` records the first existing message’s position in the viewport. Navigation anchors the destination message instead. When the content height changes, `gchat` adjusts the scroll offset after layout using the anchor’s position. Scrolling manually or jumping to the latest message releases the anchor.
 
 `gchat` sets the initial focus on the message input before presenting the window. The API key dialog sets its own initial focus on the password entry. Libadwaita restores the previous focus when the dialog closes.

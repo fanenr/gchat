@@ -124,13 +124,9 @@ stick_on_value_changed (Stick *stick)
 
 static void restore_scroll_position (void);
 
-static gboolean
-stick_scroll_cb (gpointer data)
+static void
+apply_scroll (Stick *stick)
 {
-  Stick *stick = data;
-  stick->scroll_source = 0;
-  if (app == NULL || app->closing)
-    return G_SOURCE_REMOVE;
   if (stick->follow)
     {
       stick_stop_smooth (stick);
@@ -138,7 +134,55 @@ stick_scroll_cb (gpointer data)
     }
   else if (stick == &app->scroll.chat && app->history.anchor != NULL)
     restore_scroll_position ();
+}
+
+static gboolean
+stick_scroll_cb (gpointer data)
+{
+  Stick *stick = data;
+  stick->scroll_source = 0;
+  if (app != NULL && !app->closing)
+    apply_scroll (stick);
   return G_SOURCE_REMOVE;
+}
+
+static void
+on_chat_layout (GdkSurface *surface,
+                int         width G_GNUC_UNUSED,
+                int         height G_GNUC_UNUSED,
+                gpointer    data G_GNUC_UNUSED)
+{
+  if (app == NULL || app->closing || !gtk_widget_get_mapped (app->messages))
+    return;
+
+  ScrollState *scroll = &app->scroll;
+  GdkFrameClock *clock = gdk_surface_get_frame_clock (surface);
+  gint64 frame = gdk_frame_clock_get_frame_counter (clock);
+  int current = gtk_widget_get_width (app->messages);
+  if (scroll->message_width > 0 && current != scroll->message_width)
+    scroll->reflow_frame = frame;
+  scroll->message_width = current;
+
+  /* GTK may allocate again in this frame after text rewraps. Apply the
+     pending correction after GtkViewport positions its child on each pass,
+     before the old offset can be painted. */
+  Stick *stick = &scroll->chat;
+  if (scroll->reflow_frame == frame && stick->scroll_source != 0)
+    {
+      g_clear_handle_id (&stick->scroll_source, g_source_remove);
+      apply_scroll (stick);
+    }
+}
+
+void
+on_chat_realize (GtkWidget *window,
+                 gpointer   data G_GNUC_UNUSED)
+{
+  GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (window));
+  app->scroll.message_width = 0;
+  app->scroll.reflow_frame = -1;
+  g_signal_connect_object (surface, "layout", G_CALLBACK (on_chat_layout),
+                           window, G_CONNECT_AFTER);
 }
 
 void

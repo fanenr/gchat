@@ -2662,6 +2662,81 @@ session_layout (void)
 }
 
 static void
+check_reflow_frame (GdkFrameClock *clock G_GNUC_UNUSED,
+                    GtkWidget     *viewport)
+{
+  GtkWidget *content = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
+  graphene_rect_t bounds;
+  g_assert_true (gtk_widget_compute_bounds (content, viewport, &bounds));
+  g_assert_cmpfloat (-bounds.origin.y, ==, stick_bottom (&app->scroll.chat));
+
+  for (GtkWidget *bubble = gtk_widget_get_first_child (app->messages);
+       bubble != NULL; bubble = gtk_widget_get_next_sibling (bubble))
+    {
+      GtkWidget *body = bubble_state (bubble)->body;
+      GtkWidget *view = gtk_widget_get_first_child (body);
+      GtkTextView *text = GTK_TEXT_VIEW (view);
+      GtkTextIter end;
+      int y, height;
+      gtk_text_buffer_get_end_iter (gtk_text_view_get_buffer (text), &end);
+      gtk_text_view_get_line_yrange (text, &end, &y, &height);
+      g_assert_cmpint (gtk_widget_get_height (view), ==, y + height);
+    }
+}
+
+static void
+sidebar_reflow (void)
+{
+  if (!setup_ui ())
+    return;
+  app->chat = chat_new ("reflow", "Reflow");
+  g_ptr_array_add (app->chats, app->chat);
+  g_autoptr (GString) paragraph = g_string_new (NULL);
+  for (int i = 0; i < 5; i++)
+    {
+      for (int j = 0; j < (i == 0 ? 62 : 7); j++)
+        g_string_append (paragraph, "word ");
+      add_message ("assistant", paragraph->str);
+    }
+  render_chat ();
+  gtk_window_set_default_size (GTK_WINDOW (app->window), 940, 600);
+  gtk_window_present (GTK_WINDOW (app->window));
+
+  GtkWidget *viewport = gtk_scrolled_window_get_child (
+      GTK_SCROLLED_WINDOW (app->scroller));
+  GdkFrameClock *clock = gtk_widget_get_frame_clock (viewport);
+  AdwOverlaySplitView *split = ADW_OVERLAY_SPLIT_VIEW (app->split);
+  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  while (stick_bottom (&app->scroll.chat) <= 0 ||
+         app->scroll.chat.scroll_source != 0)
+    {
+      g_assert_true (g_get_monotonic_time () < deadline);
+      if (!g_main_context_iteration (NULL, FALSE))
+        g_usleep (1000);
+    }
+
+  /* Reverse as soon as a line unwraps. Check both directions before idle
+     callbacks have a chance to hide a stale allocation or scroll offset. */
+  double bottom = stick_bottom (&app->scroll.chat);
+  gulong handler = g_signal_connect (clock, "after-paint",
+                                     G_CALLBACK (check_reflow_frame), viewport);
+  for (int show = 0; show <= 1; show++)
+    {
+      adw_overlay_split_view_set_show_sidebar (split, show);
+      while ((stick_bottom (&app->scroll.chat) == bottom) != show)
+        {
+          g_assert_true (g_get_monotonic_time () < deadline);
+          if (!g_main_context_iteration (NULL, FALSE))
+            g_usleep (1000);
+        }
+      if (!show)
+        g_assert_cmpfloat (stick_bottom (&app->scroll.chat), <, bottom);
+    }
+  g_signal_handler_disconnect (clock, handler);
+  teardown ();
+}
+
+static void
 chat_blank_selection (void)
 {
   if (!setup_ui ())
@@ -5653,6 +5728,7 @@ main (int    argc,
   g_test_add_func ("/app/context/ui", context_ui);
   g_test_add_func ("/app/context/marker", context_marker);
   g_test_add_func ("/app/session-layout", session_layout);
+  g_test_add_func ("/app/sidebar-reflow", sidebar_reflow);
   g_test_add_func ("/app/latest-reminder", latest_reminder_payload);
   g_test_add_func ("/app/image-payload", image_payload);
   g_test_add_func ("/app/image-encoding-failure", image_encoding_failure);

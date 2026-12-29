@@ -2725,6 +2725,7 @@ refresh_summary_marker (void)
   gtk_widget_add_css_class (view, "msg-text");
   gtk_widget_add_css_class (view, "context-summary-text");
   gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (view), GTK_WRAP_WORD_CHAR);
+  md_watch_text_height (GTK_TEXT_VIEW (view));
   gtk_text_view_set_editable (GTK_TEXT_VIEW (view), FALSE);
   gtk_text_view_set_cursor_visible (GTK_TEXT_VIEW (view), FALSE);
   md_attach_paragraph_selection (GTK_TEXT_VIEW (view));

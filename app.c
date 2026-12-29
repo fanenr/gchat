@@ -1878,6 +1878,7 @@ build_content (void)
   g_signal_connect (hover, "enter", G_CALLBACK (on_chat_bar_enter), NULL);
   gtk_widget_add_controller (app->chat_bar, hover);
   app->scroll.chat.adj = vadj;
+  g_signal_connect (app->window, "realize", G_CALLBACK (on_chat_realize), NULL);
   g_signal_connect (vadj, "changed", G_CALLBACK (on_content_changed), NULL);
   g_signal_connect (vadj, "value-changed", G_CALLBACK (on_value_changed), NULL);
 

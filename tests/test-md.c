@@ -2002,6 +2002,38 @@ mapped_reply_layout (void)
 }
 
 static void
+wrapped_text_reflow (void)
+{
+  GtkWidget *window = NULL;
+  GtkWidget *box = window_box_new (&window);
+  gtk_widget_set_valign (box, GTK_ALIGN_START);
+  gtk_window_set_default_size (GTK_WINDOW (window), 600, 500);
+  g_autoptr (GString) paragraph = g_string_new (NULL);
+  for (int i = 0; i < 50; i++)
+    g_string_append (paragraph, "word ");
+  md_render (GTK_BOX (box), paragraph->str);
+  GtkWidget *view = gtk_widget_get_first_child (box);
+  gtk_widget_set_margin_end (view, 300);
+  gtk_window_present (GTK_WINDOW (window));
+  wait_for_height (view, 0);
+
+  /* Only this view widens. Its height must shrink in the first layout
+     frame, even though the vertical adjustment still spans the old height. */
+  int width = gtk_widget_get_width (view);
+  int height = gtk_widget_get_height (view);
+  gtk_widget_set_margin_end (view, 0);
+  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  while (gtk_widget_get_width (view) == width)
+    {
+      g_assert_true (g_get_monotonic_time () < deadline);
+      if (!g_main_context_iteration (NULL, FALSE))
+        g_usleep (1000);
+    }
+  g_assert_cmpint (gtk_widget_get_height (view), <, height);
+  window_box_destroy (window, box);
+}
+
+static void
 text_height_resize_settles (void)
 {
   g_autoptr (GtkWidget) box =
@@ -2240,6 +2272,7 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/edge-cases", stream_edge_cases);
   if (g_test_slow ())
     g_test_add_func ("/markdown/mapped-reply-layout", mapped_reply_layout);
+  g_test_add_func ("/markdown/wrapped-text-reflow", wrapped_text_reflow);
   g_test_add_func ("/markdown/text-height-resize-settles",
                    text_height_resize_settles);
   g_test_add_func ("/markdown/code-first-paint", code_first_paint);

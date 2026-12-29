@@ -154,8 +154,11 @@ typedef struct
 
 typedef struct
 {
-  Stick chat, input;
-  guint bar_timer;
+  Stick  chat, input;
+  guint  bar_timer;
+
+  int    message_width;
+  gint64 reflow_frame;
 } ScrollState;
 
 typedef struct
@@ -498,6 +501,8 @@ void            on_chat_focus_changed           (GtkWindow  *window,
                                                  GParamSpec *pspec,
                                                  GtkWidget  *viewport);
 void            on_content_changed              (GtkAdjustment *adj);
+void            on_chat_realize                 (GtkWidget *window,
+                                                 gpointer   data);
 void            on_value_changed                (GtkAdjustment *adj);
 void            preserve_scroll_position        (void);
 void            scroll_to_message               (GtkWidget *bubble);

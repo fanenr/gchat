@@ -34,7 +34,7 @@ GtkWidget *md_image_widget               (const gchar     *url,
                                           const gchar     *alt,
                                           gboolean         fetch);
 
-/* Requeue layout when view's vertical content height actually changes. */
+/* Track content height and remeasure wrapped text after width changes. */
 void       md_watch_text_height          (GtkTextView *view);
 
 /* Select the full paragraph (logical line) on triple-click in view. */
