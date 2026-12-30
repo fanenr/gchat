@@ -26,6 +26,15 @@
   <url type="bugtracker">https://github.com/fanenr/gchat/issues</url>
   <url type="vcs-browser">https://github.com/fanenr/gchat</url>
   <releases>
+    <release version="0.1.1" date="2026-12-30">
+      <url type="details">https://github.com/fanenr/gchat/releases/tag/v0.1.1</url>
+      <description>
+        <p>Add system and manual network proxy settings, redesign the usage
+           statistics page, and fix chat flicker during sidebar animation and
+           window resizing.</p>
+        <p xml:lang="zh-CN">新增系统与手动网络代理设置，重新设计用量统计页面，并修复侧栏动画和调整窗口大小时的聊天区域闪烁问题。</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-29">
       <url type="details">https://github.com/fanenr/gchat/releases/tag/v0.1.0</url>
       <description>
