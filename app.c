@@ -354,10 +354,33 @@ app_toast_retry (const gchar *msg)
 
 /* ---------- sidebar ---------- */
 
+static void     finish_row_rename          (gboolean commit,
+                                            gboolean restore_focus);
+static void     queue_search_refresh       (void);
+static gboolean sidebar_interaction_active (void);
+
+static gboolean
+rename_active (void)
+{
+  return app->rename.row != NULL && app->rename.finish_source == 0;
+}
+
+static gboolean
+has_search_query (void)
+{
+  if (app->search == NULL)
+    return FALSE;
+  const gchar *text = gtk_editable_get_text (GTK_EDITABLE (app->search));
+  g_autofree gchar *query = g_strstrip (g_strdup (text));
+  return *query != '\0';
+}
+
 void
 update_request_ui (void)
 {
   gboolean busy = request_busy ();
+  if (busy)
+    finish_row_rename (app->rename.finish_source != 0, FALSE);
   gtk_button_set_icon_name (GTK_BUTTON (app->send),
                             busy ? "process-stop-symbolic" : "go-up-symbolic");
   if (busy)
@@ -480,6 +503,36 @@ search_preview (Chat   *chat,
   return NULL;
 }
 
+static gboolean
+sidebar_menu_open (void)
+{
+  if (app->sidebar_list == NULL)
+    return FALSE;
+  for (GtkWidget *child = gtk_widget_get_first_child (app->sidebar_list);
+       child != NULL; child = gtk_widget_get_next_sibling (child))
+    {
+      if (GTK_IS_LIST_BOX_ROW (child) &&
+          g_object_get_data (G_OBJECT (child), "context-menu") != NULL)
+        {
+          return TRUE;
+        }
+    }
+  return FALSE;
+}
+
+static gboolean
+sidebar_interaction_active (void)
+{
+  return rename_active () || sidebar_menu_open ();
+}
+
+static gboolean
+release_object_idle (gpointer data)
+{
+  g_object_unref (data);
+  return G_SOURCE_REMOVE;
+}
+
 static void
 close_row_menu (GtkPopover *popover,
                 gpointer    data G_GNUC_UNUSED)
@@ -489,7 +542,16 @@ close_row_menu (GtkPopover *popover,
     {
       gtk_widget_remove_css_class (row, "has-open-popup");
       g_object_set_data (G_OBJECT (row), "context-menu", NULL);
+      /* Keep popover alive until gtk_popover_popdown() finishes
+         cascade_popdown() after emitting "closed". */
+      g_idle_add_full (G_PRIORITY_HIGH_IDLE, release_object_idle,
+                       g_object_ref (popover), NULL);
       gtk_widget_unparent (GTK_WIDGET (popover));
+      if (app != NULL && !app->preparing_close && !app->closing &&
+          app->sidebar_search.pending && !sidebar_interaction_active ())
+        {
+          queue_search_refresh ();
+        }
     }
 }
 
@@ -497,6 +559,8 @@ static void
 on_row_unmap (GtkWidget *row,
               gpointer   data G_GNUC_UNUSED)
 {
+  if (app != NULL && app->rename.row == row)
+    finish_row_rename (app->rename.finish_source != 0, FALSE);
   GtkPopover *popover = g_object_get_data (G_OBJECT (row), "context-menu");
   if (popover != NULL)
     close_row_menu (popover, NULL);
@@ -574,53 +638,234 @@ on_new_chat_clicked (GtkButton *button G_GNUC_UNUSED,
   on_new_chat ();
 }
 
-static Chat *
-find_chat_by_id (const gchar *id)
+static GtkWidget *
+sidebar_row_for_chat (const Chat *chat)
 {
-  if (id == NULL || app == NULL || app->chats == NULL)
+  if (chat == NULL || app->sidebar_list == NULL)
     return NULL;
-  for (guint i = 0; i < app->chats->len; i++)
+  for (GtkWidget *child = gtk_widget_get_first_child (app->sidebar_list);
+       child != NULL; child = gtk_widget_get_next_sibling (child))
     {
-      Chat *chat = g_ptr_array_index (app->chats, i);
-      if (g_str_equal (chat->id, id))
-        return chat;
+      if (GTK_IS_LIST_BOX_ROW (child) &&
+          g_object_get_data (G_OBJECT (child), "chat") == chat)
+        {
+          return child;
+        }
     }
   return NULL;
 }
 
 static void
-on_rename_response (AdwAlertDialog *dialog,
-                    const gchar    *response,
-                    gpointer        data G_GNUC_UNUSED)
+finish_row_rename (gboolean commit,
+                   gboolean restore_focus)
 {
-  if (!g_str_equal (response, "save"))
+  if (app == NULL || app->rename.row == NULL || app->rename.finishing)
     return;
-  Chat *chat = find_chat_by_id (g_object_get_data (G_OBJECT (dialog),
-                                                   "chat-id"));
-  if (chat == NULL)
-    return;
-  GtkWidget *entry = adw_alert_dialog_get_extra_child (dialog);
-  const gchar *text =
-      entry != NULL ? gtk_editable_get_text (GTK_EDITABLE (entry)) : NULL;
-  if (text == NULL || !*text)
-    return;
+  app->rename.finishing = TRUE;
+  g_clear_handle_id (&app->rename.finish_source, g_source_remove);
 
-  g_free (chat->title);
-  chat->title = g_strdup (text);
-  chat->dirty = TRUE;
-  rebuild_sidebar ();
-  if (chat == app->chat)
-    update_title ();
-  save_session ();
+  GtkWidget *row = app->rename.row;
+  GtkWidget *stack = app->rename.stack;
+  GtkWidget *entry = app->rename.entry;
+  GtkWidget *title = app->rename.title;
+  GtkWidget *del = app->rename.del;
+  Chat *chat = app->rename.chat;
+  g_autofree gchar *trimmed = NULL;
+
+  if (commit && chat != NULL && entry != NULL)
+    {
+      const gchar *text = gtk_editable_get_text (GTK_EDITABLE (entry));
+      trimmed = g_strstrip (g_strdup (text));
+    }
+
+  app->rename.row = NULL;
+  app->rename.stack = NULL;
+  app->rename.entry = NULL;
+  app->rename.title = NULL;
+  app->rename.del = NULL;
+  app->rename.chat = NULL;
+  app->rename.preedit = FALSE;
+
+  gboolean changed = commit && trimmed != NULL && *trimmed &&
+                     !g_str_equal (trimmed, chat->title);
+  if (changed)
+    {
+      g_free (chat->title);
+      chat->title = g_steal_pointer (&trimmed);
+      chat->dirty = TRUE;
+      gtk_label_set_text (GTK_LABEL (title), chat->title);
+    }
+
+  GtkWidget *focus = app->window != NULL
+                         ? gtk_window_get_focus (GTK_WINDOW (app->window))
+                         : NULL;
+  gboolean had_focus = focus != NULL &&
+                       (focus == entry ||
+                        gtk_widget_is_ancestor (focus, entry));
+  gtk_stack_set_visible_child (GTK_STACK (stack), title);
+  /* Clear or move window focus before removing the entry so GTK does not
+     leave the removed entry's text delegate focused until after paint. */
+  if (restore_focus)
+    gtk_widget_grab_focus (row);
+  else if (had_focus)
+    gtk_window_set_focus (GTK_WINDOW (app->window), NULL);
+  gtk_stack_remove (GTK_STACK (stack), entry);
+  gtk_widget_set_visible (del, TRUE);
+
+  app->rename.finishing = FALSE;
+
+  gboolean pending = app->sidebar_search.pending;
+  app->sidebar_search.pending = FALSE;
+  gboolean refresh_search = (pending || (changed && has_search_query ())) &&
+                            !app->preparing_close && !app->closing;
+  if (changed)
+    {
+      if (chat == app->chat)
+        update_title ();
+      if (!app->preparing_close && !app->closing)
+        save_session ();
+    }
+  if (refresh_search)
+    queue_search_refresh ();
 }
 
 static void
 on_rename_activate (GtkEntry *entry G_GNUC_UNUSED,
-                    gpointer  data)
+                    gpointer  data G_GNUC_UNUSED)
 {
-  AdwAlertDialog *dialog = data;
-  on_rename_response (dialog, "save", NULL);
-  adw_dialog_close (ADW_DIALOG (dialog));
+  finish_row_rename (TRUE, TRUE);
+}
+
+static void
+on_rename_preedit (GtkText     *text G_GNUC_UNUSED,
+                   const gchar *preedit,
+                   gpointer     data G_GNUC_UNUSED)
+{
+  if (app == NULL || app->rename.finishing)
+    return;
+  app->rename.preedit = preedit != NULL && *preedit;
+}
+
+static gboolean
+on_rename_key (GtkEventControllerKey *controller G_GNUC_UNUSED,
+               guint                  keyval,
+               guint                  keycode G_GNUC_UNUSED,
+               GdkModifierType        state G_GNUC_UNUSED,
+               gpointer               data G_GNUC_UNUSED)
+{
+  if (keyval == GDK_KEY_Escape && !app->rename.preedit)
+    {
+      finish_row_rename (FALSE, TRUE);
+      return TRUE;
+    }
+  return FALSE;
+}
+
+static gboolean
+finish_rename_idle (gpointer data G_GNUC_UNUSED)
+{
+  if (app == NULL)
+    return G_SOURCE_REMOVE;
+  app->rename.finish_source = 0;
+  finish_row_rename (TRUE, FALSE);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+queue_rename_finish (void)
+{
+  if (app == NULL || app->rename.row == NULL || app->rename.finishing ||
+      app->rename.finish_source != 0)
+    {
+      return;
+    }
+  /* Defer removing the entry until GTK finishes processing the current event
+     or focus-crossing walk. */
+  app->rename.finish_source =
+      g_idle_add_full (G_PRIORITY_HIGH_IDLE, finish_rename_idle, NULL, NULL);
+}
+
+static void
+on_rename_focus_leave (GtkEventControllerFocus *controller G_GNUC_UNUSED,
+                       gpointer                 data G_GNUC_UNUSED)
+{
+  queue_rename_finish ();
+}
+
+static void
+start_row_rename (GtkWidget *row)
+{
+  if (row == NULL || request_busy ())
+    return;
+  if (app->rename.row == row && app->rename.finish_source == 0)
+    return;
+  if (app->rename.row != NULL)
+    finish_row_rename (TRUE, FALSE);
+
+  Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
+  GtkWidget *stack = g_object_get_data (G_OBJECT (row), "title-stack");
+  GtkWidget *title = g_object_get_data (G_OBJECT (row), "title-label");
+  GtkWidget *del = g_object_get_data (G_OBJECT (row), "row-del");
+  if (chat == NULL || stack == NULL || title == NULL || del == NULL)
+    return;
+
+  GtkWidget *entry = gtk_entry_new ();
+  gtk_widget_add_css_class (entry, "sidebar-rename-entry");
+  gtk_widget_set_hexpand (entry, TRUE);
+  gtk_widget_set_valign (entry, GTK_ALIGN_CENTER);
+  g_object_set (entry, "margin-start", 4, "margin-end", 4, NULL);
+  gtk_editable_set_width_chars (GTK_EDITABLE (entry), 1);
+  gtk_editable_set_text (GTK_EDITABLE (entry), chat->title);
+  gtk_entry_set_placeholder_text (GTK_ENTRY (entry), _ ("New chat"));
+  gtk_accessible_update_property (GTK_ACCESSIBLE (entry),
+                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _ ("Rename"),
+                                  -1);
+
+  GtkEditable *delegate = gtk_editable_get_delegate (GTK_EDITABLE (entry));
+  if (delegate != NULL)
+    {
+      g_signal_connect (delegate, "preedit-changed",
+                        G_CALLBACK (on_rename_preedit), NULL);
+    }
+
+  GtkEventController *keys = gtk_event_controller_key_new ();
+  /* Handle Escape before GtkText's bubble-phase IM controller. */
+  gtk_event_controller_set_propagation_phase (keys, GTK_PHASE_CAPTURE);
+  g_signal_connect (keys, "key-pressed", G_CALLBACK (on_rename_key), NULL);
+  gtk_widget_add_controller (entry, keys);
+
+  GtkEventController *focus = gtk_event_controller_focus_new ();
+  g_signal_connect (focus, "leave", G_CALLBACK (on_rename_focus_leave), NULL);
+  gtk_widget_add_controller (entry, focus);
+
+  g_signal_connect (entry, "activate", G_CALLBACK (on_rename_activate), NULL);
+
+  app->rename.row = row;
+  app->rename.stack = stack;
+  app->rename.entry = entry;
+  app->rename.title = title;
+  app->rename.del = del;
+  app->rename.chat = chat;
+  app->rename.preedit = FALSE;
+
+  gtk_stack_add_child (GTK_STACK (stack), entry);
+  gtk_stack_set_visible_child (GTK_STACK (stack), entry);
+  gtk_widget_set_visible (del, FALSE);
+  gtk_widget_grab_focus (entry);
+  gtk_editable_select_region (GTK_EDITABLE (entry), 0, -1);
+}
+
+static void
+on_title_pressed (GtkGestureClick *gesture,
+                  int              n_press,
+                  double           x G_GNUC_UNUSED,
+                  double           y G_GNUC_UNUSED,
+                  gpointer         data)
+{
+  if (n_press != 2 || request_busy ())
+    return;
+  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+  start_row_rename (data);
 }
 
 static void
@@ -630,23 +875,7 @@ on_row_rename (GtkButton *button G_GNUC_UNUSED,
   Chat *chat = data;
   if (request_busy ())
     return;
-
-  AdwAlertDialog *dialog =
-      ADW_ALERT_DIALOG (adw_alert_dialog_new (_ ("Rename conversation"), NULL));
-  GtkWidget *entry = gtk_entry_new ();
-  gtk_editable_set_text (GTK_EDITABLE (entry), chat->title);
-  gtk_widget_set_size_request (entry, 320, -1);
-  g_object_set_data_full (G_OBJECT (dialog), "chat-id", g_strdup (chat->id),
-                          g_free);
-  g_signal_connect (entry, "activate", G_CALLBACK (on_rename_activate), dialog);
-  adw_alert_dialog_set_extra_child (ADW_ALERT_DIALOG (dialog), entry);
-  adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog), "cancel",
-                                  _ ("Cancel"), "save", _ ("Save"), NULL);
-  adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "save",
-                                            ADW_RESPONSE_SUGGESTED);
-  adw_alert_dialog_set_default_response (ADW_ALERT_DIALOG (dialog), "save");
-  g_signal_connect (dialog, "response", G_CALLBACK (on_rename_response), NULL);
-  adw_dialog_present (ADW_DIALOG (dialog), app->window);
+  start_row_rename (sidebar_row_for_chat (chat));
 }
 
 static void
@@ -814,6 +1043,10 @@ on_row_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
   Chat *chat = g_object_get_data (G_OBJECT (row), "chat");
   if (chat == NULL || request_busy ())
     return;
+  if (app->rename.row == row && app->rename.finish_source == 0)
+    return;
+  if (app->rename.row != NULL)
+    finish_row_rename (TRUE, FALSE);
   GtkPopover *old = g_object_get_data (G_OBJECT (row), "context-menu");
   if (old != NULL)
     close_row_menu (old, NULL);
@@ -869,6 +1102,17 @@ sidebar_chat_row (Chat        *chat,
   gtk_label_set_ellipsize (GTK_LABEL (title), PANGO_ELLIPSIZE_END);
   g_object_set (title, "margin-start", 10, "margin-end", 26, NULL);
 
+  GtkWidget *stack = gtk_stack_new ();
+  gtk_stack_set_vhomogeneous (GTK_STACK (stack), FALSE);
+  gtk_stack_set_transition_type (GTK_STACK (stack),
+                                 GTK_STACK_TRANSITION_TYPE_NONE);
+  gtk_stack_add_child (GTK_STACK (stack), title);
+  GtkGesture *dblclick = gtk_gesture_click_new ();
+  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (dblclick),
+                                 GDK_BUTTON_PRIMARY);
+  g_signal_connect (dblclick, "pressed", G_CALLBACK (on_title_pressed), row);
+  gtk_widget_add_controller (title, GTK_EVENT_CONTROLLER (dblclick));
+
   GtkWidget *del = icon_button ("user-trash-symbolic", 13, TRUE,
                                 _ ("Delete conversation"));
   gtk_widget_add_css_class (del, "row-del");
@@ -879,7 +1123,7 @@ sidebar_chat_row (Chat        *chat,
 
   GtkWidget *labels = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
   gtk_widget_set_valign (labels, GTK_ALIGN_CENTER);
-  gtk_box_append (GTK_BOX (labels), title);
+  gtk_box_append (GTK_BOX (labels), stack);
   if (preview != NULL && *preview)
     {
       GtkWidget *snippet = gtk_label_new (preview);
@@ -896,6 +1140,9 @@ sidebar_chat_row (Chat        *chat,
   gtk_overlay_add_overlay (GTK_OVERLAY (overlay), del);
   gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), overlay);
   g_object_set_data (G_OBJECT (row), "chat", chat);
+  g_object_set_data (G_OBJECT (row), "title-stack", stack);
+  g_object_set_data (G_OBJECT (row), "title-label", title);
+  g_object_set_data (G_OBJECT (row), "row-del", del);
   g_signal_connect (row, "unmap", G_CALLBACK (on_row_unmap), NULL);
   gtk_widget_set_tooltip_text (row, _ ("Right-click for conversation menu"));
   GtkGesture *secondary = gtk_gesture_click_new ();
@@ -909,6 +1156,7 @@ sidebar_chat_row (Chat        *chat,
 static void
 show_sidebar (GHashTable *matches)
 {
+  finish_row_rename (app->rename.finish_source != 0, FALSE);
   app->syncing = TRUE;
   GtkWidget *child = gtk_widget_get_first_child (app->sidebar_list);
   while (child != NULL)
@@ -990,6 +1238,7 @@ static void
 cancel_search (void)
 {
   g_clear_handle_id (&app->sidebar_search.restart_source, g_source_remove);
+  app->sidebar_search.pending = FALSE;
   g_cancellable_cancel (app->sidebar_search.cancel);
   g_clear_object (&app->sidebar_search.cancel);
 }
@@ -998,8 +1247,24 @@ static gboolean
 restart_search (gpointer data G_GNUC_UNUSED)
 {
   app->sidebar_search.restart_source = 0;
+  if (sidebar_interaction_active ())
+    {
+      app->sidebar_search.pending = TRUE;
+      return G_SOURCE_REMOVE;
+    }
   rebuild_sidebar ();
   return G_SOURCE_REMOVE;
+}
+
+static void
+queue_search_refresh (void)
+{
+  if (app->sidebar_search.restart_source != 0 || app->preparing_close ||
+      app->closing)
+    {
+      return;
+    }
+  app->sidebar_search.restart_source = g_idle_add (restart_search, NULL);
 }
 
 /* A rollback-journal writer needs all readers to release their locks at
@@ -1079,6 +1344,11 @@ search_done (GObject      *source G_GNUC_UNUSED,
   g_autoptr (GError) error = NULL;
   if (!g_task_propagate_boolean (task, &error))
     app_toast (error->message);
+  if (sidebar_interaction_active ())
+    {
+      app->sidebar_search.pending = TRUE;
+      return;
+    }
   show_sidebar (search->matches);
 }
 
@@ -1628,6 +1898,8 @@ cancel_ui_updates (void)
   cancel_history_scroll ();
   cancel_scroll_updates ();
   cancel_update_check ();
+  g_clear_handle_id (&app->rename.finish_source, g_source_remove);
+  finish_row_rename (FALSE, FALSE);
   g_clear_handle_id (&app->layout.fit_source, g_source_remove);
   g_clear_handle_id (&app->draft_save_source, g_source_remove);
 }
@@ -1641,6 +1913,7 @@ on_close (GtkWindow *window G_GNUC_UNUSED,
   if (app->preparing_close)
     return TRUE;
   app->preparing_close = TRUE;
+  finish_row_rename (TRUE, FALSE);
   cancel_search ();
   g_cancellable_cancel (app->image_cancel);
   request_stop_for_close ();
@@ -1681,6 +1954,11 @@ static void
 on_search_changed (GtkSearchEntry *entry G_GNUC_UNUSED,
                    gpointer        data G_GNUC_UNUSED)
 {
+  if (sidebar_interaction_active ())
+    {
+      app->sidebar_search.pending = TRUE;
+      return;
+    }
   rebuild_sidebar ();
 }
 
@@ -1932,6 +2210,28 @@ on_window_pressed (GtkGestureClick *gesture G_GNUC_UNUSED,
   gtk_window_set_focus_visible (window, FALSE);
 }
 
+static void
+on_window_rename_press (GtkGestureClick *gesture G_GNUC_UNUSED,
+                        int              n_press G_GNUC_UNUSED,
+                        double           x,
+                        double           y,
+                        GtkWindow       *window)
+{
+  if (app == NULL || app->rename.row == NULL || app->rename.entry == NULL ||
+      app->rename.finish_source != 0 || modal_open ())
+    {
+      return;
+    }
+  GtkWidget *picked =
+      gtk_widget_pick (GTK_WIDGET (window), x, y, GTK_PICK_DEFAULT);
+  if (picked == app->rename.entry ||
+      (picked != NULL && gtk_widget_is_ancestor (picked, app->rename.entry)))
+    {
+      return;
+    }
+  queue_rename_finish ();
+}
+
 void
 build_shell (void)
 {
@@ -1947,6 +2247,19 @@ build_shell (void)
   g_signal_connect (press, "pressed", G_CALLBACK (on_window_pressed),
                     app->window);
   gtk_widget_add_controller (app->window, controller);
+
+  /* Clicking non-focusable areas (blank chat, welcome screen, header bar)
+     does not trigger focus-leave on the rename entry. Keep the default
+     GTK_LIMIT_SAME_NATIVE so the entry's own context-menu popover is
+     excluded. */
+  GtkGesture *dismiss = gtk_gesture_click_new ();
+  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (dismiss), 0);
+  GtkEventController *dismiss_ctrl = GTK_EVENT_CONTROLLER (dismiss);
+  gtk_event_controller_set_static_name (dismiss_ctrl, "gchat-rename-dismiss");
+  gtk_event_controller_set_propagation_phase (dismiss_ctrl, GTK_PHASE_CAPTURE);
+  g_signal_connect (dismiss, "pressed", G_CALLBACK (on_window_rename_press),
+                    app->window);
+  gtk_widget_add_controller (app->window, dismiss_ctrl);
 
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
       "/io/github/fanenr/gchat/shell.ui");

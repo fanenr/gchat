@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 19:51+0800\n"
+"POT-Creation-Date: 2026-12-30 15:18+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -51,157 +51,149 @@ msgstr ""
 msgid "Retry"
 msgstr ""
 
-#: app.c:366
+#: app.c:371
 #, c-format
 msgid "Stop compressing (%s+.)"
 msgstr ""
 
-#: app.c:367
+#: app.c:372
 #, c-format
 msgid "Stop generating (%s+.)"
 msgstr ""
 
-#: app.c:372 ui/content.blp:560
+#: app.c:377 ui/content.blp:560
 msgid "Send"
 msgstr ""
 
-#: app.c:402
+#: app.c:407
 msgid "Earlier"
 msgstr ""
 
-#: app.c:406 settings.c:566
+#: app.c:411 settings.c:566
 msgid "Today"
 msgstr ""
 
-#: app.c:408
+#: app.c:413
 msgid "Yesterday"
 msgstr ""
 
-#: app.c:466 app.c:762 app.c:867 ui/sidebar.blp:45
+#: app.c:471 app.c:719 app.c:891 app.c:998 ui/sidebar.blp:45
 msgid "New chat"
 msgstr ""
 
-#: app.c:635
-msgid "Rename conversation"
+#: app.c:721 app.c:971
+msgid "Rename"
 msgstr ""
 
-#: app.c:644 app.c:765 settings.c:321 settings.c:1986 ui/content.blp:176
-msgid "Cancel"
-msgstr ""
-
-#: app.c:644 chat-view.c:1181 settings.c:60 settings.c:322
-msgid "Save"
-msgstr ""
-
-#: app.c:679
+#: app.c:808
 #, c-format
 msgid "%s (Copy)"
 msgstr ""
 
-#: app.c:680 app.c:839 chat-view.c:1177
+#: app.c:809 app.c:970 chat-view.c:1177
 msgid "Copy"
 msgstr ""
 
-#: app.c:761
+#: app.c:890
 #, c-format
 msgid "Delete “%s” and all its messages and drafts? This cannot be undone"
 msgstr ""
 
-#: app.c:764
+#: app.c:893
 msgid "Delete conversation?"
 msgstr ""
 
-#: app.c:766 app.c:851
+#: app.c:894 settings.c:321 settings.c:1986 ui/content.blp:176
+msgid "Cancel"
+msgstr ""
+
+#: app.c:895 app.c:982
 msgid "Delete"
 msgstr ""
 
-#: app.c:837
+#: app.c:968
 msgid "Unpin"
 msgstr ""
 
-#: app.c:837
+#: app.c:968
 msgid "Pin"
 msgstr ""
 
-#: app.c:840
-msgid "Rename"
-msgstr ""
-
-#: app.c:873
+#: app.c:1015
 msgid "Delete conversation"
 msgstr ""
 
-#: app.c:900
+#: app.c:1045
 msgid "Right-click for conversation menu"
 msgstr ""
 
-#: app.c:950
+#: app.c:1096
 msgid "Pinned"
 msgstr ""
 
-#: app.c:1202 settings.c:267 settings.c:269 settings.c:853 settings.c:1057
+#: app.c:1348 settings.c:267 settings.c:269 settings.c:853 settings.c:1057
 #: settings.c:1126
 msgid "Failed to save setting"
 msgstr ""
 
-#: app.c:1331
+#: app.c:1477
 msgid "Model"
 msgstr ""
 
-#: app.c:1344
+#: app.c:1490
 msgid "Reasoning level"
 msgstr ""
 
-#: app.c:1467
+#: app.c:1613
 msgid "Compressing context. Click ■ to stop"
 msgstr ""
 
-#: app.c:1468 image-cache.c:814 image-cache.c:865
+#: app.c:1614 image-cache.c:814 image-cache.c:865
 msgid "Generating. Click ■ to stop"
 msgstr ""
 
-#: app.c:1673 net.c:469
+#: app.c:1821 net.c:469
 msgid "Failed to save conversation"
 msgstr ""
 
-#: app.c:1710
+#: app.c:1858
 #, c-format
 msgid "New chat (%s+N)"
 msgstr ""
 
-#: app.c:1711
+#: app.c:1859
 #, c-format
 msgid "Search conversations (%s+F)"
 msgstr ""
 
-#: app.c:1712
+#: app.c:1860
 #, c-format
 msgid "Settings (%s+,)"
 msgstr ""
 
-#: app.c:1718 ui/sidebar.blp:52
+#: app.c:1866 ui/sidebar.blp:52
 msgid "Search conversations"
 msgstr ""
 
-#: app.c:1724
+#: app.c:1872
 msgid "No conversations found"
 msgstr ""
 
-#: app.c:1815
+#: app.c:1963
 #, c-format
 msgid "Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"
 msgstr ""
 
-#: app.c:1826
+#: app.c:1974
 #, c-format
 msgid "Enter to send · Shift+Enter for a new line · %s+N for a new chat"
 msgstr ""
 
-#: app.c:1891
+#: app.c:2039
 msgid "Message DeepSeek. Enter to send, Shift+Enter for a new line"
 msgstr ""
 
-#: app.c:2172
+#: app.c:2320
 #, c-format
 msgid "Unable to open conversation database: %s\n"
 msgstr ""
@@ -265,6 +257,10 @@ msgstr ""
 #: chat-view.c:1060 chat-view.c:1875 chat-view.c:1877 chat-view.c:1883
 #: chat-view.c:2840 image-cache.c:318 image-cache.c:322 md-widgets.c:929
 msgid "Image unavailable"
+msgstr ""
+
+#: chat-view.c:1181 settings.c:60 settings.c:322
+msgid "Save"
 msgstr ""
 
 #: chat-view.c:1295

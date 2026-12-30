@@ -6064,6 +6064,425 @@ image_viewer_test (void)
   teardown ();
 }
 
+static GtkEventController *
+find_controller (GtkWidget *widget,
+                 GType      type)
+{
+  g_autoptr (GListModel) controllers =
+      gtk_widget_observe_controllers (widget);
+  guint n = g_list_model_get_n_items (controllers);
+  for (guint i = 0; i < n; i++)
+    {
+      g_autoptr (GtkEventController) ctrl =
+          g_list_model_get_item (controllers, i);
+      if (G_TYPE_CHECK_INSTANCE_TYPE (ctrl, type))
+        return ctrl;
+    }
+  return NULL;
+}
+
+static void
+sidebar_inline_rename (void)
+{
+  if (!setup_ui ())
+    return;
+  Chat *first = app->chat;
+  g_free (first->title);
+  first->title = g_strdup ("");
+  Chat *second = chat_new_empty ();
+  g_free (second->title);
+  second->title = g_strdup ("Second title");
+  second->created = first->created - 1000;
+  g_ptr_array_add (app->chats, second);
+  rebuild_sidebar ();
+  render_chat ();
+
+  GtkListBoxRow *row1 = sidebar_row_for_chat (first);
+  GtkListBoxRow *row2 = sidebar_row_for_chat (second);
+  g_assert_nonnull (row1);
+  g_assert_nonnull (row2);
+
+  /* Right-click menu Rename opens inline entry without a modal dialog. */
+  GtkGesture *menu_gesture =
+      find_click_gesture (GTK_WIDGET (row1), GDK_BUTTON_SECONDARY);
+  g_assert_nonnull (menu_gesture);
+  g_signal_emit_by_name (menu_gesture, "pressed", 1, 10.0, 10.0);
+  GtkWidget *popover = g_object_get_data (G_OBJECT (row1), "context-menu");
+  g_assert_nonnull (popover);
+  GtkWidget *menu_box = gtk_popover_get_child (GTK_POPOVER (popover));
+  GtkWidget *rename_item = gtk_widget_get_first_child (menu_box);
+  for (guint i = 0; i < 2; i++)
+    rename_item = gtk_widget_get_next_sibling (rename_item);
+  g_assert_nonnull (rename_item);
+  g_signal_emit_by_name (rename_item, "clicked");
+  g_assert_null (adw_application_window_get_visible_dialog (
+      ADW_APPLICATION_WINDOW (app->window)));
+  g_assert_true (app->rename.row == GTK_WIDGET (row1));
+  GtkWidget *entry = app->rename.entry;
+  GtkWidget *del1 = g_object_get_data (G_OBJECT (row1), "row-del");
+  GtkWidget *title1 = g_object_get_data (G_OBJECT (row1), "title-label");
+  g_assert_nonnull (entry);
+  g_assert_false (gtk_widget_get_visible (del1));
+  g_assert_cmpstr (gtk_entry_get_placeholder_text (GTK_ENTRY (entry)), ==,
+                   _ ("New chat"));
+
+  /* Context menu is suppressed on the row being renamed. */
+  g_signal_emit_by_name (menu_gesture, "pressed", 1, 10.0, 10.0);
+  g_assert_null (g_object_get_data (G_OBJECT (row1), "context-menu"));
+
+  /* Whitespace-only commit keeps the chat blank and restores the row. */
+  gtk_editable_set_text (GTK_EDITABLE (entry), "   ");
+  g_signal_emit_by_name (entry, "activate");
+  g_assert_null (app->rename.row);
+  g_assert_true (gtk_widget_get_visible (del1));
+  g_assert_cmpstr (first->title, ==, "");
+
+  /* Single-click does not enter rename; double-click on title does. */
+  GtkGesture *dbl = find_click_gesture (title1, GDK_BUTTON_PRIMARY);
+  g_assert_nonnull (dbl);
+  g_signal_emit_by_name (dbl, "pressed", 1, 10.0, 10.0);
+  g_assert_null (app->rename.row);
+  g_signal_emit_by_name (dbl, "pressed", 2, 10.0, 10.0);
+  g_assert_true (app->rename.row == GTK_WIDGET (row1));
+
+  /* Activate trims whitespace and updates the row and header title in place. */
+  entry = app->rename.entry;
+  gtk_editable_set_text (GTK_EDITABLE (entry), "  Renamed inline  ");
+  g_signal_emit_by_name (entry, "activate");
+  g_assert_null (app->rename.row);
+  g_assert_true (sidebar_row_for_chat (first) == row1);
+  g_assert_cmpstr (first->title, ==, "Renamed inline");
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (title1)), ==,
+                   "Renamed inline");
+  g_assert_cmpstr (
+      adw_window_title_get_title (ADW_WINDOW_TITLE (app->title_label)), ==,
+      "Renamed inline");
+
+  /* Unchanged title leaves dirty clear. */
+  first->dirty = FALSE;
+  g_signal_emit_by_name (dbl, "pressed", 2, 10.0, 10.0);
+  g_signal_emit_by_name (app->rename.entry, "activate");
+  g_assert_false (first->dirty);
+
+  /* Existing text is fully selected, and Escape respects active IME preedit. */
+  GtkWidget *title2 = g_object_get_data (G_OBJECT (row2), "title-label");
+  GtkGesture *dbl2 = find_click_gesture (title2, GDK_BUTTON_PRIMARY);
+  g_assert_nonnull (dbl2);
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  entry = app->rename.entry;
+  int sel_start = 0, sel_end = 0;
+  g_assert_true (gtk_editable_get_selection_bounds (GTK_EDITABLE (entry),
+                                                    &sel_start, &sel_end));
+  g_assert_cmpint (sel_start, ==, 0);
+  g_assert_cmpint (sel_end, ==, (int) g_utf8_strlen ("Second title", -1));
+  GtkEditable *delegate = gtk_editable_get_delegate (GTK_EDITABLE (entry));
+  GtkEventController *keys =
+      find_controller (entry, GTK_TYPE_EVENT_CONTROLLER_KEY);
+  g_assert_nonnull (delegate);
+  g_assert_nonnull (keys);
+  gtk_editable_set_text (GTK_EDITABLE (entry), "Discard me");
+  g_signal_emit_by_name (delegate, "preedit-changed", "pin");
+  gboolean handled = FALSE;
+  g_signal_emit_by_name (keys, "key-pressed", GDK_KEY_Escape, 0u, 0, &handled);
+  g_assert_false (handled);
+  g_assert_true (app->rename.row == GTK_WIDGET (row2));
+  g_signal_emit_by_name (delegate, "preedit-changed", "");
+  g_signal_emit_by_name (keys, "key-pressed", GDK_KEY_Escape, 0u, 0, &handled);
+  g_assert_true (handled);
+  g_assert_null (app->rename.row);
+  g_assert_cmpstr (second->title, ==, "Second title");
+
+  /* Real window focus transfer commits without removing the entry inside
+     GTK's focus-crossing walk, and starting on another row commits first. */
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Blurred title");
+  gtk_window_set_focus (GTK_WINDOW (app->window), app->input);
+  while (app->rename.finish_source != 0)
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_null (app->rename.row);
+  g_assert_cmpstr (second->title, ==, "Blurred title");
+  g_assert_true (gtk_window_get_focus (GTK_WINDOW (app->window)) == app->input);
+
+  g_signal_emit_by_name (dbl, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "First committed");
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  g_assert_cmpstr (first->title, ==, "First committed");
+  g_assert_true (app->rename.row == GTK_WIDGET (row2));
+
+  /* A sidebar rebuild before the deferred blur commit still keeps the edit. */
+  row2 = sidebar_row_for_chat (second);
+  title2 = g_object_get_data (G_OBJECT (row2), "title-label");
+  dbl2 = find_click_gesture (title2, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Blur then rebuild");
+  gtk_window_set_focus (GTK_WINDOW (app->window), app->input);
+  g_assert_cmpuint (app->rename.finish_source, !=, 0);
+  rebuild_sidebar ();
+  g_assert_cmpuint (app->rename.finish_source, ==, 0);
+  g_assert_null (app->rename.row);
+  g_assert_cmpstr (second->title, ==, "Blur then rebuild");
+
+  /* Clicking outside on a non-focusable area also commits the rename and
+     excludes popovers via GTK_LIMIT_SAME_NATIVE. */
+  GtkEventController *dismiss = NULL;
+  g_autoptr (GListModel) win_ctrls =
+      gtk_widget_observe_controllers (app->window);
+  for (guint i = 0; i < g_list_model_get_n_items (win_ctrls); i++)
+    {
+      g_autoptr (GtkEventController) ctrl =
+          g_list_model_get_item (win_ctrls, i);
+      if (g_strcmp0 (gtk_event_controller_get_name (ctrl),
+                     "gchat-rename-dismiss") == 0)
+        {
+          dismiss = ctrl;
+          break;
+        }
+    }
+  g_assert_nonnull (dismiss);
+  g_assert_cmpint (gtk_event_controller_get_propagation_limit (dismiss), ==,
+                   GTK_LIMIT_SAME_NATIVE);
+  row2 = sidebar_row_for_chat (second);
+  title2 = g_object_get_data (G_OBJECT (row2), "title-label");
+  dbl2 = find_click_gesture (title2, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Clicked outside");
+  g_signal_emit_by_name (dismiss, "pressed", 1, 500.0, 300.0);
+  g_assert_cmpuint (app->rename.finish_source, !=, 0);
+  while (app->rename.finish_source != 0)
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_null (app->rename.row);
+  g_assert_cmpstr (second->title, ==, "Clicked outside");
+
+  /* Rebuilding the sidebar cancels an active rename cleanly. */
+  row2 = sidebar_row_for_chat (second);
+  title2 = g_object_get_data (G_OBJECT (row2), "title-label");
+  dbl2 = find_click_gesture (title2, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Unsaved rebuild");
+  rebuild_sidebar ();
+  g_assert_null (app->rename.row);
+  g_assert_cmpstr (second->title, ==, "Clicked outside");
+
+  /* Becoming busy cancels an active rename cleanly. */
+  row2 = sidebar_row_for_chat (second);
+  title2 = g_object_get_data (G_OBJECT (row2), "title-label");
+  dbl2 = find_click_gesture (title2, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  g_assert_true (app->rename.row == GTK_WIDGET (row2));
+  app->request.phase = REQUEST_STREAMING;
+  update_request_ui ();
+  g_assert_null (app->rename.row);
+  app->request.phase = REQUEST_IDLE;
+  update_request_ui ();
+
+  /* Closing the window commits an active rename before saving. */
+  g_signal_emit_by_name (dbl2, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Saved on close");
+  g_assert_false (on_close (NULL, NULL));
+  g_assert_null (app->rename.row);
+  g_assert_cmpstr (second->title, ==, "Saved on close");
+  teardown ();
+}
+
+static void
+sidebar_rename_search (void)
+{
+  if (!setup_ui ())
+    return;
+  Chat *title_only = app->chat;
+  g_free (title_only->title);
+  title_only->title = g_strdup ("foo");
+  Chat *body_match = chat_new ("body-match", "foo other");
+  g_ptr_array_add (body_match->messages,
+                   message_new (MESSAGE_ROLE_USER, "contains foo here"));
+  Chat *cold = chat_new ("cold-match", "archived");
+  g_ptr_array_add (cold->messages,
+                   message_new (MESSAGE_ROLE_USER, "foo in disk"));
+  g_ptr_array_add (app->chats, body_match);
+  g_ptr_array_add (app->chats, cold);
+  g_assert_true (save_session ());
+  chat_unload_messages (cold);
+
+  /* Renaming a title-only match during search refreshes results via idle. */
+  gtk_editable_set_text (GTK_EDITABLE (app->search), "foo");
+  rebuild_sidebar ();
+  while (app->sidebar_search.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  GtkListBoxRow *row_title = sidebar_row_for_chat (title_only);
+  GtkListBoxRow *row_body = sidebar_row_for_chat (body_match);
+  g_assert_nonnull (row_title);
+  g_assert_nonnull (row_body);
+  g_assert_nonnull (sidebar_row_for_chat (cold));
+
+  GtkWidget *title_lbl = g_object_get_data (G_OBJECT (row_title),
+                                            "title-label");
+  GtkGesture *dbl_title = find_click_gesture (title_lbl, GDK_BUTTON_PRIMARY);
+  g_assert_nonnull (dbl_title);
+  g_signal_emit_by_name (dbl_title, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "bar");
+  g_signal_emit_by_name (app->rename.entry, "activate");
+  while (app->sidebar_search.restart_source != 0 ||
+         app->sidebar_search.cancel != NULL)
+    {
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_null (sidebar_row_for_chat (title_only));
+  g_assert_nonnull (sidebar_row_for_chat (body_match));
+  g_assert_nonnull (sidebar_row_for_chat (cold));
+
+  /* Switching rename to another row while search is active keeps the second
+     row valid and defers search refresh until the second edit completes. */
+  row_body = sidebar_row_for_chat (body_match);
+  GtkListBoxRow *row_cold = sidebar_row_for_chat (cold);
+  GtkWidget *body_lbl = g_object_get_data (G_OBJECT (row_body), "title-label");
+  GtkWidget *cold_lbl = g_object_get_data (G_OBJECT (row_cold), "title-label");
+  GtkGesture *dbl_body = find_click_gesture (body_lbl, GDK_BUTTON_PRIMARY);
+  GtkGesture *dbl_cold = find_click_gesture (cold_lbl, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl_body, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "renamed body");
+  g_signal_emit_by_name (dbl_cold, "pressed", 2, 10.0, 10.0);
+  g_assert_cmpstr (body_match->title, ==, "renamed body");
+  g_assert_true (app->rename.row == GTK_WIDGET (row_cold));
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  g_assert_true (app->sidebar_search.pending);
+  g_assert_true (app->rename.row == GTK_WIDGET (row_cold));
+  GtkEventController *keys =
+      find_controller (app->rename.entry, GTK_TYPE_EVENT_CONTROLLER_KEY);
+  gboolean handled = FALSE;
+  g_signal_emit_by_name (keys, "key-pressed", GDK_KEY_Escape, 0u, 0, &handled);
+  g_assert_true (handled);
+  while (app->sidebar_search.restart_source != 0 ||
+         app->sidebar_search.cancel != NULL)
+    {
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_false (app->sidebar_search.pending);
+  g_assert_nonnull (sidebar_row_for_chat (body_match));
+
+  /* Async search_done completing during active rename defers refresh without
+     discarding typed text, then runs once rename finishes. */
+  rebuild_sidebar ();
+  g_assert_nonnull (app->sidebar_search.cancel);
+  row_body = sidebar_row_for_chat (body_match);
+  g_assert_nonnull (row_body);
+  body_lbl = g_object_get_data (G_OBJECT (row_body), "title-label");
+  dbl_body = find_click_gesture (body_lbl, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl_body, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Keep typing");
+  while (app->sidebar_search.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_true (app->sidebar_search.pending);
+  g_assert_true (app->rename.row == GTK_WIDGET (row_body));
+  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (app->rename.entry)),
+                   ==, "Keep typing");
+  g_signal_emit_by_name (app->rename.entry, "activate");
+  while (app->sidebar_search.restart_source != 0 ||
+         app->sidebar_search.cancel != NULL)
+    {
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_false (app->sidebar_search.pending);
+  g_assert_cmpstr (body_match->title, ==, "Keep typing");
+  g_assert_nonnull (sidebar_row_for_chat (body_match));
+  g_assert_nonnull (sidebar_row_for_chat (cold));
+
+  /* pause_search_for_write during active rename also defers restart_search. */
+  rebuild_sidebar ();
+  g_assert_nonnull (app->sidebar_search.cancel);
+  row_body = sidebar_row_for_chat (body_match);
+  g_assert_nonnull (row_body);
+  body_lbl = g_object_get_data (G_OBJECT (row_body), "title-label");
+  dbl_body = find_click_gesture (body_lbl, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl_body, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Still editing");
+  pause_search_for_write ();
+  while (app->sidebar_search.restart_source != 0)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_true (app->sidebar_search.pending);
+  g_assert_true (app->rename.row == GTK_WIDGET (row_body));
+  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (app->rename.entry)),
+                   ==, "Still editing");
+  keys = find_controller (app->rename.entry, GTK_TYPE_EVENT_CONTROLLER_KEY);
+  handled = FALSE;
+  g_signal_emit_by_name (keys, "key-pressed", GDK_KEY_Escape, 0u, 0, &handled);
+  g_assert_true (handled);
+  while (app->sidebar_search.restart_source != 0 ||
+         app->sidebar_search.cancel != NULL)
+    {
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_false (app->sidebar_search.pending);
+  g_assert_cmpstr (body_match->title, ==, "Keep typing");
+  g_assert_nonnull (sidebar_row_for_chat (cold));
+
+  /* A delayed search-changed signal firing during active rename defers refresh
+     until rename finishes. */
+  row_body = sidebar_row_for_chat (body_match);
+  g_assert_nonnull (row_body);
+  body_lbl = g_object_get_data (G_OBJECT (row_body), "title-label");
+  dbl_body = find_click_gesture (body_lbl, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl_body, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "Wait for search");
+  gtk_editable_set_text (GTK_EDITABLE (app->search), "Wait for search");
+  g_signal_emit_by_name (app->search, "search-changed");
+  g_assert_true (app->sidebar_search.pending);
+  g_assert_true (app->rename.row == GTK_WIDGET (row_body));
+  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (app->rename.entry)),
+                   ==, "Wait for search");
+  g_signal_emit_by_name (app->rename.entry, "activate");
+  while (app->sidebar_search.restart_source != 0 ||
+         app->sidebar_search.cancel != NULL)
+    {
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_false (app->sidebar_search.pending);
+  g_assert_nonnull (sidebar_row_for_chat (body_match));
+  g_assert_null (sidebar_row_for_chat (cold));
+
+  /* Right-clicking another row while renaming commits the first edit and
+     keeps the new context menu open until it closes. */
+  row_body = sidebar_row_for_chat (body_match);
+  GtkWidget *other_row = NULL;
+  Chat *extra = chat_new ("extra-match", "Wait for search extra");
+  g_ptr_array_add (app->chats, extra);
+  rebuild_sidebar ();
+  while (app->sidebar_search.cancel != NULL)
+    g_main_context_iteration (NULL, TRUE);
+  row_body = sidebar_row_for_chat (body_match);
+  other_row = GTK_WIDGET (sidebar_row_for_chat (extra));
+  g_assert_nonnull (row_body);
+  g_assert_nonnull (other_row);
+  body_lbl = g_object_get_data (G_OBJECT (row_body), "title-label");
+  dbl_body = find_click_gesture (body_lbl, GDK_BUTTON_PRIMARY);
+  g_signal_emit_by_name (dbl_body, "pressed", 2, 10.0, 10.0);
+  gtk_editable_set_text (GTK_EDITABLE (app->rename.entry), "renamed extra");
+  GtkGesture *other_menu =
+      find_click_gesture (GTK_WIDGET (other_row), GDK_BUTTON_SECONDARY);
+  g_assert_nonnull (other_menu);
+  g_signal_emit_by_name (other_menu, "pressed", 1, 10.0, 10.0);
+  g_assert_cmpstr (body_match->title, ==, "renamed extra");
+  GtkWidget *popover = g_object_get_data (G_OBJECT (other_row), "context-menu");
+  g_assert_nonnull (popover);
+  while (g_main_context_iteration (NULL, FALSE))
+    {
+    }
+  g_assert_true (app->sidebar_search.pending);
+  g_assert_true (g_object_get_data (G_OBJECT (other_row), "context-menu") ==
+                 popover);
+  gtk_popover_popdown (GTK_POPOVER (popover));
+  while (app->sidebar_search.restart_source != 0 ||
+         app->sidebar_search.cancel != NULL)
+    {
+      g_main_context_iteration (NULL, TRUE);
+    }
+  g_assert_false (app->sidebar_search.pending);
+  g_assert_null (sidebar_row_for_chat (body_match));
+  g_assert_nonnull (sidebar_row_for_chat (extra));
+  teardown ();
+}
+
 int
 main (int    argc,
       char **argv)
@@ -6111,6 +6530,8 @@ main (int    argc,
   g_test_add_func ("/app/context/marker", context_marker);
   g_test_add_func ("/app/session-layout", session_layout);
   g_test_add_func ("/app/sidebar-reflow", sidebar_reflow);
+  g_test_add_func ("/app/sidebar-inline-rename", sidebar_inline_rename);
+  g_test_add_func ("/app/sidebar-rename-search", sidebar_rename_search);
   g_test_add_func ("/app/latest-reminder", latest_reminder_payload);
   g_test_add_func ("/app/image-payload", image_payload);
   g_test_add_func ("/app/image-encoding-failure", image_encoding_failure);

@@ -49,8 +49,25 @@
 .row-del:hover { opacity: 1; }
 .sidebar-list row { margin: 1px 6px; border-radius: 10px; }
 .sidebar-row { min-height: 32px; }
-.sidebar-list label { font-size: 14px; }
+.sidebar-list label {
+  font-family: "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  font-size: 14px;
+}
 .sidebar-list row:selected { background: alpha(@window_fg_color, .095); }
+.sidebar-rename-entry {
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: 7px;
+  font-family: "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  font-size: 14px;
+  background: alpha(@window_bg_color, .65);
+  box-shadow: inset 0 0 0 1px alpha(@window_fg_color, .18);
+  outline: none;
+}
+.sidebar-rename-entry:focus-within {
+  outline: none;
+  box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, .85);
+}
 popover.row-menu > contents {
   min-width: 136px;
   padding: 5px;

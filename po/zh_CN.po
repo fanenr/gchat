@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 19:51+0800\n"
+"POT-Creation-Date: 2026-12-30 15:18+0800\n"
 "PO-Revision-Date: 2026-11-13 21:20+0800\n"
 "Last-Translator: gchat contributors\n"
 "Language-Team: Simplified Chinese\n"
@@ -46,157 +46,149 @@ msgstr "查看"
 msgid "Retry"
 msgstr "重试"
 
-#: app.c:366
+#: app.c:371
 #, c-format
 msgid "Stop compressing (%s+.)"
 msgstr "停止压缩 (%s+.)"
 
-#: app.c:367
+#: app.c:372
 #, c-format
 msgid "Stop generating (%s+.)"
 msgstr "停止生成 (%s+.)"
 
-#: app.c:372 ui/content.blp:560
+#: app.c:377 ui/content.blp:560
 msgid "Send"
 msgstr "发送"
 
-#: app.c:402
+#: app.c:407
 msgid "Earlier"
 msgstr "更早"
 
-#: app.c:406 settings.c:566
+#: app.c:411 settings.c:566
 msgid "Today"
 msgstr "今天"
 
-#: app.c:408
+#: app.c:413
 msgid "Yesterday"
 msgstr "昨天"
 
-#: app.c:466 app.c:762 app.c:867 ui/sidebar.blp:45
+#: app.c:471 app.c:719 app.c:891 app.c:998 ui/sidebar.blp:45
 msgid "New chat"
 msgstr "新对话"
 
-#: app.c:635
-msgid "Rename conversation"
-msgstr "重命名会话"
+#: app.c:721 app.c:971
+msgid "Rename"
+msgstr "重命名"
 
-#: app.c:644 app.c:765 settings.c:321 settings.c:1986 ui/content.blp:176
-msgid "Cancel"
-msgstr "取消"
-
-#: app.c:644 chat-view.c:1181 settings.c:60 settings.c:322
-msgid "Save"
-msgstr "保存"
-
-#: app.c:679
+#: app.c:808
 #, c-format
 msgid "%s (Copy)"
 msgstr "%s（副本）"
 
-#: app.c:680 app.c:839 chat-view.c:1177
+#: app.c:809 app.c:970 chat-view.c:1177
 msgid "Copy"
 msgstr "复制"
 
-#: app.c:761
+#: app.c:890
 #, c-format
 msgid "Delete “%s” and all its messages and drafts? This cannot be undone"
 msgstr "要删除“%s”及其全部消息和草稿吗？此操作无法撤销"
 
-#: app.c:764
+#: app.c:893
 msgid "Delete conversation?"
 msgstr "删除对话？"
 
-#: app.c:766 app.c:851
+#: app.c:894 settings.c:321 settings.c:1986 ui/content.blp:176
+msgid "Cancel"
+msgstr "取消"
+
+#: app.c:895 app.c:982
 msgid "Delete"
 msgstr "删除"
 
-#: app.c:837
+#: app.c:968
 msgid "Unpin"
 msgstr "取消置顶"
 
-#: app.c:837
+#: app.c:968
 msgid "Pin"
 msgstr "置顶"
 
-#: app.c:840
-msgid "Rename"
-msgstr "重命名"
-
-#: app.c:873
+#: app.c:1015
 msgid "Delete conversation"
 msgstr "删除对话"
 
-#: app.c:900
+#: app.c:1045
 msgid "Right-click for conversation menu"
 msgstr "右键打开会话菜单"
 
-#: app.c:950
+#: app.c:1096
 msgid "Pinned"
 msgstr "置顶"
 
-#: app.c:1202 settings.c:267 settings.c:269 settings.c:853 settings.c:1057
+#: app.c:1348 settings.c:267 settings.c:269 settings.c:853 settings.c:1057
 #: settings.c:1126
 msgid "Failed to save setting"
 msgstr "无法保存设置"
 
-#: app.c:1331
+#: app.c:1477
 msgid "Model"
 msgstr "模型"
 
-#: app.c:1344
+#: app.c:1490
 msgid "Reasoning level"
 msgstr "推理级别"
 
-#: app.c:1467
+#: app.c:1613
 msgid "Compressing context. Click ■ to stop"
 msgstr "正在压缩上下文，点 ■ 可停止"
 
-#: app.c:1468 image-cache.c:814 image-cache.c:865
+#: app.c:1614 image-cache.c:814 image-cache.c:865
 msgid "Generating. Click ■ to stop"
 msgstr "正在生成，点 ■ 可停止"
 
-#: app.c:1673 net.c:469
+#: app.c:1821 net.c:469
 msgid "Failed to save conversation"
 msgstr "会话保存失败"
 
-#: app.c:1710
+#: app.c:1858
 #, c-format
 msgid "New chat (%s+N)"
 msgstr "新对话 (%s+N)"
 
-#: app.c:1711
+#: app.c:1859
 #, c-format
 msgid "Search conversations (%s+F)"
 msgstr "搜索对话 (%s+F)"
 
-#: app.c:1712
+#: app.c:1860
 #, c-format
 msgid "Settings (%s+,)"
 msgstr "设置 (%s+,)"
 
-#: app.c:1718 ui/sidebar.blp:52
+#: app.c:1866 ui/sidebar.blp:52
 msgid "Search conversations"
 msgstr "搜索对话"
 
-#: app.c:1724
+#: app.c:1872
 msgid "No conversations found"
 msgstr "未找到对话"
 
-#: app.c:1815
+#: app.c:1963
 #, c-format
 msgid "Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"
 msgstr "模型 (%s+Shift+M) · 推理级别 (%s+Shift+T)"
 
-#: app.c:1826
+#: app.c:1974
 #, c-format
 msgid "Enter to send · Shift+Enter for a new line · %s+N for a new chat"
 msgstr "Enter 发送 · Shift+Enter 换行 · %s+N 新对话"
 
-#: app.c:1891
+#: app.c:2039
 msgid "Message DeepSeek. Enter to send, Shift+Enter for a new line"
 msgstr "给 DeepSeek 发消息，Enter 发送，Shift+Enter 换行"
 
-#: app.c:2172
+#: app.c:2320
 #, c-format
 msgid "Unable to open conversation database: %s\n"
 msgstr "无法打开会话数据库：%s\n"
@@ -261,6 +253,10 @@ msgstr "保存图片"
 #: chat-view.c:2840 image-cache.c:318 image-cache.c:322 md-widgets.c:929
 msgid "Image unavailable"
 msgstr "图片不可用"
+
+#: chat-view.c:1181 settings.c:60 settings.c:322
+msgid "Save"
+msgstr "保存"
 
 #: chat-view.c:1295
 msgid "Open source"
@@ -1205,3 +1201,6 @@ msgstr "连接到 DeepSeek，不发送 API 密钥"
 #: ui/settings.blp:673
 msgid "Apply"
 msgstr "应用"
+
+#~ msgid "Rename conversation"
+#~ msgstr "重命名会话"

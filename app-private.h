@@ -112,7 +112,21 @@ typedef struct
 {
   GCancellable *cancel;
   guint         restart_source;
+  gboolean      pending; /* Re-run search once inline rename finishes. */
 } SearchState;
+
+typedef struct
+{
+  GtkWidget *row;           /* Borrowed sidebar row being renamed, or NULL. */
+  GtkWidget *stack;         /* Borrowed GtkStack switching label and entry. */
+  GtkWidget *entry;         /* Borrowed GtkEntry while editing. */
+  GtkWidget *title;         /* Borrowed GtkLabel showing the title. */
+  GtkWidget *del;           /* Borrowed overlay delete button. */
+  Chat      *chat;          /* Borrowed from app->chats while editing. */
+  guint      finish_source; /* Deferred blur commit outside focus crossing. */
+  gboolean   preedit;
+  gboolean   finishing;
+} RenameState;
 
 typedef struct
 {
@@ -201,6 +215,7 @@ typedef struct
   RequestState  request;
   ReplyState    reply;
   SearchState   sidebar_search;
+  RenameState   rename;
   UsageState    usage;
   UpdateState   update;
   ScrollState   scroll;
