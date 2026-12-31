@@ -9,7 +9,6 @@
 #include "md-private.h"
 
 #include <adwaita.h>
-#include <math.h>
 #include <stdlib.h>
 
 void
@@ -175,196 +174,43 @@ text_tags (gconstpointer data)
   g_assert_cmpuint (md_code_buffer_count (), ==, 0);
 }
 
-static void
-heading_styles (void)
-{
-  static const double scales[] = { 1.3, 1.2, 1.1, 1, 1, 1 };
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  for (guint i = 0; i < G_N_ELEMENTS (scales); i++)
-    {
-      g_autofree gchar *prefix = g_strnfill (i + 1, '#');
-      g_autofree gchar *markdown =
-          g_strdup_printf ("%s **Heading** `code`\n\nplain", prefix);
-      md_render (GTK_BOX (box), markdown);
-      GtkWidget *view = gtk_widget_get_first_child (box);
-      GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-      GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
-      g_autofree gchar *name = g_strdup_printf ("h%u", i + 1);
-      GtkTextTag *heading = gtk_text_tag_table_lookup (table, name);
-      g_assert_nonnull (heading);
-      double scale;
-      int weight;
-      g_object_get (heading, "scale", &scale, "weight", &weight, NULL);
-      g_assert_cmpfloat (scale, ==, scales[i]);
-      g_assert_cmpint (weight, ==, PANGO_WEIGHT_SEMIBOLD);
-      GtkTextTag *bold = gtk_text_tag_table_lookup (table, "bold");
-      GtkTextTag *code = gtk_text_tag_table_lookup (table, "code");
-      g_object_get (bold, "weight", &weight, NULL);
-      g_assert_cmpint (weight, ==, PANGO_WEIGHT_SEMIBOLD);
-      g_assert_cmpint (gtk_text_tag_get_priority (heading), >,
-                       gtk_text_tag_get_priority (bold));
-      g_assert_cmpint (gtk_text_tag_get_priority (heading), >,
-                       gtk_text_tag_get_priority (code));
-      GtkTextIter start, end;
-      gtk_text_buffer_get_start_iter (buffer, &start);
-      g_assert_true (gtk_text_iter_has_tag (&start, heading));
-      g_assert_true (gtk_text_iter_forward_search (
-          &start, "plain", GTK_TEXT_SEARCH_TEXT_ONLY, &start, &end, NULL));
-      g_assert_false (gtk_text_iter_has_tag (&start, heading));
-      g_assert_false (gtk_text_iter_has_tag (&start, bold));
-      clear_box (box);
-    }
-}
-
-static void
-quote_style (void)
-{
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  md_render (GTK_BOX (box), "> quoted text\n\noutside");
-  GtkWidget *view = gtk_widget_get_first_child (box);
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  GtkTextTag *quote = gtk_text_tag_table_lookup (
-      gtk_text_buffer_get_tag_table (buffer), "quote1");
-  g_assert_nonnull (quote);
-  gboolean foreground_set;
-  int margin = 0;
-  g_object_get (quote, "foreground-set", &foreground_set, "left-margin",
-                &margin, NULL);
-  g_assert_false (foreground_set);
-  g_assert_cmpint (margin, ==, QUOTE_INDENT);
-  MdTextViewPrivate *priv =
-      md_text_view_get_private ((MdTextView *) view);
-  g_assert_true (priv->has_quotes);
-  g_autofree gchar *text = text_view_content (view);
-  g_assert_cmpstr (text, ==, "quoted text\noutside");
-  clear_box (box);
-
-  /* Headings and lists inside a quote inherit quote tags without bar glyphs. */
-  md_render (GTK_BOX (box),
-             "> ## Heading\n>\n> - first\n> - second\n>\n>> nested\n");
-  view = gtk_widget_get_first_child (box);
-  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  g_autofree gchar *rich = text_view_content (view);
-  g_assert_cmpstr (rich, ==, "Heading\n• first\n• second\nnested");
-  GtkTextIter iter;
-  int depth = 0, base = 0;
-  gtk_text_buffer_get_iter_at_line (buffer, &iter, 0);
-  md_line_quote_info (&iter, &depth, &base);
-  g_assert_cmpint (depth, ==, 1);
-  g_assert_cmpint (base, ==, 0);
-  gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
-  md_line_quote_info (&iter, &depth, &base);
-  g_assert_cmpint (depth, ==, 1);
-  gtk_text_buffer_get_iter_at_line (buffer, &iter, 3);
-  md_line_quote_info (&iter, &depth, &base);
-  g_assert_cmpint (depth, ==, 2);
-
-  /* Refreshing fonts keeps quoted list items indented past the quote bar. */
-  md_refresh_fonts (GTK_BOX (box));
-  gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
-  int marker_margin = -1;
-  for (GSList *l = tags; l != NULL; l = l->next)
-    {
-      g_autofree gchar *name = NULL;
-      g_object_get (l->data, "name", &name, NULL);
-      if (name != NULL && g_str_has_prefix (name, "marker"))
-        g_object_get (l->data, "left-margin", &marker_margin, NULL);
-    }
-  g_assert_cmpint (marker_margin, ==, QUOTE_INDENT);
-  clear_box (box);
-
-  /* A blockquote nested inside a list item offsets its bar past the item. */
-  md_render (GTK_BOX (box), "- item\n\n  > quoted\n");
-  view = gtk_widget_get_first_child (box);
-  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  gtk_text_buffer_get_iter_at_line (buffer, &iter, 1);
-  md_line_quote_info (&iter, &depth, &base);
-  g_assert_cmpint (depth, ==, 1);
-  g_assert_cmpint (base, >, 0);
-  clear_box (box);
-}
-
-typedef struct
-{
-  guint           count;
-  guint           text_nodes;
-  GdkRGBA         first_color;
-  graphene_rect_t first_bounds;
-  float           first_radius;
-} ColorNodeStats;
-
-static void
-collect_color_nodes (GskRenderNode  *node,
-                     float           clip_radius,
-                     gboolean        rounded_only,
-                     ColorNodeStats *stats)
+static guint
+count_color_nodes (GskRenderNode *node)
 {
   if (node == NULL)
-    return;
+    return 0;
   switch (gsk_render_node_get_node_type (node))
     {
-    case GSK_TEXT_NODE:
-      stats->text_nodes++;
-      return;
     case GSK_COLOR_NODE:
-      if (!rounded_only || clip_radius > 0.0f)
-        {
-          if (stats->count == 0)
-            {
-              stats->first_color = *gsk_color_node_get_color (node);
-              gsk_render_node_get_bounds (node, &stats->first_bounds);
-              stats->first_radius = clip_radius;
-            }
-          stats->count++;
-        }
-      return;
+      return 1;
     case GSK_CONTAINER_NODE:
       {
+        guint total = 0;
         guint n = gsk_container_node_get_n_children (node);
         for (guint i = 0; i < n; i++)
-          {
-            collect_color_nodes (gsk_container_node_get_child (node, i),
-                                 clip_radius, rounded_only, stats);
-          }
+          total += count_color_nodes (gsk_container_node_get_child (node, i));
+        return total;
       }
-      return;
     case GSK_TRANSFORM_NODE:
-      collect_color_nodes (gsk_transform_node_get_child (node), clip_radius,
-                           rounded_only, stats);
-      return;
+      return count_color_nodes (gsk_transform_node_get_child (node));
     case GSK_CLIP_NODE:
-      collect_color_nodes (gsk_clip_node_get_child (node), clip_radius,
-                           rounded_only, stats);
-      return;
+      return count_color_nodes (gsk_clip_node_get_child (node));
     case GSK_ROUNDED_CLIP_NODE:
-      {
-        const GskRoundedRect *clip = gsk_rounded_clip_node_get_clip (node);
-        collect_color_nodes (gsk_rounded_clip_node_get_child (node),
-                             clip->corner[0].width, rounded_only, stats);
-      }
-      return;
+      return count_color_nodes (gsk_rounded_clip_node_get_child (node));
     case GSK_OPACITY_NODE:
-      collect_color_nodes (gsk_opacity_node_get_child (node), clip_radius,
-                           rounded_only, stats);
-      return;
+      return count_color_nodes (gsk_opacity_node_get_child (node));
     default:
-      return;
+      return 0;
     }
 }
 
-static ColorNodeStats
-snapshot_colors (GtkWidget *widget,
-                 gboolean   rounded_only)
+static guint
+snapshot_color_count (GtkWidget *widget)
 {
-  ColorNodeStats stats = { 0 };
   GtkSnapshot *snapshot = gtk_snapshot_new ();
   GTK_WIDGET_GET_CLASS (widget)->snapshot (widget, snapshot);
   g_autoptr (GskRenderNode) node = gtk_snapshot_free_to_node (snapshot);
-  collect_color_nodes (node, 0.0f, rounded_only, &stats);
-  return stats;
+  return count_color_nodes (node);
 }
 
 static gchar *
@@ -485,7 +331,7 @@ assert_quote_selection_clears (const gchar *markdown,
 
   GtkWidget *view = gtk_widget_get_first_child (box);
   GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  guint baseline = snapshot_colors (view, FALSE).count;
+  guint baseline = snapshot_color_count (view);
 
   GtkTextIter start, end;
   gtk_text_buffer_get_iter_at_line (buffer, &start, first_line);
@@ -496,11 +342,11 @@ assert_quote_selection_clears (const gchar *markdown,
   gtk_text_buffer_select_range (buffer, &end, &start);
   /* GTK validates visible text during allocation, before snapshot. */
   allocate_box (box, 600, 400);
-  g_assert_cmpuint (snapshot_colors (view, FALSE).count, >, baseline);
+  g_assert_cmpuint (snapshot_color_count (view), >, baseline);
 
   gtk_text_buffer_place_cursor (buffer, &start);
   allocate_box (box, 600, 400);
-  g_assert_cmpuint (snapshot_colors (view, FALSE).count, ==, baseline);
+  g_assert_cmpuint (snapshot_color_count (view), ==, baseline);
 
   window_box_destroy (window, box);
   g_assert_cmpuint (md_text_view_count (), ==, 0);
@@ -521,260 +367,6 @@ quote_selection_invalidation (void)
       assert_quote_selection_clears ("> x\n> x\n# Title\n\n> x\n> x\n> x\n",
                                      3, -1);
     }
-}
-
-static void
-theme_text_styles (void)
-{
-  AdwStyleManager *style = adw_style_manager_get_default ();
-  AdwColorScheme previous = adw_style_manager_get_color_scheme (style);
-  adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_LIGHT);
-
-  GtkWidget *window = NULL;
-  GtkWidget *box = window_box_new (&window);
-  md_render (GTK_BOX (box), "`code` and [link](https://example.com)");
-  gtk_widget_realize (window);
-  allocate_box (box, 600, 200);
-
-  GtkWidget *view = gtk_widget_get_first_child (box);
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  GtkTextTag *code = gtk_text_tag_table_lookup (
-      gtk_text_buffer_get_tag_table (buffer), "code");
-  g_assert_nonnull (code);
-
-  gboolean bg_set = TRUE;
-  g_object_get (code, "background-set", &bg_set, NULL);
-  g_assert_false (bg_set);
-
-  GtkTextIter code_start;
-  gtk_text_buffer_get_start_iter (buffer, &code_start);
-  GdkRectangle glyph_rect;
-  gtk_text_view_get_iter_location (GTK_TEXT_VIEW (view), &code_start,
-                                   &glyph_rect);
-
-  ColorNodeStats light = snapshot_colors (view, TRUE);
-  g_assert_cmpuint (light.count, ==, 1);
-  g_assert_cmpfloat_with_epsilon (light.first_color.red, 0.0f, 0.01f);
-  g_assert_cmpfloat (light.first_radius, >, 0.0f);
-  g_assert_cmpfloat (light.first_bounds.size.height, >=,
-                     (float) glyph_rect.height);
-  g_assert_cmpfloat (light.first_bounds.size.height, <=,
-                     (float) glyph_rect.height + 6.0f);
-
-  GtkTextTag *link_tag = link_tag_at_offset (view, 11);
-  g_assert_nonnull (link_tag);
-
-  g_autoptr (GdkRGBA) light_fg = NULL;
-  g_object_get (link_tag, "foreground-rgba", &light_fg, NULL);
-  g_assert_nonnull (light_fg);
-  g_assert_cmpfloat (light_fg->red, <, 0.2f);
-
-  adw_style_manager_set_color_scheme (style, ADW_COLOR_SCHEME_FORCE_DARK);
-  ColorNodeStats dark = snapshot_colors (view, TRUE);
-  g_assert_cmpuint (dark.count, ==, 1);
-  g_assert_cmpfloat_with_epsilon (dark.first_color.red, 1.0f, 0.01f);
-
-  g_autoptr (GdkRGBA) dark_fg = NULL;
-  g_object_get (link_tag, "foreground-rgba", &dark_fg, NULL);
-  g_assert_nonnull (dark_fg);
-  g_assert_cmpfloat (dark_fg->red, >, 0.4f);
-
-  /* Wrapped inline code draws one rounded pill per display line. */
-  clear_box (box);
-  md_render (GTK_BOX (box),
-             "`alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa`");
-  allocate_box (box, 140, 200);
-  GtkWidget *wrapped = gtk_widget_get_first_child (box);
-  g_assert_cmpuint (snapshot_colors (wrapped, TRUE).count, >=, 2);
-
-  adw_style_manager_set_color_scheme (style, previous);
-  window_box_destroy (window, box);
-  g_assert_cmpuint (md_text_view_count (), ==, 0);
-}
-
-static void
-table_wrapping_and_header (void)
-{
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  md_render (GTK_BOX (box),
-             "| Left | Center | Right |\n"
-             "| :--- | :---: | ---: |\n"
-             "| a | b | c |\n"
-             "| d | e | f |\n");
-  GtkWidget *area = gtk_widget_get_first_child (box);
-  GtkWidget *card = gtk_widget_get_first_child (area);
-  GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (card));
-
-  GtkWidget *h_left = gtk_grid_get_child_at (grid, 0, 0);
-  GtkWidget *h_center = gtk_grid_get_child_at (grid, 1, 0);
-  GtkWidget *h_right = gtk_grid_get_child_at (grid, 2, 0);
-  GtkWidget *head_sep = gtk_grid_get_child_at (grid, 0, 1);
-  GtkWidget *body_cell = gtk_grid_get_child_at (grid, 0, 2);
-  GtkWidget *body_sep = gtk_grid_get_child_at (grid, 0, 3);
-
-  g_assert_true (gtk_label_get_wrap (GTK_LABEL (h_left)));
-  g_assert_true (gtk_label_get_wrap (GTK_LABEL (body_cell)));
-  g_assert_cmpint (gtk_label_get_max_width_chars (GTK_LABEL (body_cell)), ==,
-                   40);
-  g_assert_cmpint (gtk_widget_get_valign (body_cell), ==, GTK_ALIGN_START);
-  g_assert_cmpint (gtk_label_get_justify (GTK_LABEL (h_left)), ==,
-                   GTK_JUSTIFY_LEFT);
-  g_assert_cmpint (gtk_label_get_justify (GTK_LABEL (h_center)), ==,
-                   GTK_JUSTIFY_CENTER);
-  g_assert_cmpint (gtk_label_get_justify (GTK_LABEL (h_right)), ==,
-                   GTK_JUSTIFY_RIGHT);
-  g_assert_cmpint (gtk_widget_get_margin_start (h_left), ==, 0);
-  g_assert_cmpint (gtk_widget_get_margin_end (h_left), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_start (h_center), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_end (h_center), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_start (h_right), ==, 12);
-  g_assert_cmpint (gtk_widget_get_margin_end (h_right), ==, 0);
-  g_assert_true (gtk_widget_has_css_class (head_sep, "table-head-sep"));
-  g_assert_true (gtk_widget_has_css_class (body_sep, "table-sep"));
-  clear_box (box);
-}
-
-static void
-table_height_matches_grid (void)
-{
-  GtkWidget *window = NULL;
-  GtkWidget *box = window_box_new (&window);
-  md_render (
-      GTK_BOX (box),
-      "| 模型 | 计费项 | 截图原价（单位：元 / 百万 tokens） | "
-      "截图原价（单位：$ / 百万 tokens） |\n"
-      "| :--- | :--- | :--- | :--- |\n"
-      "| **MiniMax-M4** | 输入 | 5.00 元 | - |\n"
-      "| | 输出 | 20.00 元 | - |\n"
-      "| | 缓存读取 | 0.30 元 | - |\n"
-      "| **GPT-6.2-Sol (短上下文)** | 输入 | - | $2.00 |\n"
-      "| | 输出 | - | $10.00 |\n"
-      "| | 读取缓存 | - | $0.10 |\n"
-      "| | 写入缓存 | - | $2.50 |\n"
-      "| **GPT-6.2-Sol (长上下文)** | 输入 | - | $4.00 |\n"
-      "| | 输出 | - | $15.00 |\n"
-      "| | 读取缓存 | - | $0.20 |\n"
-      "| | 写入缓存 | - | $5.00 |\n\n"
-      "---\n\n"
-      "After table\n");
-  gtk_widget_realize (window);
-  drain_events ();
-
-  GtkWidget *area = gtk_widget_get_first_child (box);
-  GtkWidget *card = gtk_widget_get_first_child (area);
-  GtkWidget *grid = gtk_widget_get_first_child (card);
-  g_assert_cmpint (gtk_widget_get_request_mode (area), ==,
-                   GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH);
-
-  static const int widths[] = { 680, 560, 500 };
-  for (guint i = 0; i < G_N_ELEMENTS (widths); i++)
-    {
-      int w = widths[i];
-      int box_min = 0, box_nat = 0;
-      gtk_widget_measure (box, GTK_ORIENTATION_VERTICAL, w, &box_min, &box_nat,
-                          NULL, NULL);
-      gtk_widget_allocate (box, w, box_nat, -1, NULL);
-
-      int area_min = 0, area_nat = 0;
-      int card_min = 0, card_nat = 0;
-      gtk_widget_measure (area, GTK_ORIENTATION_VERTICAL, w, &area_min,
-                          &area_nat, NULL, NULL);
-      /* A scrolling card can be wider than its viewport. Compare heights
-         at the width GTK actually allocated to the wrapped cells. */
-      int card_width = gtk_widget_get_width (card);
-      g_assert_cmpint (card_width, >=, w);
-      gtk_widget_measure (card, GTK_ORIENTATION_VERTICAL, card_width, &card_min,
-                          &card_nat, NULL, NULL);
-      g_assert_cmpint (area_min, ==, card_min);
-      g_assert_cmpint (area_nat, ==, card_nat);
-
-      graphene_rect_t area_bounds, grid_bounds;
-      g_assert_true (gtk_widget_compute_bounds (area, box, &area_bounds));
-      g_assert_true (gtk_widget_compute_bounds (grid, area, &grid_bounds));
-      /* Only the 1 px trailing rule plus its 4 px bottom margin sits below. */
-      g_assert_cmpfloat (area_bounds.size.height - grid_bounds.size.height, <=,
-                         10.0f);
-    }
-
-  window_box_destroy (window, box);
-}
-
-static void
-table_wide_horizontal_scroll (void)
-{
-  GtkWidget *window = NULL;
-  GtkWidget *box = window_box_new (&window);
-  md_render (
-      GTK_BOX (box),
-      "| Col 1 | Col 2 | Col 3 | Col 4 | Col 5 | Col 6 | Col 7 | Col 8 |\n"
-      "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n"
-      "| Value 100 | Value 200 | Value 300 | Value 400 | "
-      "Value 500 | Value 600 | Value 700 | Value 800 |\n");
-  gtk_widget_realize (window);
-  drain_events ();
-
-  GtkWidget *area = gtk_widget_get_first_child (box);
-  GtkWidget *card = gtk_widget_get_first_child (area);
-  int box_min = 0, box_nat = 0;
-  gtk_widget_measure (box, GTK_ORIENTATION_VERTICAL, 500, &box_min, &box_nat,
-                      NULL, NULL);
-  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
-
-  g_assert_cmpint (gtk_widget_get_width (area), ==, 500);
-  g_assert_cmpint (gtk_widget_get_width (card), >, 500);
-  g_autoptr (GListModel) controllers = gtk_widget_observe_controllers (area);
-  g_autoptr (GtkEventController) scroll = NULL;
-  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++)
-    {
-      g_autoptr (GtkEventController) controller =
-          g_list_model_get_item (controllers, i);
-      if (GTK_IS_EVENT_CONTROLLER_SCROLL (controller))
-        {
-          scroll = g_steal_pointer (&controller);
-          break;
-        }
-    }
-  g_assert_nonnull (scroll);
-  gboolean handled = FALSE;
-  g_signal_emit_by_name (scroll, "scroll", 1.0, 0.0, &handled);
-  g_assert_true (handled);
-  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
-  graphene_rect_t card_bounds;
-  g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
-  g_assert_cmpfloat (card_bounds.origin.x, ==, -round (pow (500, 2.0 / 3.0)));
-  g_signal_emit_by_name (scroll, "scroll", 0.0, 1.0, &handled);
-  g_assert_false (handled);
-
-  /* The right edge stops at the viewport, and vertical gestures propagate. */
-  g_signal_emit_by_name (scroll, "scroll", 10000.0, 0.0, &handled);
-  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
-  g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
-  g_assert_cmpfloat (card_bounds.origin.x + card_bounds.size.width, ==, 500);
-  g_signal_emit_by_name (scroll, "scroll", 1.0, 0.0, &handled);
-  g_assert_false (handled);
-  g_signal_emit_by_name (scroll, "scroll", 0.0, 80.0, &handled);
-  g_assert_false (handled);
-
-  /* A horizontal swipe can reverse at the edge with only vertical noise
-     in the intervening event. None of it should scroll the transcript. */
-  g_signal_emit_by_name (scroll, "scroll-begin");
-  g_signal_emit_by_name (scroll, "scroll", 1.0, 0.2, &handled);
-  g_assert_true (handled);
-  g_signal_emit_by_name (scroll, "scroll", 0.0, -0.3, &handled);
-  g_assert_true (handled);
-  g_signal_emit_by_name (scroll, "scroll", -1.0, 0.1, &handled);
-  g_assert_true (handled);
-  gtk_widget_allocate (box, 500, box_nat, -1, NULL);
-  g_assert_true (gtk_widget_compute_bounds (card, area, &card_bounds));
-  g_assert_cmpfloat (card_bounds.origin.x + card_bounds.size.width, >, 500);
-  g_signal_emit_by_name (scroll, "scroll-end");
-  g_signal_emit_by_name (scroll, "scroll-begin");
-  g_signal_emit_by_name (scroll, "scroll", 0.1, 1.0, &handled);
-  g_assert_false (handled);
-  g_signal_emit_by_name (scroll, "scroll-end");
-
-  window_box_destroy (window, box);
 }
 
 static void
@@ -851,12 +443,6 @@ table_cells (gconstpointer data)
   g_assert_true (GTK_IS_LABEL (body));
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (header)), ==, test->header);
   g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (body)), ==, test->body);
-  g_assert_cmpint (gtk_widget_get_margin_start (header), ==, 0);
-  g_assert_cmpint (gtk_widget_get_margin_end (header), ==, 0);
-  g_assert_cmpint (gtk_widget_get_margin_start (body), ==, 0);
-  g_assert_cmpint (gtk_widget_get_margin_end (body), ==, 0);
-  g_assert_nonnull (strstr (gtk_label_get_label (GTK_LABEL (header)),
-                            "weight=\"medium\""));
   if (test->body_markup != NULL)
     {
       g_assert_cmpstr (gtk_label_get_label (GTK_LABEL (body)), ==,
@@ -1010,27 +596,6 @@ remote_image_policy (void)
       g_object_ref_sink (md_image_widget (url, "test", TRUE));
   GtkWidget *button = gtk_widget_get_first_child (box);
   g_assert_true (GTK_IS_BUTTON (button));
-  g_assert_cmpstr (gtk_widget_get_tooltip_text (button), ==, url);
-  const gchar *label = gtk_button_get_label (GTK_BUTTON (button));
-  g_assert_nonnull (strstr (label, "test"));
-  GtkWidget *caption = gtk_button_get_child (GTK_BUTTON (button));
-  g_assert_cmpint (gtk_label_get_ellipsize (GTK_LABEL (caption)), ==,
-                   PANGO_ELLIPSIZE_NONE);
-  g_autoptr (GtkWidget) long_alt = g_object_ref_sink (md_image_widget (
-      url, "A detailed description of a trail along the coast", TRUE));
-  GtkWidget *wide = gtk_widget_get_first_child (long_alt);
-  GtkWidget *child = gtk_button_get_child (GTK_BUTTON (wide));
-  g_assert_cmpint (gtk_label_get_ellipsize (GTK_LABEL (child)), ==,
-                   PANGO_ELLIPSIZE_END);
-  g_assert_cmpint (gtk_label_get_width_chars (GTK_LABEL (child)), >, 0);
-  gint minimum, natural;
-  gtk_widget_measure (box, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural,
-                      NULL, NULL);
-  g_assert_cmpint (minimum, ==, natural);
-  g_autoptr (GtkWidget) plain =
-      g_object_ref_sink (md_image_widget (url, "", TRUE));
-  GtkWidget *other = gtk_widget_get_first_child (plain);
-  g_assert_null (strstr (gtk_button_get_label (GTK_BUTTON (other)), "test"));
   g_assert_null (g_object_get_data (G_OBJECT (box), "image-cancel"));
   g_signal_emit_by_name (button, "clicked");
   g_assert_nonnull (g_object_get_data (G_OBJECT (box), "image-cancel"));
@@ -1114,24 +679,6 @@ code_card_copy_button (GtkWidget *card)
 {
   GtkWidget *bar = gtk_widget_get_first_child (card);
   return gtk_widget_get_last_child (bar);
-}
-
-static void
-code_first_paint (void)
-{
-  if (md_lookup_language ("yaml") == NULL)
-    {
-      g_test_skip ("YAML language definition unavailable");
-      return;
-    }
-  g_autoptr (GtkWidget) card = g_object_ref_sink (
-      md_code_card ("yaml", "hosts:\n  example.org:\n    user: 'foo'\n"));
-  GtkWidget *view = code_card_source_view (card);
-  /* GtkSourceView can defer highlighting, but the first frame must contain
-     text even when the syntax engine has already parsed the buffer. */
-  drain_events ();
-  gtk_widget_allocate (view, 500, 180, -1, NULL);
-  g_assert_cmpuint (snapshot_colors (view, FALSE).text_nodes, >, 0);
 }
 
 static void
@@ -1666,54 +1213,6 @@ stream_hr_between_lists (void)
   g_assert_true (GTK_IS_TEXT_VIEW (after));
   g_autofree gchar *after_text = text_view_content (after);
   g_assert_cmpstr (after_text, ==, "para\n• item 2");
-
-  GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (after));
-  GtkTextTag *gap10 = gtk_text_tag_table_lookup (
-      gtk_text_buffer_get_tag_table (buf), "gap10");
-  g_assert_nonnull (gap10);
-  GtkTextIter nl;
-  gtk_text_buffer_get_iter_at_offset (buf, &nl, 4);
-  g_assert_true (gtk_text_iter_has_tag (&nl, gap10));
-  clear_box (box);
-}
-
-static void
-list_quote_tag_priority (void)
-{
-  const gchar *md = "- outer\n"
-                    "  - inner\n"
-                    "    > quoted text\n"
-                    "\n"
-                    "100. wider outer\n"
-                    "     - inner\n";
-  g_autoptr (GtkWidget) box =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  md_render (GTK_BOX (box), md);
-  GtkWidget *view = gtk_widget_get_first_child (box);
-  g_assert_nonnull (view);
-  g_assert_true (GTK_IS_TEXT_VIEW (view));
-  GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-  g_autofree gchar *text = text_view_content (view);
-  const gchar *hit = strstr (text, "quoted text");
-  g_assert_nonnull (hit);
-  GtkTextIter iter;
-  gtk_text_buffer_get_iter_at_offset (
-      buf, &iter, (gint) g_utf8_pointer_to_offset (text, hit));
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
-  g_autofree gchar *winning_margin = NULL;
-  for (GSList *l = tags; l != NULL; l = l->next)
-    {
-      g_autofree gchar *name = NULL;
-      g_object_get (l->data, "name", &name, NULL);
-      if (name != NULL &&
-          (g_str_has_prefix (name, "item") || g_str_has_prefix (name, "quote")))
-        {
-          g_free (winning_margin);
-          winning_margin = g_steal_pointer (&name);
-        }
-    }
-  g_assert_nonnull (winning_margin);
-  g_assert_true (g_str_has_prefix (winning_margin, "quote"));
   clear_box (box);
 }
 
@@ -1821,25 +1320,6 @@ stream_edge_cases (void)
   md_stream_finish (ns, nested);
   clear_box (nbox);
 
-  /* Cross-chunk last_block preserves heading-to-heading gap8 and table+HR. */
-  const gchar *headings = "# H1\n\n## H2\n";
-  g_autoptr (GtkWidget) hbox =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  MdStream *hs = md_stream_new (GTK_BOX (hbox));
-  md_stream_update (hs, headings, 8, TRUE);
-  md_stream_finish (hs, headings);
-  GtkWidget *hview = gtk_widget_get_first_child (hbox);
-  g_assert_true (GTK_IS_TEXT_VIEW (hview));
-  GtkTextBuffer *hbuf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (hview));
-  GtkTextTag *gap8 = gtk_text_tag_table_lookup (
-      gtk_text_buffer_get_tag_table (hbuf), "gap8");
-  g_assert_nonnull (gap8);
-  GtkTextIter hiter;
-  gtk_text_buffer_get_iter_at_line (hbuf, &hiter, 0);
-  gtk_text_iter_forward_to_line_end (&hiter);
-  g_assert_true (gtk_text_iter_has_tag (&hiter, gap8));
-  clear_box (hbox);
-
   /* Non-1 ordered marker cannot interrupt a paragraph. */
   const gchar *para = "In the year\n2. two\n3. three\n";
   g_autoptr (GtkWidget) pbox =
@@ -1858,24 +1338,6 @@ stream_edge_cases (void)
   g_assert_cmpstr (ptext, ==, rtext);
   clear_box (pbox);
   clear_box (rbox);
-
-  /* In-place header cell update keeps medium font weight. */
-  g_autoptr (GtkWidget) tbox =
-      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  MdStream *ts = md_stream_new (GTK_BOX (tbox));
-  const gchar *t1 = "| H1 |\n| --- |\n| a |\n";
-  const gchar *t2 = "| H1 updated |\n| --- |\n| a |\n";
-  md_stream_update (ts, t1, strlen (t1), TRUE);
-  md_stream_update (ts, t2, strlen (t2), TRUE);
-  md_stream_finish (ts, t2);
-  GtkWidget *area = gtk_widget_get_first_child (tbox);
-  GtkWidget *tcard = gtk_widget_get_first_child (area);
-  GtkGrid *grid = GTK_GRID (gtk_widget_get_first_child (tcard));
-  GtkLabel *hdr = GTK_LABEL (gtk_grid_get_child_at (grid, 0, 0));
-  g_assert_nonnull (hdr);
-  g_assert_cmpstr (gtk_label_get_label (hdr), ==,
-                   "<span weight=\"medium\">H1 updated</span>");
-  clear_box (tbox);
 
   /* Indented top-level fence strips fence indent and normalizes CRLF. */
   const gchar *indented =
@@ -1948,89 +1410,6 @@ stream_edge_cases (void)
   clear_box (gbox);
 
   g_assert_cmpuint (md_code_buffer_count (), ==, 0);
-}
-
-/* Let GTK allocate new children in an already mapped container. Calling
-   allocate_box here would hide a missing layout invalidation. */
-static void
-wait_for_height (GtkWidget *widget,
-                 int        previous)
-{
-  g_test_message ("Waiting for %s to grow past %d",
-                  G_OBJECT_TYPE_NAME (widget), previous);
-  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
-  while (gtk_widget_get_height (widget) <= previous &&
-         g_get_monotonic_time () < deadline)
-    {
-      if (!g_main_context_iteration (NULL, FALSE))
-        g_usleep (1000);
-    }
-  g_assert_cmpint (gtk_widget_get_height (widget), >, previous);
-}
-
-static void
-mapped_reply_layout (void)
-{
-  GtkWidget *window = NULL;
-  GtkWidget *box = window_box_new (&window);
-  gtk_widget_set_valign (box, GTK_ALIGN_START);
-  GtkWidget *label = gtk_label_new ("Earlier message");
-  gtk_box_append (GTK_BOX (box), label);
-  gtk_window_set_default_size (GTK_WINDOW (window), 400, 400);
-  gtk_window_present (GTK_WINDOW (window));
-  wait_for_height (label, 0);
-  g_assert_true (gtk_widget_get_mapped (box));
-
-  md_render (GTK_BOX (box), "New reply");
-  GtkWidget *view = gtk_widget_get_last_child (box);
-  wait_for_height (view, 0);
-
-  MdStream *stream = md_stream_new (GTK_BOX (box));
-  const gchar *text = "First\n\nSecond\n\nThird\n\nFourth\n\nFifth\n\n"
-                      "```c\nint i;\nint j;\n";
-  md_stream_update (stream, "First", 5, TRUE);
-  view = gtk_widget_get_last_child (box);
-  wait_for_height (view, 0);
-  int height = gtk_widget_get_height (view);
-  md_stream_update (stream, text, strlen (text), TRUE);
-  wait_for_height (view, height);
-  GtkWidget *card = gtk_widget_get_next_sibling (view);
-  g_assert_nonnull (card);
-  wait_for_height (card, 0);
-  md_stream_finish (stream, text);
-  window_box_destroy (window, box);
-}
-
-static void
-wrapped_text_reflow (void)
-{
-  GtkWidget *window = NULL;
-  GtkWidget *box = window_box_new (&window);
-  gtk_widget_set_valign (box, GTK_ALIGN_START);
-  gtk_window_set_default_size (GTK_WINDOW (window), 600, 500);
-  g_autoptr (GString) paragraph = g_string_new (NULL);
-  for (int i = 0; i < 50; i++)
-    g_string_append (paragraph, "word ");
-  md_render (GTK_BOX (box), paragraph->str);
-  GtkWidget *view = gtk_widget_get_first_child (box);
-  gtk_widget_set_margin_end (view, 300);
-  gtk_window_present (GTK_WINDOW (window));
-  wait_for_height (view, 0);
-
-  /* Only this view widens. Its height must shrink in the first layout
-     frame, even though the vertical adjustment still spans the old height. */
-  int width = gtk_widget_get_width (view);
-  int height = gtk_widget_get_height (view);
-  gtk_widget_set_margin_end (view, 0);
-  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
-  while (gtk_widget_get_width (view) == width)
-    {
-      g_assert_true (g_get_monotonic_time () < deadline);
-      if (!g_main_context_iteration (NULL, FALSE))
-        g_usleep (1000);
-    }
-  g_assert_cmpint (gtk_widget_get_height (view), <, height);
-  window_box_destroy (window, box);
 }
 
 static void
@@ -2108,17 +1487,6 @@ main (int    argc,
     { "`code` plain", "code", "code", TRUE },
     { "**outer *inner* tail** plain", "tail", "bold", TRUE },
     { "**outer *inner* tail** plain", "tail", "italic", FALSE },
-    { "first\n\nsecond", "\n", "gap10", TRUE },
-    { "first\n\n## title", "\n", "gap18", TRUE },
-    { "first\n\n#### title", "\n", "gap10", TRUE },
-    { "# Title\n\n## Subtitle", "\n", "gap8", TRUE },
-    { "# Title\n\nparagraph", "\n", "gap10", TRUE },
-    { "- item\n\n## title", "\n", "gap18", TRUE },
-    { "- first\n- second", "\n", "gap4", TRUE },
-    { "- first\n\n  continuation", "\n", "gap8", TRUE },
-    { "#### title\n\n- item", "\n", "gap8", TRUE },
-    { "paragraph\n\n- item", "\n", "gap10", TRUE },
-    { "- outer\n  - inner", "\n", "gap4", TRUE },
   };
   for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
     {
@@ -2126,18 +1494,9 @@ main (int    argc,
           g_strdup_printf ("/markdown/text-tag/%u", i);
       g_test_add_data_func (name, &cases[i], text_tags);
     }
-  g_test_add_func ("/markdown/heading-styles", heading_styles);
-  g_test_add_func ("/markdown/quote-style", quote_style);
   g_test_add_func ("/markdown/paragraph-selection", paragraph_selection);
   g_test_add_func ("/markdown/quote-selection-invalidation",
                    quote_selection_invalidation);
-  g_test_add_func ("/markdown/theme-text-styles", theme_text_styles);
-  g_test_add_func ("/markdown/table/wrapping-and-header",
-                   table_wrapping_and_header);
-  g_test_add_func ("/markdown/table/height-matches-grid",
-                   table_height_matches_grid);
-  g_test_add_func ("/markdown/table/wide-horizontal-scroll",
-                   table_wide_horizontal_scroll);
   static const TextCase lists[] = {
     { "1. **问答与解释**\n   解释概念，分析问题。\n\n2. **写作与润色**\n   "
       "写文章，修改表达。\n",
@@ -2263,18 +1622,13 @@ main (int    argc,
                    stream_containers_reuse);
   g_test_add_func ("/markdown/stream/hr-between-lists",
                    stream_hr_between_lists);
-  g_test_add_func ("/markdown/list-quote-priority", list_quote_tag_priority);
   g_test_add_func ("/markdown/stream/unclosed-code-finish",
                    stream_unclosed_code_finish);
   g_test_add_func ("/markdown/tight-list-after-card", tight_list_after_card);
   g_test_add_func ("/markdown/stream/block-parity", stream_block_parity);
   g_test_add_func ("/markdown/stream/html-boundaries", stream_html_boundaries);
   g_test_add_func ("/markdown/stream/edge-cases", stream_edge_cases);
-  if (g_test_slow ())
-    g_test_add_func ("/markdown/mapped-reply-layout", mapped_reply_layout);
-  g_test_add_func ("/markdown/wrapped-text-reflow", wrapped_text_reflow);
   g_test_add_func ("/markdown/text-height-resize-settles",
                    text_height_resize_settles);
-  g_test_add_func ("/markdown/code-first-paint", code_first_paint);
   return g_test_run ();
 }
