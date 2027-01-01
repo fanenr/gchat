@@ -33,6 +33,14 @@
   <url type="bugtracker">https://github.com/fanenr/gchat/issues</url>
   <url type="vcs-browser">https://github.com/fanenr/gchat</url>
   <releases>
+    <release version="0.1.2" date="2027-01-01">
+      <url type="details">https://github.com/fanenr/gchat/releases/tag/v0.1.2</url>
+      <description>
+        <p>Rename sessions directly in the sidebar. The default interface font stack
+           now includes fallbacks for Chinese, Japanese, and Korean text.</p>
+        <p xml:lang="zh-CN">支持在侧栏直接重命名会话。默认界面字体增加中日韩文字的后备字体。</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-30">
       <url type="details">https://github.com/fanenr/gchat/releases/tag/v0.1.1</url>
       <description>
