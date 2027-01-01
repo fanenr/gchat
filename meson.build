@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arthur <arthur63@163.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-project('gchat', 'c', version: '0.1.2',
+project('gchat', 'c', version: '0.1.3',
   default_options: ['c_std=gnu11', 'warning_level=2'],
 )
 
