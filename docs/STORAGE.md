@@ -24,6 +24,7 @@
 | Key | Values / Default |
 | --- | --- |
 | `api_key` | DeepSeek API key (`DEEPSEEK_API_KEY` overrides at runtime) |
+| `deepseek_url` | Optional DeepSeek base URL (default `https://api.deepseek.com`); HTTPS or loopback HTTP only |
 | `providers` | Custom endpoint array: `id` (UUID), `name`, `base_url`, `api_key`, `include_usage`, and `models` (`id`, optional `name`, `vision`, `context` in tokens or `0`, optional `reasoning_efforts` array of `none`/`low`/`medium`/`high`/`xhigh`/`max`) |
 | `title_model`, `summary_model` | Model reference (bare ID for built-in, `UUID/model-id` for custom); empty or absent follows the chat model |
 | `title_effort`, `summary_effort` | `none`, `low`, `medium`, `high`, `xhigh`, or `max` (fixed single-level models override); empty, absent, or unsupported uses task defaults |

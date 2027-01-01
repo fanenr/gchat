@@ -14,7 +14,6 @@
 
 #define DEEPSEEK_URL "https://api.deepseek.com"
 #define API_URL DEEPSEEK_URL "/chat/completions"
-#define BALANCE_URL DEEPSEEK_URL "/user/balance"
 #define UPDATE_URL "https://api.github.com/repos/fanenr/gchat/releases/latest"
 
 #define CHAT_BAR_FADE_MS 1200
@@ -261,7 +260,7 @@ typedef struct
   GPtrArray    *chats, *deleted_chat_ids;
   Chat         *chat; /* Borrowed from chats. */
 
-  gchar        *model, *effort, *api_key;
+  gchar        *model, *effort, *api_key, *deepseek_url;
   gchar        *title_model, *summary_model;
   gchar        *title_effort, *summary_effort;
   JsonArray    *providers;
@@ -452,6 +451,10 @@ guint         model_count              (void);
 gboolean      model_matches_query      (const Model *model,
                                         const gchar *query);
 void          load_providers           (void);
+/* Borrow the configured DeepSeek base URL or the built-in default. */
+const gchar  *deepseek_base_url        (void);
+/* Return the owned DeepSeek balance endpoint URL. */
+gchar        *deepseek_balance_url     (void);
 gboolean      provider_valid           (const gchar *url,
                                         const gchar *key);
 /* Return an owned message with credentials bound to this endpoint. */
@@ -864,6 +867,8 @@ PromptEditorState *prompt_editor_state        (AdwAlertDialog *dialog);
 void               refresh_default_prompt_row (AdwActionRow *row);
 void               refresh_message_fonts      (void);
 gboolean           save_api_key               (const gchar *key);
+gboolean           save_deepseek_url          (const gchar *url,
+                                               gboolean    *invalid);
 PromptMode         selected_prompt_mode       (AdwAlertDialog *dialog);
 void               setup_combo_preference     (GtkBuilder   *builder,
                                                const gchar  *key,

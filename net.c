@@ -2417,7 +2417,7 @@ completion_request (const Model *model)
     return provider_request (model->url, model->key, FALSE);
   if (app->api_key == NULL)
     return NULL;
-  return provider_request (DEEPSEEK_URL, app->api_key, FALSE);
+  return provider_request (deepseek_base_url (), app->api_key, FALSE);
 }
 
 static void

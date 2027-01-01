@@ -16,7 +16,7 @@
 
 ## Providers
 
-Configure the DeepSeek key under **Settings → General**, or add OpenAI-compatible endpoints under **Settings → Models** using a base URL without `/chat/completions` (for example, `https://api.openai.com/v1` or `http://localhost:11434/v1`). Fetch models automatically or enter IDs manually, then set optional display names, image input, context windows (in K, 1K = 1,000 tokens; `0` if unknown), and supported reasoning levels. Title generation and context compression can each use a separate model and reasoning level.
+Configure the DeepSeek key and optional base URL under **Settings → Models**, or add OpenAI-compatible endpoints using a base URL without `/chat/completions` (for example, `https://api.openai.com/v1` or `http://localhost:11434/v1`). Fetch models automatically or enter IDs manually, then set optional display names, image input, context windows (in K, 1K = 1,000 tokens; `0` if unknown), and supported reasoning levels. Title generation and context compression can each use a separate model and reasoning level.
 
 ## Download
 

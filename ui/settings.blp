@@ -12,24 +12,11 @@ Adw.PreferencesDialog settings_dialog {
     title: _("General");
     icon-name: "emblem-system-symbolic";
 
-    Adw.PreferencesGroup api_group {
-      title: "DeepSeek API";
-
-      Adw.PasswordEntryRow key_row {
-        title: _("API key");
-        show-apply-button: true;
-      }
-    }
-
     Adw.PreferencesGroup {
       title: _("Conversation");
 
       Adw.SwitchRow auto_title {
         title: _("Automatic conversation titles");
-      }
-
-      Adw.SwitchRow latest_reminder {
-        title: _("Share user metadata");
       }
 
       Adw.SwitchRow auto_load_images {
@@ -85,6 +72,26 @@ Adw.PreferencesDialog settings_dialog {
     name: "providers";
     title: _("Models");
     icon-name: "network-server-symbolic";
+
+    Adw.PreferencesGroup api_group {
+      title: "DeepSeek";
+
+      Adw.PasswordEntryRow key_row {
+        title: _("API key");
+        show-apply-button: true;
+      }
+
+      Adw.EntryRow deepseek_url_row {
+        title: _("Base URL");
+        show-apply-button: true;
+        input-purpose: url;
+        tooltip-text: "https://api.deepseek.com";
+      }
+
+      Adw.SwitchRow latest_reminder {
+        title: _("Share user metadata");
+      }
+    }
   }
 
   Adw.PreferencesPage {

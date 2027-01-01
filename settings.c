@@ -29,6 +29,31 @@ save_api_key (const gchar *key)
   return TRUE;
 }
 
+gboolean
+save_deepseek_url (const gchar *url,
+                   gboolean    *invalid)
+{
+  if (invalid != NULL)
+    *invalid = FALSE;
+  g_autofree gchar *trimmed = g_strdup (url != NULL ? url : "");
+  g_strstrip (trimmed);
+  gboolean is_default = !*trimmed ||
+                        g_str_equal (trimmed, DEEPSEEK_URL) ||
+                        g_str_equal (trimmed, DEEPSEEK_URL "/");
+  if (!is_default && !provider_valid (trimmed, NULL))
+    {
+      if (invalid != NULL)
+        *invalid = TRUE;
+      return FALSE;
+    }
+  const gchar *stored = is_default ? "" : trimmed;
+  if (!config_set ("deepseek_url", stored))
+    return FALSE;
+  g_free (app->deepseek_url);
+  app->deepseek_url = is_default ? NULL : g_steal_pointer (&trimmed);
+  return TRUE;
+}
+
 static void
 on_key_response (AdwAlertDialog *dialog G_GNUC_UNUSED,
                  const gchar    *response,
@@ -883,7 +908,8 @@ proxy_clicked (GtkButton *button,
   test->settings = settings;
   test->cancel = g_object_ref (settings->cancel);
   test->timeout = g_timeout_add_seconds (15, proxy_timeout, test);
-  test->message = soup_message_new (SOUP_METHOD_GET, BALANCE_URL);
+  g_autofree gchar *balance_url = deepseek_balance_url ();
+  test->message = soup_message_new (SOUP_METHOD_GET, balance_url);
   soup_message_add_flags (test->message, SOUP_MESSAGE_NO_REDIRECT);
   soup_session_send_async (session, test->message, G_PRIORITY_DEFAULT,
                            test->cancel, proxy_test_done, test);
@@ -1510,6 +1536,7 @@ fetch_balance_url (UsagePageState *page,
 
   g_autoptr (BalanceRequest) request = g_new0 (BalanceRequest, 1);
   request->message = soup_message_new (SOUP_METHOD_GET, url);
+  soup_message_add_flags (request->message, SOUP_MESSAGE_NO_REDIRECT);
   g_autofree gchar *auth = g_strdup_printf ("Bearer %s", app->api_key);
   SoupMessageHeaders *headers =
       soup_message_get_request_headers (request->message);
@@ -1950,7 +1977,8 @@ on_balance_refresh_clicked (GtkButton *button G_GNUC_UNUSED,
       set_balance_status (page, _ ("API key not configured"), FALSE);
       return;
     }
-  fetch_balance_url (page, BALANCE_URL);
+  g_autofree gchar *balance_url = deepseek_balance_url ();
+  fetch_balance_url (page, balance_url);
 }
 
 void
@@ -2016,7 +2044,8 @@ on_settings_page_changed (GObject    *dialog,
   if (!page->balance_loaded && page->balance_cancel == NULL &&
       app->api_key != NULL)
     {
-      fetch_balance_url (page, BALANCE_URL);
+      g_autofree gchar *balance_url = deepseek_balance_url ();
+      fetch_balance_url (page, balance_url);
     }
 }
 
@@ -2139,6 +2168,37 @@ on_settings_key_apply (AdwEntryRow *row,
   else
     {
       settings_toast (GTK_WIDGET (row), _ ("Failed to save API key"));
+    }
+}
+
+static void
+on_settings_deepseek_url_apply (AdwEntryRow *row,
+                                gpointer     data G_GNUC_UNUSED)
+{
+  g_autofree gchar *previous_url = g_strdup (deepseek_base_url ());
+  gboolean invalid = FALSE;
+  if (save_deepseek_url (gtk_editable_get_text (GTK_EDITABLE (row)), &invalid))
+    {
+      const gchar *active = deepseek_base_url ();
+      if (!g_str_equal (gtk_editable_get_text (GTK_EDITABLE (row)), active))
+        gtk_editable_set_text (GTK_EDITABLE (row), active);
+      GtkWidget *dialog = gtk_widget_get_ancestor (
+          GTK_WIDGET (row), ADW_TYPE_PREFERENCES_DIALOG);
+      UsagePageState *page =
+          dialog != NULL ? g_object_get_data (G_OBJECT (dialog), "usage-page")
+                         : NULL;
+      if (page != NULL && g_strcmp0 (previous_url, active) != 0)
+        reset_balance_state (page);
+      settings_toast (GTK_WIDGET (row), _ ("Base URL saved"));
+    }
+  else if (invalid)
+    {
+      settings_toast (GTK_WIDGET (row),
+                      _ ("Use HTTPS or a local HTTP address"));
+    }
+  else
+    {
+      settings_toast (GTK_WIDGET (row), _ ("Failed to save settings"));
     }
 }
 
@@ -2376,6 +2436,8 @@ show_settings (gboolean providers)
       gtk_builder_get_object (builder, "api_group"));
   AdwEntryRow *key_row = ADW_ENTRY_ROW (
       gtk_builder_get_object (builder, "key_row"));
+  AdwEntryRow *deepseek_url_row = ADW_ENTRY_ROW (
+      gtk_builder_get_object (builder, "deepseek_url_row"));
   AdwActionRow *session = ADW_ACTION_ROW (
       gtk_builder_get_object (builder, "session_path"));
   AdwActionRow *config = ADW_ACTION_ROW (
@@ -2384,6 +2446,10 @@ show_settings (gboolean providers)
   if (app->api_key != NULL)
     gtk_editable_set_text (GTK_EDITABLE (key_row), app->api_key);
   g_signal_connect (key_row, "apply", G_CALLBACK (on_settings_key_apply), NULL);
+  gtk_editable_set_text (GTK_EDITABLE (deepseek_url_row),
+                         deepseek_base_url ());
+  g_signal_connect (deepseek_url_row, "apply",
+                    G_CALLBACK (on_settings_deepseek_url_apply), NULL);
 
   const gchar *env = g_getenv ("DEEPSEEK_API_KEY");
   if (env != NULL && *env)

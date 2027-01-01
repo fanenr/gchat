@@ -2901,6 +2901,9 @@ gchat_main (int     argc,
   app->api_key = (env_key != NULL && *env_key)
                      ? g_strdup (env_key)
                      : config_get ("api_key");
+  g_autofree gchar *deepseek_url = config_get ("deepseek_url");
+  if (provider_valid (deepseek_url, NULL))
+    app->deepseek_url = g_steal_pointer (&deepseek_url);
   g_autofree gchar *mode = config_get ("proxy_mode");
   g_autofree gchar *url = config_get ("proxy_url");
   app->session = proxy_session_new (mode, url);
@@ -2946,6 +2949,7 @@ app_clear (void)
   g_free (app->model);
   g_free (app->effort);
   g_free (app->api_key);
+  g_free (app->deepseek_url);
   g_free (app->title_model);
   g_free (app->summary_model);
   g_free (app->title_effort);

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: gchat\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2027-01-01 20:28+0800\n"
+"POT-Creation-Date: 2027-01-01 21:08+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -27,7 +27,7 @@ msgstr ""
 msgid "gchat %s is available"
 msgstr ""
 
-#: app.c:300 ui/settings.blp:550
+#: app.c:300 ui/settings.blp:557
 msgid "View"
 msgstr ""
 
@@ -53,7 +53,7 @@ msgstr ""
 msgid "Earlier"
 msgstr ""
 
-#: app.c:424 settings.c:571
+#: app.c:424 settings.c:596
 msgid "Today"
 msgstr ""
 
@@ -87,7 +87,7 @@ msgstr ""
 msgid "Delete conversation?"
 msgstr ""
 
-#: app.c:989 provider-settings.c:967 settings.c:326 settings.c:1993
+#: app.c:989 provider-settings.c:967 settings.c:351 settings.c:2021
 #: ui/content.blp:176
 msgid "Cancel"
 msgstr ""
@@ -116,8 +116,8 @@ msgstr ""
 msgid "Pinned"
 msgstr ""
 
-#: app.c:1467 settings.c:272 settings.c:274 settings.c:858 settings.c:1062
-#: settings.c:1131
+#: app.c:1467 settings.c:297 settings.c:299 settings.c:883 settings.c:1088
+#: settings.c:1157
 msgid "Failed to save setting"
 msgstr ""
 
@@ -203,23 +203,23 @@ msgstr ""
 msgid "Token usage"
 msgstr ""
 
-#: chat-view.c:154 settings.c:1768
+#: chat-view.c:154 settings.c:1795
 msgid "Input"
 msgstr ""
 
-#: chat-view.c:161 ui/content.blp:433 ui/settings.blp:352
+#: chat-view.c:161 ui/content.blp:433 ui/settings.blp:359
 msgid "Cache hit"
 msgstr ""
 
-#: chat-view.c:163 ui/settings.blp:379
+#: chat-view.c:163 ui/settings.blp:386
 msgid "Cache miss"
 msgstr ""
 
-#: chat-view.c:168 settings.c:1778
+#: chat-view.c:168 settings.c:1805
 msgid "Output"
 msgstr ""
 
-#: chat-view.c:173 settings.c:1783 ui/content.blp:453 ui/settings.blp:433
+#: chat-view.c:173 settings.c:1810 ui/content.blp:453 ui/settings.blp:440
 msgid "Reasoning"
 msgstr ""
 
@@ -256,7 +256,7 @@ msgstr ""
 msgid "Image unavailable"
 msgstr ""
 
-#: chat-view.c:1181 provider-settings.c:1065 settings.c:65 settings.c:327
+#: chat-view.c:1181 provider-settings.c:1065 settings.c:90 settings.c:352
 msgid "Save"
 msgstr ""
 
@@ -321,7 +321,7 @@ msgstr ""
 msgid "The response was interrupted and may be incomplete"
 msgstr ""
 
-#: chat-view.c:2380 net.c:952
+#: chat-view.c:2380 net.c:953
 msgid "Output limit reached. The response was truncated"
 msgstr ""
 
@@ -381,7 +381,7 @@ msgstr ""
 msgid "Unable to encode clipboard image"
 msgstr ""
 
-#: image-cache.c:706 net.c:1390
+#: image-cache.c:706 net.c:1391
 msgid "A request can contain at most 600 images"
 msgstr ""
 
@@ -442,7 +442,7 @@ msgstr ""
 msgid "Thinking…"
 msgstr ""
 
-#: net.c:758 net.c:771 net.c:773 net.c:1031 net.c:2836 settings.c:1471
+#: net.c:758 net.c:771 net.c:773 net.c:1032 net.c:2836 settings.c:1497
 msgid "Request failed"
 msgstr ""
 
@@ -454,85 +454,85 @@ msgstr ""
 msgid "Connection interrupted. The response may be incomplete"
 msgstr ""
 
-#: net.c:1397
+#: net.c:1398
 msgid "Invalid image reference"
 msgstr ""
 
-#: net.c:1442
+#: net.c:1443
 msgid "With 15 or more images, each side must be at most 4096 pixels"
 msgstr ""
 
-#: net.c:1449 net.c:1542
+#: net.c:1450 net.c:1543
 msgid "The conversation is too large to send"
 msgstr ""
 
-#: net.c:1710 net.c:1936
+#: net.c:1711 net.c:1937
 msgid "Choose a model that supports images"
 msgstr ""
 
-#: net.c:2230
+#: net.c:2231
 #, c-format
 msgid "Approximately %s / %u tokens (compression threshold, not model limit)"
 msgstr ""
 
-#: net.c:2234
+#: net.c:2235
 #, c-format
 msgid "Conversation context: %s, %s. The threshold is not a model limit"
 msgstr ""
 
-#: net.c:2241 settings.c:333
+#: net.c:2242 settings.c:358
 msgid "Inherit default"
 msgstr ""
 
-#: net.c:2242 settings.c:333
+#: net.c:2243 settings.c:358
 msgid "Custom prompt"
 msgstr ""
 
-#: net.c:2243 settings.c:334
+#: net.c:2244 settings.c:359
 msgid "No system prompt"
 msgstr ""
 
-#: net.c:2247
+#: net.c:2248
 #, c-format
 msgid "%u message compressed"
 msgid_plural "%u messages compressed"
 msgstr[0] ""
 msgstr[1] ""
 
-#: net.c:2251
+#: net.c:2252
 msgid "None"
 msgstr ""
 
-#: net.c:2254
+#: net.c:2255
 #, c-format
 msgid "%u messages · %u user turns"
 msgstr ""
 
-#: net.c:2258
+#: net.c:2259
 #, c-format
 msgid "On · keep %u turns"
 msgstr ""
 
-#: net.c:2259 provider.c:14
+#: net.c:2260 provider.c:14
 msgid "Off"
 msgstr ""
 
-#: net.c:2270
+#: net.c:2271
 msgid "Finish or cancel editing before compressing"
 msgstr ""
 
-#: net.c:2274
+#: net.c:2275
 msgid "No earlier messages to compress"
 msgstr ""
 
-#: net.c:2279
+#: net.c:2280
 #, c-format
 msgid "Needs more than %u active turn to compress"
 msgid_plural "Needs more than %u active turns to compress"
 msgstr[0] ""
 msgstr[1] ""
 
-#: net.c:2509
+#: net.c:2508
 msgid "Check the title model in Settings"
 msgstr ""
 
@@ -565,7 +565,7 @@ msgstr ""
 msgid "Finish or cancel editing before regenerating"
 msgstr ""
 
-#: net.c:3056 settings.c:1824
+#: net.c:3056 settings.c:1851
 msgid "No usage yet"
 msgstr ""
 
@@ -655,7 +655,7 @@ msgstr ""
 msgid "Apply (%u)"
 msgstr ""
 
-#: provider-settings.c:470 provider-settings.c:581 ui/settings.blp:679
+#: provider-settings.c:470 provider-settings.c:581 ui/settings.blp:686
 msgid "Apply"
 msgstr ""
 
@@ -667,7 +667,7 @@ msgstr ""
 msgid "No models returned. Check the URL and API key."
 msgstr ""
 
-#: provider-settings.c:722
+#: provider-settings.c:722 settings.c:2197
 msgid "Use HTTPS or a local HTTP address"
 msgstr ""
 
@@ -684,6 +684,7 @@ msgid "Select another model before removing this one"
 msgstr ""
 
 #: provider-settings.c:896 provider-settings.c:1191 provider-settings.c:1388
+#: settings.c:2201
 msgid "Failed to save settings"
 msgstr ""
 
@@ -719,11 +720,11 @@ msgstr ""
 msgid "Name"
 msgstr ""
 
-#: provider-settings.c:1084
+#: provider-settings.c:1084 ui/settings.blp:85
 msgid "Base URL"
 msgstr ""
 
-#: provider-settings.c:1090 ui/settings.blp:19
+#: provider-settings.c:1090 ui/settings.blp:80
 msgid "API key"
 msgstr ""
 
@@ -731,7 +732,7 @@ msgstr ""
 msgid "Request streaming token usage"
 msgstr ""
 
-#: provider-settings.c:1108 settings.c:64 ui/settings.blp:86
+#: provider-settings.c:1108 settings.c:89 ui/settings.blp:73
 msgid "Models"
 msgstr ""
 
@@ -804,7 +805,7 @@ msgstr ""
 msgid "Title generation"
 msgstr ""
 
-#: provider-settings.c:1522 ui/settings.blp:59 ui/settings.blp:592
+#: provider-settings.c:1522 ui/settings.blp:46 ui/settings.blp:599
 msgid "Context compression"
 msgstr ""
 
@@ -816,304 +817,308 @@ msgstr ""
 msgid "Cannot resolve proxy configuration"
 msgstr ""
 
-#: settings.c:45 settings.c:2137
+#: settings.c:70 settings.c:2166
 msgid "API key saved"
 msgstr ""
 
-#: settings.c:47 settings.c:2141
+#: settings.c:72 settings.c:2170
 msgid "Failed to save API key"
 msgstr ""
 
-#: settings.c:55
+#: settings.c:80
 #, c-format
 msgid "Your key is saved in %s for future use"
 msgstr ""
 
-#: settings.c:57 settings.c:1949
+#: settings.c:82 settings.c:1976
 msgid "DeepSeek API key required"
 msgstr ""
 
-#: settings.c:64
+#: settings.c:89
 msgid "Later"
 msgstr ""
 
-#: settings.c:173
+#: settings.c:198
 msgid "No system prompt will be sent for this chat"
 msgstr ""
 
-#: settings.c:174
+#: settings.c:199
 msgid "No default system prompt set"
 msgstr ""
 
-#: settings.c:192
+#: settings.c:217
 #, c-format
 msgid "Approximately %u token"
 msgid_plural "Approximately %u tokens"
 msgstr[0] ""
 msgstr[1] ""
 
-#: settings.c:195
+#: settings.c:220
 msgid "0 tokens"
 msgstr ""
 
-#: settings.c:230
+#: settings.c:255
 msgid "Not set"
 msgstr ""
 
-#: settings.c:302 ui/settings.blp:46
+#: settings.c:327 ui/settings.blp:33
 msgid "Default system prompt"
 msgstr ""
 
-#: settings.c:303
+#: settings.c:328
 msgid "Conversation system prompt"
 msgstr ""
 
-#: settings.c:304
+#: settings.c:329
 msgid "Leave blank to omit the default prompt"
 msgstr ""
 
-#: settings.c:305
+#: settings.c:330
 msgid "Applies to future replies in this chat"
 msgstr ""
 
-#: settings.c:359
+#: settings.c:384
 msgid "System prompt mode"
 msgstr ""
 
-#: settings.c:556
+#: settings.c:581
 msgid "System default"
 msgstr ""
 
-#: settings.c:557
+#: settings.c:582
 msgid "Light"
 msgstr ""
 
-#: settings.c:558
+#: settings.c:583
 msgid "Dark"
 msgstr ""
 
-#: settings.c:559
+#: settings.c:584
 msgid "System language"
 msgstr ""
 
-#: settings.c:570
+#: settings.c:595
 msgid "All"
 msgstr ""
 
-#: settings.c:570
+#: settings.c:595
 msgid "All time"
 msgstr ""
 
-#: settings.c:572
+#: settings.c:597
 msgid "7d"
 msgstr ""
 
-#: settings.c:572
+#: settings.c:597
 msgid "Last 7 days"
 msgstr ""
 
-#: settings.c:573
+#: settings.c:598
 msgid "30d"
 msgstr ""
 
-#: settings.c:573
+#: settings.c:598
 msgid "Last 30 days"
 msgstr ""
 
-#: settings.c:641
+#: settings.c:666
 #, c-format
 msgid "keep %u turn"
 msgid_plural "keep %u turns"
 msgstr[0] ""
 msgstr[1] ""
 
-#: settings.c:643
+#: settings.c:668
 msgid "Auto"
 msgstr ""
 
-#: settings.c:643 settings.c:915
+#: settings.c:668 settings.c:941
 msgid "Manual"
 msgstr ""
 
-#: settings.c:645
+#: settings.c:670
 #, c-format
 msgid "%s · %s tokens · %s"
 msgstr ""
 
-#: settings.c:731 settings.c:915
+#: settings.c:756 settings.c:941
 msgid "Disabled"
 msgstr ""
 
-#: settings.c:736 settings.c:915
+#: settings.c:761 settings.c:941
 msgid "System"
 msgstr ""
 
-#: settings.c:742
+#: settings.c:767
 msgid "Invalid configuration"
 msgstr ""
 
-#: settings.c:789
+#: settings.c:814
 msgid "Connection timed out"
 msgstr ""
 
-#: settings.c:817
+#: settings.c:842
 msgid "Connection successful"
 msgstr ""
 
-#: settings.c:822
+#: settings.c:847
 #, c-format
 msgid "Connection failed (HTTP %u)"
 msgstr ""
 
-#: settings.c:848
+#: settings.c:873
 msgid "Invalid proxy address"
 msgstr ""
 
-#: settings.c:875
+#: settings.c:900
 msgid "Proxy settings applied"
 msgstr ""
 
-#: settings.c:993
+#: settings.c:1019
 msgid "Failed to save theme"
 msgstr ""
 
-#: settings.c:1006
+#: settings.c:1032
 msgid "Failed to save language"
 msgstr ""
 
-#: settings.c:1009
+#: settings.c:1035
 msgid "Restart the app to apply language changes"
 msgstr ""
 
-#: settings.c:1343
+#: settings.c:1369
 msgid "No balance data"
 msgstr ""
 
-#: settings.c:1397
+#: settings.c:1423
 #, c-format
 msgid "Topped up %s · Granted %s"
 msgstr ""
 
-#: settings.c:1436
+#: settings.c:1462
 msgid "Click refresh to check"
 msgstr ""
 
-#: settings.c:1437 settings.c:1503 settings.c:1950
+#: settings.c:1463 settings.c:1529 settings.c:1977
 msgid "API key not configured"
 msgstr ""
 
-#: settings.c:1465 settings.c:1489
+#: settings.c:1491 settings.c:1515
 msgid "Failed to check balance: invalid response"
 msgstr ""
 
-#: settings.c:1470
+#: settings.c:1496
 #, c-format
 msgid "Failed to check balance: %s"
 msgstr ""
 
-#: settings.c:1480
+#: settings.c:1506
 #, c-format
 msgid "Failed to check balance: HTTP %u %s"
 msgstr ""
 
-#: settings.c:1523
+#: settings.c:1550
 msgid "Checking balance…"
 msgstr ""
 
-#: settings.c:1764
+#: settings.c:1791
 msgctxt "usage-metric"
 msgid "Requests"
 msgstr ""
 
-#: settings.c:1774
+#: settings.c:1801
 msgid "Cached"
 msgstr ""
 
-#: settings.c:1819
+#: settings.c:1846
 #, c-format
 msgid "In %u%% · Out %u%%"
 msgstr ""
 
-#: settings.c:1837
+#: settings.c:1864
 #, c-format
 msgid "%s chat · %s comp. · %s title"
 msgstr ""
 
-#: settings.c:1842
+#: settings.c:1869
 msgid "No requests"
 msgstr ""
 
-#: settings.c:1856
+#: settings.c:1883
 #, c-format
 msgid "%s cached"
 msgstr ""
 
-#: settings.c:1863
+#: settings.c:1890
 msgid "No input"
 msgstr ""
 
-#: settings.c:1869
+#: settings.c:1896
 #, c-format
 msgid "Input %s · Output %s"
 msgstr ""
 
-#: settings.c:1898
+#: settings.c:1925
 msgid "No usage recorded"
 msgstr ""
 
-#: settings.c:1972
+#: settings.c:2000
 msgid "Failed to clear usage history"
 msgstr ""
 
-#: settings.c:1980
+#: settings.c:2008
 msgid "Usage history cleared"
 msgstr ""
 
-#: settings.c:1989
+#: settings.c:2017
 msgid "Clear usage history?"
 msgstr ""
 
-#: settings.c:1990
+#: settings.c:2018
 msgid ""
 "Recorded request and token statistics will be permanently removed. "
 "Conversations will not be deleted."
 msgstr ""
 
-#: settings.c:1993 ui/settings.blp:520
+#: settings.c:2021 ui/settings.blp:527
 msgid "Clear"
 msgstr ""
 
-#: settings.c:2124
+#: settings.c:2153
 msgid "API key cannot be empty"
 msgstr ""
 
-#: settings.c:2249 settings.c:2287
+#: settings.c:2192
+msgid "Base URL saved"
+msgstr ""
+
+#: settings.c:2309 settings.c:2347
 msgid "Failed to save font"
 msgstr ""
 
-#: settings.c:2271
+#: settings.c:2331
 msgid "Failed to save font size"
 msgstr ""
 
-#: settings.c:2392
+#: settings.c:2458
 msgid "DEEPSEEK_API_KEY environment variable (overrides this setting)"
 msgstr ""
 
-#: store.c:223
+#: store.c:225
 #, c-format
 msgid "Cannot lock conversation file %s: %s"
 msgstr ""
 
-#: store.c:356
+#: store.c:358
 #, c-format
 msgid "Unsupported conversation database version %d (maximum supported: %d)"
 msgstr ""
 
-#: store.c:374
+#: store.c:376
 msgid "Unversioned conversation database is not empty"
 msgstr ""
 
-#: store.c:493
+#: store.c:495
 msgid "Invalid conversation database data"
 msgstr ""
 
@@ -1242,199 +1247,199 @@ msgstr ""
 msgid "General"
 msgstr ""
 
-#: ui/settings.blp:25
+#: ui/settings.blp:16
 msgid "Conversation"
 msgstr ""
 
-#: ui/settings.blp:28
+#: ui/settings.blp:19
 msgid "Automatic conversation titles"
 msgstr ""
 
-#: ui/settings.blp:32
-msgid "Share user metadata"
-msgstr ""
-
-#: ui/settings.blp:36
+#: ui/settings.blp:23
 msgid "Automatically load remote images"
 msgstr ""
 
-#: ui/settings.blp:40
+#: ui/settings.blp:27
 msgid "Confirm conversation deletion"
 msgstr ""
 
-#: ui/settings.blp:53
+#: ui/settings.blp:40
 msgid "Edit"
 msgstr ""
 
-#: ui/settings.blp:71 ui/settings.blp:635
+#: ui/settings.blp:58 ui/settings.blp:642
 msgid "Network proxy"
 msgstr ""
 
 #: ui/settings.blp:92
-msgid "Appearance"
-msgstr ""
-
-#: ui/settings.blp:96
-msgid "Interface"
+msgid "Share user metadata"
 msgstr ""
 
 #: ui/settings.blp:99
-msgid "Theme"
+msgid "Appearance"
 msgstr ""
 
 #: ui/settings.blp:103
+msgid "Interface"
+msgstr ""
+
+#: ui/settings.blp:106
+msgid "Theme"
+msgstr ""
+
+#: ui/settings.blp:110
 msgid "Language"
 msgstr ""
 
-#: ui/settings.blp:108
+#: ui/settings.blp:115
 msgid "Reading"
 msgstr ""
 
-#: ui/settings.blp:111 ui/settings.blp:119
+#: ui/settings.blp:118 ui/settings.blp:126
 msgid "Message font"
 msgstr ""
 
-#: ui/settings.blp:128 ui/settings.blp:171
+#: ui/settings.blp:135 ui/settings.blp:178
 msgid "Use default font"
 msgstr ""
 
-#: ui/settings.blp:134
+#: ui/settings.blp:141
 msgid "Message font size"
 msgstr ""
 
-#: ui/settings.blp:148 ui/settings.blp:191
+#: ui/settings.blp:155 ui/settings.blp:198
 msgid "Use default font size"
 msgstr ""
 
-#: ui/settings.blp:154 ui/settings.blp:162
+#: ui/settings.blp:161 ui/settings.blp:169
 msgid "Code block font"
 msgstr ""
 
-#: ui/settings.blp:177
+#: ui/settings.blp:184
 msgid "Code block font size"
 msgstr ""
 
-#: ui/settings.blp:200
+#: ui/settings.blp:207
 msgid "Usage"
 msgstr ""
 
-#: ui/settings.blp:204
+#: ui/settings.blp:211
 msgid "Account"
 msgstr ""
 
-#: ui/settings.blp:215
+#: ui/settings.blp:222
 msgid "DeepSeek balance"
 msgstr ""
 
-#: ui/settings.blp:223
+#: ui/settings.blp:230
 msgctxt "balance-status"
 msgid "Unavailable"
 msgstr ""
 
-#: ui/settings.blp:242
+#: ui/settings.blp:249
 msgid "Refresh balance"
 msgstr ""
 
-#: ui/settings.blp:268
+#: ui/settings.blp:275
 msgid "Overview"
 msgstr ""
 
-#: ui/settings.blp:294
+#: ui/settings.blp:301
 msgid "Total tokens"
 msgstr ""
 
-#: ui/settings.blp:406
+#: ui/settings.blp:413
 msgid "Regular output"
 msgstr ""
 
-#: ui/settings.blp:458
+#: ui/settings.blp:465
 msgid "Requests"
 msgstr ""
 
-#: ui/settings.blp:483
+#: ui/settings.blp:490
 msgid "Cache hit rate"
 msgstr ""
 
-#: ui/settings.blp:506
+#: ui/settings.blp:513
 msgid "By model"
 msgstr ""
 
-#: ui/settings.blp:510
+#: ui/settings.blp:517
 msgid "Data"
 msgstr ""
 
-#: ui/settings.blp:513
+#: ui/settings.blp:520
 msgid "Clear usage history"
 msgstr ""
 
-#: ui/settings.blp:514
+#: ui/settings.blp:521
 msgid "Remove recorded statistics without deleting conversations"
 msgstr ""
 
-#: ui/settings.blp:530
+#: ui/settings.blp:537
 msgid "Other"
 msgstr ""
 
-#: ui/settings.blp:534
+#: ui/settings.blp:541
 msgid "About"
 msgstr ""
 
-#: ui/settings.blp:558
+#: ui/settings.blp:565
 msgid "Check for updates"
 msgstr ""
 
-#: ui/settings.blp:564
+#: ui/settings.blp:571
 msgid "Check for updates automatically"
 msgstr ""
 
-#: ui/settings.blp:568
+#: ui/settings.blp:575
 msgid "Conversation data"
 msgstr ""
 
-#: ui/settings.blp:573
+#: ui/settings.blp:580
 msgid "Configuration file"
 msgstr ""
 
-#: ui/settings.blp:578
+#: ui/settings.blp:585
 msgid "Source code"
 msgstr ""
 
-#: ui/settings.blp:601
+#: ui/settings.blp:608
 msgid "Automatic and manual compression keep the same number of recent turns."
 msgstr ""
 
-#: ui/settings.blp:604
+#: ui/settings.blp:611
 msgid "Automatically compress context"
 msgstr ""
 
-#: ui/settings.blp:608
+#: ui/settings.blp:615
 msgid "Compression threshold"
 msgstr ""
 
-#: ui/settings.blp:619
+#: ui/settings.blp:626
 msgid "Recent turns to keep"
 msgstr ""
 
-#: ui/settings.blp:645
+#: ui/settings.blp:652
 msgid "Proxy mode"
 msgstr ""
 
-#: ui/settings.blp:649
+#: ui/settings.blp:656
 msgid "Proxy type"
 msgstr ""
 
-#: ui/settings.blp:653
+#: ui/settings.blp:660
 msgid "Server"
 msgstr ""
 
-#: ui/settings.blp:658
+#: ui/settings.blp:665
 msgid "Port"
 msgstr ""
 
-#: ui/settings.blp:674
+#: ui/settings.blp:681
 msgid "Test connection"
 msgstr ""
 
-#: ui/settings.blp:675
+#: ui/settings.blp:682
 msgid "Connect to DeepSeek without sending your API key"
 msgstr ""

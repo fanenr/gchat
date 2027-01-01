@@ -152,6 +152,28 @@ provider_valid (const gchar *url,
          (addr != NULL && g_inet_address_get_is_loopback (addr));
 }
 
+static gchar *
+endpoint_url (const gchar *base,
+              const gchar *suffix)
+{
+  return g_strconcat (base, g_str_has_suffix (base, "/") ? "" : "/",
+                      suffix, NULL);
+}
+
+const gchar *
+deepseek_base_url (void)
+{
+  return (app != NULL && app->deepseek_url != NULL && *app->deepseek_url)
+             ? app->deepseek_url
+             : DEEPSEEK_URL;
+}
+
+gchar *
+deepseek_balance_url (void)
+{
+  return endpoint_url (deepseek_base_url (), "user/balance");
+}
+
 SoupMessage *
 provider_request (const gchar *url,
                   const gchar *key,
@@ -159,9 +181,8 @@ provider_request (const gchar *url,
 {
   if (!provider_valid (url, key))
     return NULL;
-  g_autofree gchar *endpoint = g_strconcat (
-      url, g_str_has_suffix (url, "/") ? "" : "/",
-      list ? "models" : "chat/completions", NULL);
+  g_autofree gchar *endpoint =
+      endpoint_url (url, list ? "models" : "chat/completions");
   const gchar *method = list ? SOUP_METHOD_GET : SOUP_METHOD_POST;
   SoupMessage *msg = soup_message_new (method, endpoint);
   if (msg == NULL)

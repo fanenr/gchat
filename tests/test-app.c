@@ -1840,6 +1840,34 @@ config_and_font_helpers (void)
   g_unsetenv ("DEEPSEEK_API_KEY");
   g_assert_true (save_api_key ("second-key"));
   g_assert_cmpstr (app->api_key, ==, "second-key");
+  gboolean invalid_url = FALSE;
+  g_assert_cmpstr (deepseek_base_url (), ==, DEEPSEEK_URL);
+  g_autofree gchar *default_balance = deepseek_balance_url ();
+  g_assert_cmpstr (default_balance, ==, DEEPSEEK_URL "/user/balance");
+  g_assert_false (save_deepseek_url ("http://example.com", &invalid_url));
+  g_assert_true (invalid_url);
+  g_assert_false (save_deepseek_url ("https://user:pass@example.com",
+                                     &invalid_url));
+  g_assert_true (invalid_url);
+  g_assert_cmpstr (deepseek_base_url (), ==, DEEPSEEK_URL);
+  g_assert_true (save_deepseek_url (" https://proxy.example.com/v1/ ",
+                                    &invalid_url));
+  g_assert_false (invalid_url);
+  g_assert_cmpstr (deepseek_base_url (), ==, "https://proxy.example.com/v1/");
+  g_autofree gchar *custom_balance = deepseek_balance_url ();
+  g_assert_cmpstr (custom_balance, ==,
+                   "https://proxy.example.com/v1/user/balance");
+  g_autofree gchar *saved_url = config_get ("deepseek_url");
+  g_assert_cmpstr (saved_url, ==, "https://proxy.example.com/v1/");
+  g_assert_true (save_deepseek_url ("http://127.0.0.1:8080", &invalid_url));
+  g_assert_cmpstr (deepseek_base_url (), ==, "http://127.0.0.1:8080");
+  g_assert_true (save_deepseek_url (DEEPSEEK_URL "/", &invalid_url));
+  g_assert_null (app->deepseek_url);
+  g_autofree gchar *cleared_url = config_get ("deepseek_url");
+  g_assert_null (cleared_url);
+  g_assert_true (save_deepseek_url ("http://localhost:8080", NULL));
+  g_assert_true (save_deepseek_url ("   ", NULL));
+  g_assert_null (app->deepseek_url);
   teardown ();
   if (previous_env != NULL)
     g_setenv ("DEEPSEEK_API_KEY", previous_env, TRUE);

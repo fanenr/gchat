@@ -24,6 +24,7 @@
 | 键 | 取值 / 默认值 |
 | --- | --- |
 | `api_key` | DeepSeek API 密钥（环境变量 `DEEPSEEK_API_KEY` 优先） |
+| `deepseek_url` | 可选的 DeepSeek 基础地址（默认 `https://api.deepseek.com`）；仅限 HTTPS 或本机回环 HTTP |
 | `providers` | 自定义服务商数组：`id`（UUID）、`name`、`base_url`、`api_key`、`include_usage` 及 `models`（`id`、可选 `name`、`vision`、`context` token 数或 `0`、可选 `reasoning_efforts` 数组，取值 `none`/`low`/`medium`/`high`/`xhigh`/`max`） |
 | `title_model`、`summary_model` | 模型引用（内置为裸 ID，自定义为 `UUID/模型 ID`）；缺省或留空时跟随对话模型 |
 | `title_effort`、`summary_effort` | `none`、`low`、`medium`、`high`、`xhigh` 或 `max`（单档模型固定优先）；缺省、留空或不支持时使用任务默认值 |
