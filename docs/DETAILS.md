@@ -75,47 +75,40 @@ DMG and AppImage share `packaging/deps/manifest.py` (versions and SHA256 checksu
 
 ### macOS DMG
 
-Builds an isolated `arm64` runtime (macOS 13.0+, Quartz/CoreText, inline PNG/JPEG/GIF loaders, OpenSSL TLS) in `.cache/macos/` and writes `build/gchat-<version>-arm64.dmg`:
+On Apple Silicon, both targets reuse the patched libraries in `.cache/macos/`. Install the build tools with `brew install meson ninja cmake pkgconf blueprint-compiler gettext`.
+
+- **Package** (macOS 13.0+): `meson compile -C build macos-arm64` creates `build/gchat-<version>-arm64.dmg`.
+- **Test a patch**: build and run a debug `gchat` without creating a DMG. The libraries stay optimized.
 
 ```sh
-brew install meson ninja cmake pkgconf blueprint-compiler gettext
-python3 packaging/macos/dmg.py        # or: meson compile -C build macos-arm64
+meson compile -C build macos-arm64-dev
+./build/macos-arm64-dev/gchat
 ```
 
-- **Patch debugging without DMG**: `meson compile -C build macos-arm64-dev` (or `python3 packaging/macos/dmg.py --dev`) builds an unoptimized `build/macos-arm64-dev/gchat` against the cached prefix.
-- **Signing and notarization**: Defaults to ad-hoc signing. Set `GCHAT_CODESIGN_IDENTITY` and `GCHAT_NOTARY_PROFILE` to sign and notarize with a Developer ID certificate.
+Signing is ad hoc by default. For Developer ID signing, set `GCHAT_CODESIGN_IDENTITY`. For notarization, also set `GCHAT_NOTARY_PROFILE`.
 
 ### Linux AppImage
 
-Builds a self-contained x86_64 AppImage targeting glibc 2.34+ using [Pixi](https://pixi.sh/) (locked toolchain and sysroot) and [appimagetool](https://github.com/AppImage/appimagetool/releases) on `PATH`, caching builds in `.cache/appimage/` (checkout path must not contain spaces):
+On x86_64 Linux, [Pixi](https://pixi.sh/) builds the patched libraries in `.cache/appimage/`. Use a checkout path without whitespace.
+
+- **Package** (glibc 2.34+): install [appimagetool](https://github.com/AppImage/appimagetool/releases) and run `meson compile -C build linux-appimage`. Prefix with `xvfb-run -a` when headless.
+- **Test a patch**: rebuild the affected libraries and a debug `gchat` without packaging. The libraries stay optimized.
 
 ```sh
-python3 packaging/linux/appimage.py
+meson compile -C build linux-appimage-dev
+./build/linux-appimage-dev/run     # add --gdb to debug
 ```
-
-Prefix with `xvfb-run -a` when headless. Override tool paths or parallelism with `PIXI`, `APPIMAGETOOL`, `APPIMAGE_RUNTIME_FILE`, `--jobs`, or `--output`. See `packaging/linux/appimage.py` and `recipes.py` for host build tools and bundled libraries.
 
 ### Flatpak
 
-[`packaging/flatpak/io.github.fanenr.gchat.yml`](../packaging/flatpak/io.github.fanenr.gchat.yml) builds against the GNOME SDK, compiles `md4c`, and exposes host `xdg-data/gchat` and `xdg-config/gchat` so Flatpak shares storage with native builds. Flatpak uses the runtime's unpatched GTK; runtimes without the [GTK text line cache fix](https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10778) may retain highlighting after clearing a multiline selection.
+The [manifest](../packaging/flatpak/io.github.fanenr.gchat.yml) builds `md4c` and `gchat` with the GNOME SDK. Flatpak shares data and settings with native builds. It uses the runtime’s GTK, not the AppImage patches.
 
-Build a standalone `.flatpak` bundle:
+Install Builder once, then build `build-flatpak/gchat-<version>-<arch>.flatpak`:
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub org.flatpak.Builder
-mkdir -p build-flatpak
-flatpak_dir="${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}"
-flatpak run --env=FLATPAK_USER_DIR="$flatpak_dir" \
-  --command=flatpak-builder org.flatpak.Builder \
-  --user --install-deps-from=flathub --force-clean \
-  --state-dir=build-flatpak/state --repo=build-flatpak/repo \
-  build-flatpak/app packaging/flatpak/io.github.fanenr.gchat.yml
-version=$(sed -n "s/^project('gchat',.*version: '\([^']*\)'.*/\1/p" meson.build)
-flatpak build-bundle \
-  --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-  build-flatpak/repo "build-flatpak/gchat-${version}-$(flatpak --default-arch).flatpak" \
-  io.github.fanenr.gchat stable
+meson compile -C build linux-flatpak
 ```
 
 ## Tests

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
+from shlex import quote
 import shutil
 import subprocess
 import sys
@@ -152,12 +153,50 @@ def build_gchat(build, app, env, jobs):
     return json.loads(info)['version']
 
 
-def package(destination, jobs, tool):
-    work, env = recipes.ensure_prefix(CACHE, os.environ.copy(), jobs)
+def runtime_env(prefix):
+    return dict(XKB_CONFIG_ROOT=str(prefix / 'share/xkeyboard-config-2'),
+                GIO_MODULE_DIR=str(prefix / 'lib/gio/modules'),
+                FONTCONFIG_FILE='/etc/fonts/fonts.conf', FONTCONFIG_PATH='/etc/fonts')
+
+
+def build_dev(destination, prefix, env, jobs):
+    build = destination / 'linux-appimage-dev'
+    build.mkdir(parents=True, exist_ok=True)
+    stamp = build / '.gchat-dev'
+    identity = f"{ROOT}\n{prefix}\n{env['CC']}\n"
+    flags = []
+    if stamp.is_file():
+        if stamp.read_text() != identity:
+            flags = ['--wipe']
+        elif (prefix / '.gchat-ready').stat().st_mtime_ns > stamp.stat().st_mtime_ns:
+            flags = ['--reconfigure', '--clearcache']
+    elif any(build.iterdir()):
+        raise ValueError(f'Not a gchat development build: {build}')
+
+    env = env.copy()
+    for key in ('CFLAGS', 'CXXFLAGS'):
+        env[key] = ' '.join(flag for flag in env[key].split() if flag != '-Oz')
+    if flags or not (build / 'build.ninja').exists():
+        subprocess.run(['meson', 'setup', *flags, build, ROOT, '--buildtype=debug',
+                        '-Db_lto=false', '--wrap-mode=nofallback'], check=True, env=env)
+        stamp.write_text(identity)
+    subprocess.run(['meson', 'compile', '-C', build, '-j', str(jobs)], check=True, env=env)
+    exports = [f'export {key}={quote(value)}' for key, value in runtime_env(prefix).items()]
+    share = quote(str(prefix / 'share'))
+    exports.append(f'export XDG_DATA_DIRS={share}:"${{XDG_DATA_DIRS:-/usr/local/share:/usr/share}}"')
+    binary = quote(str(build / 'gchat'))
+    launcher = build / 'run'
+    launcher.write_text('\n'.join([
+        '#!/bin/sh', 'set -eu', *exports,
+        'if [ "${1:-}" = --gdb ]; then', '  shift',
+        f'  exec gdb --args {binary} "$@"', 'fi', f'exec {binary} "$@"', '',
+    ]))
+    launcher.chmod(0o755)
+    print(f'Run: {quote(str(launcher))}')
+
+
+def package(destination, jobs, tool, work, env):
     prefix = work / 'prefix'
-    env.update(XKB_CONFIG_ROOT=str(prefix / 'share/xkeyboard-config-2'),
-               GIO_MODULE_DIR=str(prefix / 'lib/gio/modules'),
-               FONTCONFIG_FILE='/etc/fonts/fonts.conf', FONTCONFIG_PATH='/etc/fonts')
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='stage.', dir=destination) as temporary:
         app = Path(temporary) / 'AppDir'
@@ -177,7 +216,9 @@ def package(destination, jobs, tool):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / 'build-appimage')
+    parser.add_argument('--dev', action='store_true',
+                        help='Build a debug executable against the patched prefix without packaging')
+    parser.add_argument('--output', type=Path)
     parser.add_argument('-j', '--jobs', type=int, default=os.environ.get('JOBS') or 8)
     args = parser.parse_args()
     if args.jobs < 1:
@@ -193,9 +234,11 @@ def main():
     os.environ['PATH'] += f':{home}/.pixi/bin:{home}/.local/bin'
     os.environ.pop('LD_LIBRARY_PATH', None)
     tool = os.environ.get('APPIMAGETOOL') or 'appimagetool'
-    tools = [os.environ.get('PIXI') or 'pixi', tool, 'curl', 'patch', 'make', 'meson',
+    tools = [os.environ.get('PIXI') or 'pixi', 'curl', 'patch', 'make', 'meson',
              'ninja', 'cmake', 'pkg-config', 'blueprint-compiler', 'msgfmt', 'perl',
-             'bison', 'gperf', 'nasm', 'patchelf', 'strip', 'readelf', 'ldd']
+             'bison', 'gperf', 'nasm']
+    if not args.dev:
+        tools.extend([tool, 'patchelf', 'strip', 'readelf', 'ldd'])
     missing = [name for name in tools if not shutil.which(name)]
     if missing:
         parser.error('Missing build tools: ' + ', '.join(missing))
@@ -211,7 +254,13 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.error('Another AppImage build is running')
-        package(args.output.resolve(), args.jobs, tool)
+        work, env = recipes.ensure_prefix(CACHE, os.environ.copy(), args.jobs)
+        prefix = work / 'prefix'
+        env.update(runtime_env(prefix))
+        if args.dev:
+            build_dev((args.output or ROOT / 'build').resolve(), prefix, env, args.jobs)
+        else:
+            package((args.output or ROOT / 'build-appimage').resolve(), args.jobs, tool, work, env)
 
 
 if __name__ == '__main__':

@@ -145,6 +145,22 @@ if (build_machine.system() == 'darwin' and host_machine.system() == 'darwin' and
   endif
 endif
 
+if build_machine.system() == 'linux' and not meson.is_cross_build() and not linux_bundle
+  if host_machine.cpu_family() == 'x86_64'
+    run_target('linux-appimage', command: [
+      find_program('python3'), files('packaging/linux/appimage.py'),
+    ])
+    run_target('linux-appimage-dev', command: [
+      find_program('python3'), files('packaging/linux/appimage.py'), '--dev',
+      '--output', meson.current_build_dir(),
+    ])
+  endif
+  run_target('linux-flatpak', command: [
+    find_program('sh'), files('packaging/flatpak/bundle.sh'),
+    meson.project_source_root(), meson.project_version(), app_id,
+  ])
+endif
+
 store_tests = executable('test-store', ['tests/test-store.c', 'store.c'],
   dependencies: store_deps + [i18n_dep],
   link_depends: translations,

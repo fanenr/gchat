@@ -75,47 +75,40 @@ DMG 与 AppImage 共用 `packaging/deps/manifest.py`（版本与 SHA256）、`pa
 
 ### macOS DMG
 
-在 `.cache/macos/` 中构建面向 macOS 13.0+ 的独立 `arm64` 运行时（Quartz/CoreText、内置 PNG/JPEG/GIF 加载器、OpenSSL TLS），生成 `build/gchat-<版本>-arm64.dmg`：
+在 Apple Silicon 上，两个目标共用 `.cache/macos/` 中带补丁的依赖库。构建工具用 `brew install meson ninja cmake pkgconf blueprint-compiler gettext` 安装。
+
+- **打包**（macOS 13.0+）：运行 `meson compile -C build macos-arm64`，生成 `build/gchat-<版本>-arm64.dmg`。
+- **验证补丁**：构建并运行调试版 `gchat`，不生成 DMG。依赖库保留优化。
 
 ```sh
-brew install meson ninja cmake pkgconf blueprint-compiler gettext
-python3 packaging/macos/dmg.py        # 或：meson compile -C build macos-arm64
+meson compile -C build macos-arm64-dev
+./build/macos-arm64-dev/gchat
 ```
 
-- **补丁调试（跳过 DMG）**：`meson compile -C build macos-arm64-dev`（或 `python3 packaging/macos/dmg.py --dev`）复用缓存前缀生成无优化调试版 `build/macos-arm64-dev/gchat`。
-- **签名与公证**：默认临时签名；设置 `GCHAT_CODESIGN_IDENTITY` 和 `GCHAT_NOTARY_PROFILE` 可使用 Developer ID 证书签名并公证。
+默认使用临时签名。使用 Developer ID 签名时，设置 `GCHAT_CODESIGN_IDENTITY`。公证时，另设 `GCHAT_NOTARY_PROFILE`。
 
 ### Linux AppImage
 
-使用 `PATH` 中的 [Pixi](https://pixi.sh/)（锁定工具链与 sysroot）和 [appimagetool](https://github.com/AppImage/appimagetool/releases) 构建面向 glibc 2.34+ 的 x86_64 AppImage，缓存位于 `.cache/appimage/`（源码路径不能含空格）：
+在 x86_64 Linux 上，[Pixi](https://pixi.sh/) 在 `.cache/appimage/` 中构建带补丁的依赖库。源码路径不能含空白字符。
+
+- **打包**（glibc 2.34+）：安装 [appimagetool](https://github.com/AppImage/appimagetool/releases)，运行 `meson compile -C build linux-appimage`。无图形会话时，命令前加 `xvfb-run -a`。
+- **验证补丁**：重建受影响的依赖库和调试版 `gchat`，不打包。依赖库保留优化。
 
 ```sh
-python3 packaging/linux/appimage.py
+meson compile -C build linux-appimage-dev
+./build/linux-appimage-dev/run     # 加 --gdb 启动调试器
 ```
-
-无图形会话时前加 `xvfb-run -a`。可通过 `PIXI`、`APPIMAGETOOL`、`APPIMAGE_RUNTIME_FILE`、`--jobs` 与 `--output` 覆盖默认配置；宿主构建工具和打包依赖见 `packaging/linux/appimage.py` 与 `recipes.py`。
 
 ### Flatpak
 
-[`packaging/flatpak/io.github.fanenr.gchat.yml`](../packaging/flatpak/io.github.fanenr.gchat.yml) 基于 GNOME SDK 编译 `md4c` 与 `gchat`，并开放宿主机 `xdg-data/gchat` 与 `xdg-config/gchat` 以复用原生存储。Flatpak 使用运行时自带的未打补丁 GTK，若尚未包含 [GTK 文本行缓存修复](https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10778)，取消多行选区后可能残留高亮。
+[清单](../packaging/flatpak/io.github.fanenr.gchat.yml) 使用 GNOME SDK 构建 `md4c` 和 `gchat`。Flatpak 与原生版本共用数据和设置。它使用运行时的 GTK，不含 AppImage 补丁。
 
-从源码构建 `.flatpak` 安装包：
+首次使用时安装 Builder，再构建 `build-flatpak/gchat-<版本>-<架构>.flatpak`：
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub org.flatpak.Builder
-mkdir -p build-flatpak
-flatpak_dir="${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}"
-flatpak run --env=FLATPAK_USER_DIR="$flatpak_dir" \
-  --command=flatpak-builder org.flatpak.Builder \
-  --user --install-deps-from=flathub --force-clean \
-  --state-dir=build-flatpak/state --repo=build-flatpak/repo \
-  build-flatpak/app packaging/flatpak/io.github.fanenr.gchat.yml
-version=$(sed -n "s/^project('gchat',.*version: '\([^']*\)'.*/\1/p" meson.build)
-flatpak build-bundle \
-  --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-  build-flatpak/repo "build-flatpak/gchat-${version}-$(flatpak --default-arch).flatpak" \
-  io.github.fanenr.gchat stable
+meson compile -C build linux-flatpak
 ```
 
 ## 测试
