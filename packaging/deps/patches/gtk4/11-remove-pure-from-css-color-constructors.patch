@@ -1,0 +1,32 @@
+CSS color constructors return owned values. G_GNUC_PURE lets the compiler
+discard singleton reference increments or merge distinct allocations.
+
+With Clang LTO on macOS arm64, shadow_value_for_transition() stores the
+transparent singleton without incrementing its reference count. Repeated
+box-shadow transitions can then free the static singleton during style
+teardown.
+
+--- a/gtk/gtkcsscolorvalueprivate.h
++++ b/gtk/gtkcsscolorvalueprivate.h
+@@ -26,8 +26,8 @@
+ G_BEGIN_DECLS
+ 
+-GtkCssValue *   gtk_css_color_value_new_transparent     (void) G_GNUC_PURE;
+-GtkCssValue *   gtk_css_color_value_new_white           (void) G_GNUC_PURE;
+-GtkCssValue *   gtk_css_color_value_new_current_color   (void) G_GNUC_PURE;
+-GtkCssValue *   gtk_css_color_value_new_name            (const char     *name) G_GNUC_PURE;
++GtkCssValue *   gtk_css_color_value_new_transparent     (void);
++GtkCssValue *   gtk_css_color_value_new_white           (void);
++GtkCssValue *   gtk_css_color_value_new_current_color   (void);
++GtkCssValue *   gtk_css_color_value_new_name            (const char     *name);
+ GtkCssValue *   gtk_css_color_value_new_from_rgba       (const GdkRGBA  *rgba);
+ 
+@@ -39,7 +39,7 @@
+ GtkCssValue *   gtk_css_color_value_new_color           (GtkCssColorSpace color_space,
+                                                          gboolean         serialize_as_rgb,
+                                                          const float      values[4],
+-                                                         gboolean         missing[4]) G_GNUC_PURE;
++                                                         gboolean         missing[4]);
+ 
+ const GtkCssColor *
+                 gtk_css_color_value_get_color           (const GtkCssValue *color);
