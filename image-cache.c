@@ -389,6 +389,13 @@ start_preview_task (GtkWidget       *target,
 }
 
 void
+image_cancel_load (GtkWidget *widget)
+{
+  if (widget != NULL)
+    g_object_set_data (G_OBJECT (widget), "preview-cancel", NULL);
+}
+
+void
 image_full_load (GtkWidget       *widget,
                  const gchar     *id,
                  MdImageCallback  callback)
@@ -509,17 +516,20 @@ image_pick_free (ImagePick *pick)
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (ImagePick, image_pick_free)
 
-/* Return an owned UUID after storing a private copy. */
-gchar *
-save_image_bytes (GBytes        *bytes,
+/* Persist already-validated image bytes under a new UUID. */
+static gchar *
+write_image_file (GBytes        *bytes,
                   GCancellable  *cancellable,
-                  GPtrArray     *thumbnails,
                   GError       **error)
 {
-  g_autoptr (GdkPixbuf) preview =
-      decode_image (bytes, IMAGE_ATTACHMENT, NULL, NULL, error);
-  if (preview == NULL)
-    return NULL;
+  gsize length;
+  const gchar *contents = g_bytes_get_data (bytes, &length);
+  if (length > IMAGE_MAX_SIZE)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                           _ ("Image exceeds the 8 MiB limit"));
+      return NULL;
+    }
   if (g_cancellable_set_error_if_cancelled (cancellable, error))
     return NULL;
   g_autofree gchar *id = g_uuid_string_random ();
@@ -531,8 +541,6 @@ save_image_bytes (GBytes        *bytes,
                    g_strerror (errno));
       return NULL;
     }
-  gsize length;
-  const gchar *contents = g_bytes_get_data (bytes, &length);
   if (!g_file_set_contents_full (path, contents, (gssize) length,
                                  G_FILE_SET_CONTENTS_CONSISTENT, 0600, error))
     {
@@ -543,6 +551,38 @@ save_image_bytes (GBytes        *bytes,
       g_unlink (path);
       return NULL;
     }
+  return g_steal_pointer (&id);
+}
+
+static GdkTexture *
+texture_thumbnail (GdkTexture *texture)
+{
+  g_autoptr (GdkTextureDownloader) downloader =
+      gdk_texture_downloader_new (texture);
+  gdk_texture_downloader_set_format (downloader, GDK_MEMORY_R8G8B8A8);
+  gsize stride = 0;
+  g_autoptr (GBytes) pixels =
+      gdk_texture_downloader_download_bytes (downloader, &stride);
+  g_autoptr (GdkPixbuf) pixbuf = gdk_pixbuf_new_from_bytes (
+      pixels, GDK_COLORSPACE_RGB, TRUE, 8, gdk_texture_get_width (texture),
+      gdk_texture_get_height (texture), (gint) stride);
+  return preview_texture (pixbuf, TRUE);
+}
+
+/* Return an owned UUID after storing a private copy. */
+gchar *
+save_image_bytes (GBytes        *bytes,
+                  GCancellable  *cancellable,
+                  GPtrArray     *thumbnails,
+                  GError       **error)
+{
+  g_autoptr (GdkPixbuf) preview =
+      decode_image (bytes, IMAGE_ATTACHMENT, NULL, NULL, error);
+  if (preview == NULL)
+    return NULL;
+  g_autofree gchar *id = write_image_file (bytes, cancellable, error);
+  if (id == NULL)
+    return NULL;
   if (thumbnails != NULL)
     g_ptr_array_add (thumbnails, preview_texture (preview, TRUE));
   return g_steal_pointer (&id);
@@ -677,14 +717,15 @@ import_texture_thread (GTask        *task,
       return;
     }
   ImagePick *pick = task_data;
-  g_autofree gchar *id =
-      save_image_bytes (bytes, cancellable, pick->thumbnails, &error);
+  g_autofree gchar *id = write_image_file (bytes, cancellable, &error);
   if (id == NULL)
     {
       g_task_return_error (task, g_steal_pointer (&error));
     }
   else
     {
+      if (pick->thumbnails != NULL)
+        g_ptr_array_add (pick->thumbnails, texture_thumbnail (texture));
       g_autoptr (GPtrArray) ids = g_ptr_array_new_with_free_func (g_free);
       g_ptr_array_add (ids, g_steal_pointer (&id));
       g_task_return_pointer (task, g_steal_pointer (&ids),

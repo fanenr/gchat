@@ -139,6 +139,39 @@ link_href (const MD_ATTRIBUTE *attribute)
 
 G_DEFINE_TYPE_WITH_PRIVATE (MdTextView, md_text_view, GTK_TYPE_TEXT_VIEW)
 
+double
+md_viewport_scroll_edge (GtkWidget *target,
+                         GtkWidget *viewport,
+                         double     pointer_y,
+                         double     distance)
+{
+  int height = gtk_widget_get_height (viewport);
+  if (pointer_y >= 0 && pointer_y < height)
+    return 0.0;
+
+  gboolean above = pointer_y < 0;
+  double remaining = distance;
+  if (target != NULL)
+    {
+      graphene_rect_t bounds;
+      if (!gtk_widget_compute_bounds (target, viewport, &bounds))
+        return 0.0;
+      remaining = above ? -bounds.origin.y
+                        : bounds.origin.y + bounds.size.height - height;
+      /* Leave a small margin beyond the text block. */
+      remaining += 48;
+      if (remaining <= 0)
+        return 0.0;
+    }
+
+  GtkAdjustment *adj =
+      gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (viewport));
+  double old = gtk_adjustment_get_value (adj);
+  double delta = MIN (distance, remaining) * (above ? -1 : 1);
+  gtk_adjustment_set_value (adj, old + delta);
+  return gtk_adjustment_get_value (adj) - old;
+}
+
 /* GtkTextView does not auto-scroll an enclosing GtkViewport when dragging a
    selection past its edges; scroll the viewport manually while dragging. */
 static gboolean
@@ -147,33 +180,13 @@ scroll_selection (GtkTextView            *view,
                   const graphene_point_t *pointer,
                   double                  distance)
 {
-  int height = gtk_widget_get_height (viewport);
-  if (pointer->y >= 0 && pointer->y < height)
-    return FALSE;
-
-  graphene_rect_t bounds;
   graphene_point_t local;
-  if (!gtk_widget_compute_bounds (GTK_WIDGET (view), viewport, &bounds) ||
-      !gtk_widget_compute_point (viewport, GTK_WIDGET (view), pointer, &local))
-    {
-      return FALSE;
-    }
-
-  gboolean above = pointer->y < 0;
-  double remaining = above ? -bounds.origin.y
-                           : bounds.origin.y + bounds.size.height - height;
-  /* Leave a small margin beyond the text block. */
-  remaining += 48;
-  if (remaining <= 0)
+  if (!gtk_widget_compute_point (viewport, GTK_WIDGET (view), pointer, &local))
     return FALSE;
 
-  GtkAdjustment *adj =
-      gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (viewport));
-  double old = gtk_adjustment_get_value (adj);
-  double delta = MIN (distance, remaining) * (above ? -1 : 1);
-  gtk_adjustment_set_value (adj, old + delta);
-  delta = gtk_adjustment_get_value (adj) - old;
-  if (delta == 0)
+  double delta = md_viewport_scroll_edge (GTK_WIDGET (view), viewport,
+                                          pointer->y, distance);
+  if (delta == 0.0)
     return FALSE;
 
   /* The viewport applies the new offset on its next allocation. */
@@ -482,6 +495,24 @@ md_margin_order_quark (void)
   return q;
 }
 
+static GQuark
+md_item_depth_quark (void)
+{
+  static GQuark q = 0;
+  if (q == 0)
+    q = g_quark_from_static_string ("md-item-depth");
+  return q;
+}
+
+static GQuark
+md_marker_quark (void)
+{
+  static GQuark q = 0;
+  if (q == 0)
+    q = g_quark_from_static_string ("md-marker");
+  return q;
+}
+
 static gboolean
 parse_quote_tag (const gchar *name,
                  int         *depth_out,
@@ -503,9 +534,9 @@ parse_quote_tag (const gchar *name,
   return TRUE;
 }
 
-static int
-line_below_gap (GtkTextView       *view,
-                const GtkTextIter *line_start)
+int
+md_line_below_gap (GtkTextView       *view,
+                   const GtkTextIter *line_start)
 {
   int gap = gtk_text_view_get_pixels_below_lines (view);
   GQuark gap_q = md_gap_quark ();
@@ -631,7 +662,7 @@ snapshot_quote_bars (GtkWidget   *widget,
               gtk_text_view_get_line_yrange (view, &prev, &py, &ph);
               gtk_text_view_buffer_to_window_coords (
                   view, GTK_TEXT_WINDOW_WIDGET, 0, py, NULL, &py);
-              int pgap = line_below_gap (view, &prev);
+              int pgap = md_line_below_gap (view, &prev);
               active_depth = pd;
               active_base = pb;
               for (int l = 0; l < pd; l++)
@@ -655,7 +686,7 @@ snapshot_quote_bars (GtkWidget   *widget,
       gtk_text_view_get_line_yrange (view, &iter, &y, &line_height);
       gtk_text_view_buffer_to_window_coords (view, GTK_TEXT_WINDOW_WIDGET, 0, y,
                                              NULL, &y);
-      int gap = line_below_gap (view, &iter);
+      int gap = md_line_below_gap (view, &iter);
 
       if (active_depth > 0 && base != active_base)
         {
@@ -812,7 +843,7 @@ md_text_view_snapshot (GtkWidget   *widget,
   gtk_text_iter_set_line_offset (&start, 0);
   do
     {
-      int gap = line_below_gap (view, &start);
+      int gap = md_line_below_gap (view, &start);
       if (gap == 0)
         continue;
 
@@ -1134,6 +1165,73 @@ place_margin_tag (GtkTextTagTable *table,
 }
 
 static GtkTextTag *
+ensure_item_tag (GtkTextBuffer *buffer,
+                 int            margin,
+                 int            width,
+                 int            depth)
+{
+  g_autofree gchar *name =
+      g_strdup_printf ("item%d-%d-d%d", margin, width, depth);
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
+  GtkTextTag *tag = gtk_text_tag_table_lookup (table, name);
+  if (tag != NULL)
+    return tag;
+
+  int left_margin = margin + width;
+  tag = gtk_text_buffer_create_tag (buffer, name, "left-margin", left_margin,
+                                    NULL);
+  g_object_set_qdata (G_OBJECT (tag), md_item_depth_quark (),
+                      GINT_TO_POINTER (depth));
+  place_margin_tag (table, tag, left_margin * 2 + 2);
+  return tag;
+}
+
+static GtkTextTag *
+ensure_marker_tag (GtkTextBuffer *buffer,
+                   int            margin,
+                   int            width,
+                   int            depth)
+{
+  g_autofree gchar *name =
+      g_strdup_printf ("marker%d-%d-d%d", margin, width, depth);
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
+  GtkTextTag *tag = gtk_text_tag_table_lookup (table, name);
+  if (tag != NULL)
+    return tag;
+
+  GdkRGBA grey = { 0.5, 0.5, 0.5, 1.0 };
+  tag = gtk_text_buffer_create_tag (buffer, name, "left-margin", margin,
+                                    "indent", -width, "foreground-rgba", &grey,
+                                    NULL);
+  g_object_set_qdata (G_OBJECT (tag), md_marker_quark (), GINT_TO_POINTER (1));
+  place_margin_tag (table, tag, G_MAXINT);
+  return tag;
+}
+
+static GtkTextTag *
+ensure_quote_tag (GtkTextBuffer *buffer,
+                  int            depth,
+                  int            base)
+{
+  g_autofree gchar *name = base > 0 ? g_strdup_printf ("quote%d-%d", depth,
+                                                       base)
+                                    : g_strdup_printf ("quote%d", depth);
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table (buffer);
+  GtkTextTag *tag = gtk_text_tag_table_lookup (table, name);
+  if (tag != NULL)
+    return tag;
+
+  int left_margin = base + QUOTE_INDENT * depth;
+  tag = gtk_text_buffer_create_tag (buffer, name, "left-margin", left_margin,
+                                    NULL);
+  int packed = (base << 8) | MIN (depth, 255);
+  g_object_set_qdata (G_OBJECT (tag), md_quote_quark (),
+                      GINT_TO_POINTER (packed));
+  place_margin_tag (table, tag, left_margin * 2 + 1);
+  return tag;
+}
+
+static GtkTextTag *
 get_tag (MdCtx       *ctx,
          const gchar *name)
 {
@@ -1142,8 +1240,43 @@ get_tag (MdCtx       *ctx,
   if (tag != NULL)
     return tag;
 
+  if (g_str_has_prefix (name, "item"))
+    {
+      gchar *end = NULL;
+      int margin = (int) g_ascii_strtoll (name + 4, &end, 10);
+      int width = (int) g_ascii_strtoll (end + 1, &end, 10);
+      int depth = (end != NULL && end[0] == '-' && end[1] == 'd')
+                      ? atoi (end + 2)
+                      : 1;
+      return ensure_item_tag (ctx->buffer, margin, width, depth);
+    }
+  if (g_str_has_prefix (name, "marker"))
+    {
+      gchar *end = NULL;
+      int margin = (int) g_ascii_strtoll (name + 6, &end, 10);
+      int width = (int) g_ascii_strtoll (end + 1, &end, 10);
+      int depth = (end != NULL && end[0] == '-' && end[1] == 'd')
+                      ? atoi (end + 2)
+                      : 1;
+      return ensure_marker_tag (ctx->buffer, margin, width, depth);
+    }
+  if (g_str_has_prefix (name, "quote"))
+    {
+      int depth = 0, base = 0;
+      if (parse_quote_tag (name, &depth, &base))
+        tag = ensure_quote_tag (ctx->buffer, depth, base);
+      else
+        tag = gtk_text_buffer_create_tag (ctx->buffer, name, NULL);
+      if (ctx->view != NULL)
+        {
+          MdTextViewPrivate *priv =
+              md_text_view_get_instance_private ((MdTextView *) ctx->view);
+          priv->has_quotes = TRUE;
+        }
+      return tag;
+    }
+
   tag = gtk_text_buffer_create_tag (ctx->buffer, name, NULL);
-  GdkRGBA grey = { 0.5, 0.5, 0.5, 1.0 };
 
   if (g_str_equal (name, "bold"))
     {
@@ -1177,43 +1310,6 @@ get_tag (MdCtx       *ctx,
       g_object_set (tag, "pixels-below-lines", gap, NULL);
       g_object_set_qdata (G_OBJECT (tag), md_gap_quark (),
                           GINT_TO_POINTER (gap + 1));
-    }
-  else if (g_str_has_prefix (name, "item"))
-    {
-      gchar *end;
-      int margin = (int) g_ascii_strtoll (name + 4, &end, 10);
-      int width = atoi (end + 1);
-      int left_margin = margin + width;
-      g_object_set (tag, "left-margin", left_margin, NULL);
-      place_margin_tag (table, tag, left_margin * 2 + 2);
-    }
-  else if (g_str_has_prefix (name, "marker"))
-    {
-      gchar *end;
-      int margin = (int) g_ascii_strtoll (name + 6, &end, 10);
-      int width = atoi (end + 1);
-      g_object_set (tag, "left-margin", margin, "indent", -width,
-                    "foreground-rgba", &grey, NULL);
-      place_margin_tag (table, tag, G_MAXINT);
-    }
-  else if (g_str_has_prefix (name, "quote"))
-    {
-      int depth = 0, base = 0;
-      if (parse_quote_tag (name, &depth, &base))
-        {
-          int left_margin = base + QUOTE_INDENT * depth;
-          g_object_set (tag, "left-margin", left_margin, NULL);
-          int packed = (base << 8) | MIN (depth, 255);
-          g_object_set_qdata (G_OBJECT (tag), md_quote_quark (),
-                              GINT_TO_POINTER (packed));
-          place_margin_tag (table, tag, left_margin * 2 + 1);
-        }
-      if (ctx->view != NULL)
-        {
-          MdTextViewPrivate *priv =
-              md_text_view_get_instance_private ((MdTextView *) ctx->view);
-          priv->has_quotes = TRUE;
-        }
     }
   return tag;
 }
@@ -2012,7 +2108,8 @@ on_enter_span (MD_SPANTYPE type,
         g_autofree gchar *href = link_href (&link->href);
         if (ctx->in_cell)
           {
-            if (href != NULL)
+            ctx->cell_link_open = href != NULL;
+            if (ctx->cell_link_open)
               {
                 g_autofree gchar *escaped = g_markup_escape_text (href, -1);
                 g_string_append_printf (cell, "<a href=\"%s\">", escaped);
@@ -2083,9 +2180,9 @@ on_enter_span (MD_SPANTYPE type,
 }
 
 static int
-on_leave_span (MD_SPANTYPE type,
-               void       *detail,
-               void       *ud)
+on_leave_span (MD_SPANTYPE  type,
+               void        *detail G_GNUC_UNUSED,
+               void        *ud)
 {
   MdCtx *ctx = ud;
 
@@ -2120,9 +2217,9 @@ on_leave_span (MD_SPANTYPE type,
         {
           if (type == MD_SPAN_A)
             {
-              g_autofree gchar *href =
-                  link_href (&((MD_SPAN_A_DETAIL *) detail)->href);
-              g_string_append (ctx->cell, href != NULL ? "</a>" : "</span>");
+              g_string_append (ctx->cell,
+                               ctx->cell_link_open ? "</a>" : "</span>");
+              ctx->cell_link_open = FALSE;
             }
           else
             {
@@ -2195,24 +2292,56 @@ on_text (MD_TEXTTYPE    type,
   return 0;
 }
 
-static void
-restore_item_margin (GtkTextTag *tag,
-                     gpointer    data)
+typedef struct
 {
-  g_autofree gchar *name = NULL;
-  g_object_get (tag, "name", &name, NULL);
-  if (name == NULL)
-    return;
-  gpointer margin = g_hash_table_lookup (data, name);
-  if (margin != NULL)
-    g_object_set (tag, "left-margin", GPOINTER_TO_INT (margin), NULL);
+  int    depth;
+  int    margin;
+  int    width;
+  gchar *old_name;
+} FontRefreshItem;
+
+static void
+font_refresh_item_clear (gpointer data)
+{
+  FontRefreshItem *item = data;
+  g_free (item->old_name);
 }
+
+static const FontRefreshItem *
+find_refresh_item (GArray      *stack,
+                   int          depth,
+                   const gchar *old_name)
+{
+  for (guint i = stack->len; i > 0; i--)
+    {
+      const FontRefreshItem *entry = &g_array_index (stack, FontRefreshItem,
+                                                     i - 1);
+      if (entry->depth == depth && g_strcmp0 (entry->old_name, old_name) == 0)
+        return entry;
+    }
+  return NULL;
+}
+
+typedef struct
+{
+  GtkTextTag *tag;
+  GtkTextTag *parent_item;
+  int         depth;
+} FontRefreshQuote;
 
 void
 md_refresh_fonts (GtkBox *box)
 {
-  g_autoptr (GHashTable) margins =
-      g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  GQuark depth_q = md_item_depth_quark ();
+  GQuark marker_q = md_marker_quark ();
+  GQuark quote_q = md_quote_quark ();
+  g_autoptr (GArray) stack = g_array_new (FALSE, FALSE,
+                                          sizeof (FontRefreshItem));
+  g_array_set_clear_func (stack, font_refresh_item_clear);
+  g_autoptr (GPtrArray) line_items = g_ptr_array_new ();
+  g_autoptr (GArray) line_quotes = g_array_new (FALSE, FALSE,
+                                                sizeof (FontRefreshQuote));
+
   for (GtkWidget *view = gtk_widget_get_first_child (GTK_WIDGET (box));
        view != NULL; view = gtk_widget_get_next_sibling (view))
     {
@@ -2226,68 +2355,172 @@ md_refresh_fonts (GtkBox *box)
             g_hash_table_remove_all (priv->marker_widths);
         }
       GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
-      gtk_text_tag_table_foreach (gtk_text_buffer_get_tag_table (buffer),
-                                  restore_item_margin, margins);
       GtkTextIter iter;
       gtk_text_buffer_get_start_iter (buffer, &iter);
       do
         {
-          GtkTextTag *item = NULL, *parent = NULL, *marker = NULL;
+          g_ptr_array_set_size (line_items, 0);
+          g_array_set_size (line_quotes, 0);
+          GtkTextTag *marker = NULL;
+          GtkTextTag *last_item = NULL;
           int quote_depth = 0;
+          int max_depth = 0;
           g_autoptr (GSList) tags = gtk_text_iter_get_tags (&iter);
           /* GTK returns tags in ascending priority, with child items last. */
           for (GSList *l = tags; l != NULL; l = l->next)
             {
               GtkTextTag *tag = l->data;
-              g_autofree gchar *name = NULL;
-              g_object_get (tag, "name", &name, NULL);
-              if (name == NULL)
-                continue;
-              if (g_str_has_prefix (name, "item"))
+              int depth = GPOINTER_TO_INT (
+                  g_object_get_qdata (G_OBJECT (tag), depth_q));
+              if (depth > 0)
                 {
-                  parent = item;
-                  item = tag;
+                  g_ptr_array_add (line_items, tag);
+                  last_item = tag;
+                  if (depth > max_depth)
+                    max_depth = depth;
                 }
-              else if (g_str_has_prefix (name, "marker"))
+              else if (g_object_get_qdata (G_OBJECT (tag), marker_q) != NULL)
                 {
                   marker = tag;
                 }
               else
                 {
-                  int d = 0, b = 0;
-                  if (parse_quote_tag (name, &d, &b) &&
-                      gtk_text_iter_starts_tag (&iter, tag) &&
-                      d >= quote_depth)
+                  gpointer meta = g_object_get_qdata (G_OBJECT (tag), quote_q);
+                  if (meta != NULL)
                     {
-                      quote_depth = d;
+                      gintptr packed = GPOINTER_TO_INT (meta);
+                      int d = (int) (packed & 0xff);
+                      int base = (int) (packed >> 8);
+                      if (gtk_text_iter_starts_tag (&iter, tag) &&
+                          d >= quote_depth)
+                        {
+                          quote_depth = d;
+                        }
+                      if (base > 0 && last_item != NULL)
+                        {
+                          FontRefreshQuote q = { tag, last_item, d };
+                          g_array_append_val (line_quotes, q);
+                        }
                     }
                 }
             }
-          if (item == NULL || marker == NULL)
-            continue;
-          GtkTextIter end = iter;
-          gtk_text_iter_forward_to_tag_toggle (&end, marker);
-          g_autofree gchar *prefix =
-              gtk_text_buffer_get_text (buffer, &iter, &end, FALSE);
-          int width = marker_width (view, prefix);
-          int margin = 0;
-          if (parent != NULL)
+
+          if (line_items->len == 0 && marker == NULL)
             {
-              g_object_get (parent, "left-margin", &margin, NULL);
-              margin +=
-                  quote_depth > 0 ? QUOTE_INDENT * quote_depth : 12;
+              g_array_set_size (stack, 0);
+              continue;
             }
-          else if (quote_depth > 0)
+
+          GtkTextIter line_end = iter;
+          if (!gtk_text_iter_forward_line (&line_end))
+            gtk_text_buffer_get_end_iter (buffer, &line_end);
+
+          if (marker != NULL && line_items->len > 0)
             {
-              margin = QUOTE_INDENT * quote_depth;
+              GtkTextTag *inner = g_ptr_array_index (line_items,
+                                                     line_items->len - 1);
+              int depth = GPOINTER_TO_INT (
+                  g_object_get_qdata (G_OBJECT (inner), depth_q));
+              while (stack->len > 0 &&
+                     g_array_index (stack, FontRefreshItem,
+                                    stack->len - 1).depth >= depth)
+                {
+                  g_array_set_size (stack, stack->len - 1);
+                }
+
+              GtkTextIter marker_end = iter;
+              gtk_text_iter_forward_to_tag_toggle (&marker_end, marker);
+              g_autofree gchar *prefix =
+                  gtk_text_buffer_get_text (buffer, &iter, &marker_end, FALSE);
+              int width = marker_width (view, prefix);
+              int margin = 0;
+              if (stack->len > 0)
+                {
+                  const FontRefreshItem *parent = &g_array_index (
+                      stack, FontRefreshItem, stack->len - 1);
+                  margin = parent->margin + parent->width +
+                           (quote_depth > 0 ? QUOTE_INDENT * quote_depth : 12);
+                }
+              else if (quote_depth > 0)
+                {
+                  margin = QUOTE_INDENT * quote_depth;
+                }
+
+              gchar *old_name = NULL;
+              g_object_get (inner, "name", &old_name, NULL);
+              FontRefreshItem entry = { depth, margin, width, old_name };
+              g_array_append_val (stack, entry);
+
+              GtkTextTag *new_marker =
+                  ensure_marker_tag (buffer, margin, width, depth);
+              if (new_marker != marker)
+                {
+                  gtk_text_buffer_remove_tag (buffer, marker, &iter,
+                                              &marker_end);
+                  gtk_text_buffer_apply_tag (buffer, new_marker, &iter,
+                                             &marker_end);
+                }
             }
-          g_object_set (marker, "left-margin", margin, "indent", -width,
-                        NULL);
-          g_object_set (item, "left-margin", margin + width, NULL);
-          g_autofree gchar *name = NULL;
-          g_object_get (item, "name", &name, NULL);
-          g_hash_table_insert (margins, g_steal_pointer (&name),
-                               GINT_TO_POINTER (margin + width));
+          else
+            {
+              while (stack->len > 0 &&
+                     g_array_index (stack, FontRefreshItem,
+                                    stack->len - 1).depth > max_depth)
+                {
+                  g_array_set_size (stack, stack->len - 1);
+                }
+            }
+
+          /* Replace tags on this line instead of mutating shared tag objects
+             in place, so distinct markers with matching prior widths stay
+             independent after a font change. */
+          for (guint i = 0; i < line_items->len; i++)
+            {
+              GtkTextTag *old_item = g_ptr_array_index (line_items, i);
+              int depth = GPOINTER_TO_INT (
+                  g_object_get_qdata (G_OBJECT (old_item), depth_q));
+              g_autofree gchar *old_name = NULL;
+              g_object_get (old_item, "name", &old_name, NULL);
+              const FontRefreshItem *entry =
+                  find_refresh_item (stack, depth, old_name);
+              if (entry == NULL)
+                continue;
+              GtkTextTag *new_item =
+                  ensure_item_tag (buffer, entry->margin, entry->width,
+                                   entry->depth);
+              if (new_item != old_item)
+                {
+                  gtk_text_buffer_remove_tag (buffer, old_item, &iter,
+                                              &line_end);
+                  gtk_text_buffer_apply_tag (buffer, new_item, &iter,
+                                             &line_end);
+                }
+            }
+
+          /* Update list-nested quotes whose base depends on the enclosing
+             list item's margin. */
+          for (guint i = 0; i < line_quotes->len; i++)
+            {
+              const FontRefreshQuote *q =
+                  &g_array_index (line_quotes, FontRefreshQuote, i);
+              int parent_depth = GPOINTER_TO_INT (
+                  g_object_get_qdata (G_OBJECT (q->parent_item), depth_q));
+              g_autofree gchar *parent_name = NULL;
+              g_object_get (q->parent_item, "name", &parent_name, NULL);
+              const FontRefreshItem *entry =
+                  find_refresh_item (stack, parent_depth, parent_name);
+              if (entry == NULL)
+                continue;
+              GtkTextTag *new_quote =
+                  ensure_quote_tag (buffer, q->depth,
+                                    entry->margin + entry->width);
+              if (new_quote != q->tag)
+                {
+                  gtk_text_buffer_remove_tag (buffer, q->tag, &iter, &line_end);
+                  gtk_text_buffer_apply_tag (buffer, new_quote, &iter,
+                                             &line_end);
+                }
+            }
         }
       while (gtk_text_iter_forward_line (&iter));
       gtk_widget_queue_resize (view);

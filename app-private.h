@@ -505,6 +505,7 @@ void          restore_input            (void);
 /* Return an owned title or resident message match, or NULL. */
 gchar        *search_preview           (Chat   *chat,
                                         GRegex *regex);
+void          unparent_popover_later   (GtkPopover *popover);
 void          update_request_ui        (void);
 void          toast_context_compressed (void);
 gboolean      uses_macos_display       (void);
@@ -539,6 +540,8 @@ void           image_texture_cache_put (const gchar *key,
                                         GdkTexture  *texture,
                                         goffset      file_size,
                                         gint64       mtime);
+/* Cancel any pending local attachment load bound to widget. */
+void           image_cancel_load       (GtkWidget       *widget);
 /* Load a high-resolution attachment (up to IMAGE_VIEWER_MAX_SIDE) into widget
    on the main loop without modifying thumbnail caches. Texture is borrowed. */
 void           image_full_load         (GtkWidget       *widget,
@@ -750,13 +753,14 @@ void          request_stop_for_close         (void);
 gchar        *format_int64_grouped           (gint64 value);
 gchar        *format_latest_reminder         (GDateTime   *now,
                                               const gchar *language);
-gchar        *format_token_count             (guint64 count);
 gchar        *format_tokens_compact          (gint64 count);
 /* Return an owned trimmed input string, or NULL when empty. */
 gchar        *input_message                  (void);
 guint         manual_compression_boundary    (void);
 /* Return borrowed JSON members from obj, or NULL. */
 JsonArray    *member_array                   (JsonObject  *obj,
+                                              const gchar *name);
+gboolean      member_bool                    (JsonObject  *obj,
                                               const gchar *name);
 JsonObject   *member_object                  (JsonObject  *obj,
                                               const gchar *name);

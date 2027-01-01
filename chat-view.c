@@ -800,8 +800,8 @@ image_viewer_show_index (ImageViewerState *state,
   const ImageViewerItem *item = g_ptr_array_index (state->items, index);
 
   /* Cancel any pending high-resolution load from the previous image. */
-  g_object_set_data (G_OBJECT (state->picture), "preview-cancel", NULL);
-  g_object_set_data (G_OBJECT (state->picture), "image-cancel", NULL);
+  image_cancel_load (state->picture);
+  md_cancel_image_load (state->picture);
   gtk_picture_set_paintable (GTK_PICTURE (state->picture),
                              GDK_PAINTABLE (item->preview));
   state->full_loading = item->image_id != NULL || item->image_url != NULL;
@@ -878,20 +878,9 @@ local_image_extension (const gchar *image_id)
   guint8 header[12];
   gssize n = g_input_stream_read (G_INPUT_STREAM (stream), header,
                                   sizeof header, NULL, NULL);
-  if (n >= 8 && memcmp (header, "\x89PNG\r\n\x1a\n", 8) == 0)
-    return "png";
-  if (n >= 3 && memcmp (header, "\xff\xd8\xff", 3) == 0)
-    return "jpg";
-  if (n >= 6 && (memcmp (header, "GIF87a", 6) == 0 ||
-                 memcmp (header, "GIF89a", 6) == 0))
-    {
-      return "gif";
-    }
-  if (n >= 12 && memcmp (header, "RIFF", 4) == 0 &&
-      memcmp (header + 8, "WEBP", 4) == 0)
-    {
-      return "webp";
-    }
+  const gchar *ext = NULL;
+  if (n > 0 && image_sniff_format (header, (gsize) n, NULL, &ext) != NULL)
+    return ext;
   return "png";
 }
 
@@ -1104,7 +1093,7 @@ close_image_menu (GtkPopover *popover,
     {
       if (g_object_get_data (G_OBJECT (parent), "image-menu") == popover)
         g_object_set_data (G_OBJECT (parent), "image-menu", NULL);
-      gtk_widget_unparent (GTK_WIDGET (popover));
+      unparent_popover_later (popover);
     }
 }
 
@@ -2627,16 +2616,19 @@ draw_fork_icon (GtkDrawingArea *area,
 static void
 add_fork_action (GtkWidget *bubble)
 {
-  /* Adwaita has no standard fork icon; create a compact action button with a
-     placeholder icon and replace its child with a custom Cairo drawing. */
-  GtkWidget *button = add_bubble_action (bubble, "list-add-symbolic",
-                                         _ ("Fork conversation"),
-                                         G_CALLBACK (on_fork_message));
+  /* Adwaita has no standard fork icon; draw it with Cairo directly. */
+  BubbleState *state = bubble_state (bubble);
+  GtkWidget *button = gtk_button_new ();
+  gtk_widget_add_css_class (button, "flat");
+  gtk_widget_add_css_class (button, "compact-action");
+  gtk_widget_set_tooltip_text (button, _ ("Fork conversation"));
   GtkWidget *icon = gtk_drawing_area_new ();
   gtk_widget_set_size_request (icon, 14, 14);
   gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (icon), draw_fork_icon,
                                   NULL, NULL);
   gtk_button_set_child (GTK_BUTTON (button), icon);
+  g_signal_connect (button, "clicked", G_CALLBACK (on_fork_message), bubble);
+  gtk_box_append (GTK_BOX (state->actions), button);
 }
 
 void

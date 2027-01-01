@@ -432,8 +432,11 @@ selectable_widget_bounds (GtkWidget       *widget,
        parent != NULL && parent != content;
        parent = gtk_widget_get_parent (parent))
     {
-      if (!GTK_IS_SCROLLED_WINDOW (parent))
-        continue;
+      if (!GTK_IS_SCROLLED_WINDOW (parent) &&
+          gtk_widget_get_overflow (parent) != GTK_OVERFLOW_HIDDEN)
+        {
+          continue;
+        }
       graphene_rect_t clip;
       if (!gtk_widget_compute_bounds (parent, content, &clip) ||
           !graphene_rect_intersection (bounds, &clip, bounds))
@@ -637,24 +640,6 @@ find_target_for_gap_drag (GtkWidget              *messages,
   return best;
 }
 
-static int
-text_view_line_gap (GtkTextView       *view,
-                    const GtkTextIter *line_start)
-{
-  int gap = gtk_text_view_get_pixels_below_lines (view);
-  g_autoptr (GSList) tags = gtk_text_iter_get_tags (line_start);
-  for (GSList *it = tags; it != NULL; it = it->next)
-    {
-      gboolean set = FALSE;
-      int pixels = 0;
-      g_object_get (it->data, "pixels-below-lines-set", &set,
-                    "pixels-below-lines", &pixels, NULL);
-      if (set)
-        gap = pixels;
-    }
-  return gap;
-}
-
 static void
 text_view_iter_at_point (GtkTextView            *view,
                          GtkWidget              *content,
@@ -700,7 +685,7 @@ text_view_iter_at_point (GtkTextView            *view,
     {
       GtkTextIter line_start = *iter;
       gtk_text_iter_set_line_offset (&line_start, 0);
-      int gap = text_view_line_gap (view, &line_start);
+      int gap = md_line_below_gap (view, &line_start);
       if (gap > 0)
         {
           int line_y = 0, line_height = 0;
@@ -877,37 +862,18 @@ chat_selection_scroll (ChatSelection *state,
                        double         distance)
 {
   GtkWidget *viewport = state->viewport;
-  int height = gtk_widget_get_height (viewport);
-  if (state->pointer.y >= 0 && state->pointer.y < height)
-    return FALSE;
-
   GtkWidget *content = gtk_viewport_get_child (GTK_VIEWPORT (viewport));
   if (content == NULL)
     return FALSE;
 
-  gboolean above = state->pointer.y < 0;
-  double remaining = distance;
   g_autoptr (GtkWidget) target = g_weak_ref_get (&state->target);
-  if (target != NULL && widget_visible_in (target, state->messages))
-    {
-      graphene_rect_t bounds;
-      if (!gtk_widget_compute_bounds (target, viewport, &bounds))
-        return FALSE;
-      remaining = above ? -bounds.origin.y
-                        : bounds.origin.y + bounds.size.height - height;
-      /* Leave a small margin beyond the text block. */
-      remaining += 48;
-      if (remaining <= 0)
-        return FALSE;
-    }
-
-  GtkAdjustment *adj =
-      gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (viewport));
-  double old = gtk_adjustment_get_value (adj);
-  double delta = MIN (distance, remaining) * (above ? -1 : 1);
-  gtk_adjustment_set_value (adj, old + delta);
-  delta = gtk_adjustment_get_value (adj) - old;
-  if (delta == 0)
+  GtkWidget *bounded = (target != NULL &&
+                        widget_visible_in (target, state->messages))
+                           ? target
+                           : NULL;
+  double delta = md_viewport_scroll_edge (bounded, viewport, state->pointer.y,
+                                          distance);
+  if (delta == 0.0)
     return FALSE;
 
   /* The viewport applies the new offset on its next allocation. */

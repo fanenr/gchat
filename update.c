@@ -124,16 +124,6 @@ update_is_newer (const gchar *current,
   return FALSE;
 }
 
-static gboolean
-member_flag (JsonObject  *obj,
-             const gchar *name)
-{
-  JsonNode *node = json_object_get_member (obj, name);
-  return node != NULL && JSON_NODE_HOLDS_VALUE (node) &&
-         json_node_get_value_type (node) == G_TYPE_BOOLEAN &&
-         json_node_get_boolean (node);
-}
-
 /* Return an owned UpdateInfo parsed from a GitHub release response, or NULL. */
 UpdateInfo *
 parse_update_release (GBytes *bytes)
@@ -147,7 +137,7 @@ parse_update_release (GBytes *bytes)
   g_autoptr (JsonObject) root = parse_response (data, len);
   if (root == NULL)
     return NULL;
-  if (member_flag (root, "draft") || member_flag (root, "prerelease"))
+  if (member_bool (root, "draft") || member_bool (root, "prerelease"))
     return NULL;
 
   const gchar *tag = member_string (root, "tag_name");

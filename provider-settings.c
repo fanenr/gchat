@@ -1091,11 +1091,7 @@ open_editor (AdwActionRow *row,
                        TRUE);
   gtk_widget_set_tooltip_text (GTK_WIDGET (editor->key), _ ("Optional"));
   editor->usage = ADW_SWITCH_ROW (adw_switch_row_new ());
-  JsonNode *usage = obj != NULL ? json_object_get_member (obj, "include_usage")
-                                : NULL;
-  gboolean active = usage != NULL &&
-                    json_node_get_value_type (usage) == G_TYPE_BOOLEAN &&
-                    json_node_get_boolean (usage);
+  gboolean active = member_bool (obj, "include_usage");
   g_object_set (editor->usage, "title", _ ("Request streaming token usage"),
                 "active", active, NULL);
   adw_preferences_group_add (group, GTK_WIDGET (editor->usage));

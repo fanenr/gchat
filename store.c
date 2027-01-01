@@ -1532,9 +1532,6 @@ stat_mtime (const GStatBuf *st,
 #if defined (__APPLE__)
   *sec = (gint64) st->st_mtimespec.tv_sec;
   *nsec = st->st_mtimespec.tv_nsec;
-#elif defined (_WIN32)
-  *sec = (gint64) st->st_mtime;
-  *nsec = 0;
 #else
   *sec = (gint64) st->st_mtim.tv_sec;
   *nsec = st->st_mtim.tv_nsec;
@@ -1607,21 +1604,12 @@ write_config (const gchar *path,
       return FALSE;
     }
 
-  /* Replace the target file only after the temporary file is written. */
-  g_autofree gchar *tmp = g_strconcat (path, ".tmp", NULL);
   g_autoptr (GError) error = NULL;
   /* Use 0600 because config.json holds the API key. */
-  if (!g_file_set_contents_full (tmp, data, (gssize) len,
+  if (!g_file_set_contents_full (path, data, (gssize) len,
                                  G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error))
     {
       g_warning ("cannot write %s: %s", path, error->message);
-      g_unlink (tmp);
-      return FALSE;
-    }
-  if (g_rename (tmp, path) != 0)
-    {
-      g_warning ("cannot write %s: %s", path, g_strerror (errno));
-      g_unlink (tmp);
       return FALSE;
     }
 

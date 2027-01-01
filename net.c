@@ -45,6 +45,16 @@ member_array (JsonObject  *obj,
              : NULL;
 }
 
+gboolean
+member_bool (JsonObject  *obj,
+             const gchar *name)
+{
+  JsonNode *node = obj != NULL ? json_object_get_member (obj, name) : NULL;
+  return node != NULL && JSON_NODE_HOLDS_VALUE (node) &&
+         json_node_get_value_type (node) == G_TYPE_BOOLEAN &&
+         json_node_get_boolean (node);
+}
+
 const gchar *
 sse_data (const gchar *line)
 {
@@ -2073,6 +2083,42 @@ new_user_message (const gchar *text)
   return g_steal_pointer (&msg);
 }
 
+/* Cache the per-minute latest_reminder token count to avoid allocating a
+   GDateTime and formatted string on every keystroke. */
+static gint64
+estimate_latest_reminder_tokens (void)
+{
+  static gint64 cached_minute = G_MININT64;
+  static gboolean cached_zh = FALSE;
+  static gint64 cached_tokens = 0;
+
+  const gchar *language = g_getenv ("LANGUAGE");
+  gboolean zh = g_strcmp0 (language, "zh_CN") == 0;
+  gint64 minute = g_get_real_time () / (60 * G_USEC_PER_SEC);
+  if (minute != cached_minute || zh != cached_zh)
+    {
+      g_autoptr (GDateTime) now = g_date_time_new_now_local ();
+      g_autofree gchar *reminder = format_latest_reminder (now, language);
+      cached_minute = minute;
+      cached_zh = zh;
+      cached_tokens = estimate_text (reminder);
+    }
+  return cached_tokens;
+}
+
+static gint64
+estimate_draft_tokens (const gchar *text,
+                       GPtrArray   *images)
+{
+  gint64 count = 4 + estimate_text (text);
+  if (images != NULL)
+    count += 1024 * (gint64) images->len;
+  const Model *model = model_lookup (app->model);
+  if (app->latest_reminder && model != NULL && model->url == NULL)
+    count += 4 + estimate_latest_reminder_tokens ();
+  return count;
+}
+
 /* Estimate the next request with the current draft, but not an empty draft. */
 ContextUsage
 context_usage (gboolean use_cache)
@@ -2090,9 +2136,7 @@ context_usage (gboolean use_cache)
   while (g_ascii_isspace (*p))
     p++;
   GPtrArray *images = *current_images ();
-  g_autoptr (Message) extra = NULL;
-  if (*p || images != NULL)
-    extra = new_user_message (*p ? draft : "");
+  gboolean has_draft = *p || images != NULL;
 
   gboolean web_tools = web_tools_supported ();
   ContextCache *cache = &app->context_cache;
@@ -2133,8 +2177,8 @@ context_usage (gboolean use_cache)
     }
 
   gint64 total = base_tokens;
-  if (extra != NULL)
-    total += estimate_message_tokens (extra, TRUE);
+  if (has_draft)
+    total += estimate_draft_tokens (*p ? draft : "", images);
   usage.estimate = calibrated_prompt (total > 0 ? total + 3 : 0);
   return usage;
 }
@@ -2170,16 +2214,6 @@ draw_context_ring (GtkDrawingArea *area,
     }
 }
 
-/* Return an owned compact token count, using K for thousands. */
-gchar *
-format_token_count (guint64 count)
-{
-  if (count < 1000)
-    return g_strdup_printf ("%" G_GUINT64_FORMAT, count);
-  guint64 thousands = count / 1000 + (count % 1000 >= 500);
-  return g_strdup_printf ("%" G_GUINT64_FORMAT "K", thousands);
-}
-
 guint
 manual_compression_boundary (void)
 {
@@ -2206,25 +2240,15 @@ update_context_display (gboolean use_cache)
   const gchar *state = app->context_fraction >= 1     ? "danger"
                        : app->context_fraction >= 0.8 ? "warning"
                                                       : NULL;
-  GtkWidget *indicators[] = { app->context_ring, app->context_progress };
-  for (guint i = 0; i < G_N_ELEMENTS (indicators); i++)
-    {
-      gtk_widget_remove_css_class (indicators[i], "warning");
-      gtk_widget_remove_css_class (indicators[i], "danger");
-      if (state != NULL)
-        gtk_widget_add_css_class (indicators[i], state);
-    }
+  gtk_widget_remove_css_class (app->context_ring, "warning");
+  gtk_widget_remove_css_class (app->context_ring, "danger");
+  if (state != NULL)
+    gtk_widget_add_css_class (app->context_ring, state);
   gtk_widget_queue_draw (app->context_ring);
-  gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (app->context_progress),
-                                 MIN (app->context_fraction, 1));
+
   guint64 percentage = (guint64) (app->context_fraction * 100 + 0.5);
   g_autofree gchar *percent = g_strdup_printf ("%" G_GUINT64_FORMAT "%%",
                                                percentage);
-  g_autofree gchar *used_short = format_token_count (usage.estimate);
-  g_autofree gchar *limit_short = format_token_count (threshold);
-  g_autofree gchar *heading = g_strdup_printf ("%s/%s (%s)", used_short,
-                                               limit_short, percent);
-  gtk_label_set_text (GTK_LABEL (app->context_percent), heading);
   g_autofree gchar *estimated = g_strdup_printf ("%" G_GINT64_FORMAT,
                                                  usage.estimate);
   g_autofree gchar *tokens = g_strdup_printf (
@@ -2237,6 +2261,27 @@ update_context_display (gboolean use_cache)
   gtk_accessible_update_property (GTK_ACCESSIBLE (app->context_menu),
                                   GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
                                   description, -1);
+
+  GtkPopover *popover =
+      app->context_menu != NULL
+          ? gtk_menu_button_get_popover (GTK_MENU_BUTTON (app->context_menu))
+          : NULL;
+  gboolean popover_open = popover != NULL &&
+                          gtk_widget_get_visible (GTK_WIDGET (popover));
+  if (use_cache && !popover_open)
+    return;
+
+  gtk_widget_remove_css_class (app->context_progress, "warning");
+  gtk_widget_remove_css_class (app->context_progress, "danger");
+  if (state != NULL)
+    gtk_widget_add_css_class (app->context_progress, state);
+  gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (app->context_progress),
+                                 MIN (app->context_fraction, 1));
+  g_autofree gchar *used_short = format_tokens_compact (usage.estimate);
+  g_autofree gchar *limit_short = format_tokens_compact (threshold);
+  g_autofree gchar *heading = g_strdup_printf ("%s/%s (%s)", used_short,
+                                               limit_short, percent);
+  gtk_label_set_text (GTK_LABEL (app->context_percent), heading);
 
   const gchar *prompt = app->chat->system_prompt;
   const gchar *mode = prompt == NULL ? _ ("Inherit default")

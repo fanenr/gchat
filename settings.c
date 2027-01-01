@@ -884,7 +884,8 @@ proxy_clicked (GtkButton *button,
           return;
         }
       g_set_object (&app->session, session);
-      md_set_proxy_resolver (soup_session_get_proxy_resolver (session));
+      md_set_proxy_resolver (soup_session_get_proxy_resolver (session),
+                             proxy_uses_system_mode (mode));
       settings->saved_mode = selected;
       settings->saved_invalid = FALSE;
       if (selected == 2)

@@ -7,6 +7,7 @@
 #include "md.h"
 
 #include <gtksourceview/gtksource.h>
+#include <libsoup/soup.h>
 #include <md4c.h>
 
 #define QUOTE_INDENT 14
@@ -16,9 +17,11 @@
 typedef struct
 {
   GWeakRef         widget;
-  GProxyResolver  *resolver;
   gchar           *url;
   GCancellable    *cancel;
+  SoupMessage     *message;
+  GByteArray      *buffer;
+  GBytes          *bytes;
   guint            timeout;
   gint             max_width;
   gint             max_height;
@@ -97,6 +100,7 @@ typedef struct
 
   gboolean        in_code;
   gboolean        in_cell;
+  gboolean        cell_link_open;
   GString        *cell;
   GString        *image_alt;
   gchar          *image_src;

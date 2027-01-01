@@ -964,6 +964,22 @@ context_payload (void)
   g_assert_cmpstr (covered_fork->summary, ==, "Saved facts");
   g_assert_cmpuint (covered_fork->summary_position, ==, 2);
 
+  g_free (app->chat->draft);
+  app->chat->draft = g_strdup ("draft with reminder and image");
+  app->chat->draft_images = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (app->chat->draft_images, g_uuid_string_random ());
+  app->latest_reminder = TRUE;
+  g_autoptr (Message) draft_msg = new_user_message (app->chat->draft);
+  ContextUsage measured = context_usage (FALSE);
+  gint64 expected_est = estimate_prompt (
+      context_prefix (app->chat, app->chat->messages->len),
+      app->chat->messages->len, draft_msg);
+  g_assert_cmpint (measured.estimate, ==, expected_est);
+  app->latest_reminder = FALSE;
+  g_clear_pointer (&app->chat->draft_images, g_ptr_array_unref);
+  g_free (app->chat->draft);
+  app->chat->draft = g_strdup ("");
+
   app->chat->edit_from = 0;
   g_assert_false (commit_turn (extra, (ContextPrefix){ 0 }));
   g_assert_cmpuint (app->chat->messages->len, ==, 4);

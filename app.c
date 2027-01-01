@@ -15,7 +15,7 @@
 #ifdef GDK_WINDOWING_MACOS
 #include <gdk/macos/gdkmacos.h>
 #endif
-#ifdef GCHAT_APPIMAGE
+#if defined (GCHAT_APPIMAGE) || defined (__APPLE__)
 #include <gtksourceview/gtksource.h>
 #endif
 #include <unistd.h>
@@ -528,6 +528,16 @@ release_object_idle (gpointer data)
   return G_SOURCE_REMOVE;
 }
 
+/* Keep popover alive until gtk_popover_popdown() finishes cascade_popdown()
+   after emitting "closed". */
+void
+unparent_popover_later (GtkPopover *popover)
+{
+  g_idle_add_full (G_PRIORITY_HIGH_IDLE, release_object_idle,
+                   g_object_ref (popover), NULL);
+  gtk_widget_unparent (GTK_WIDGET (popover));
+}
+
 static void
 close_row_menu (GtkPopover *popover,
                 gpointer    data G_GNUC_UNUSED)
@@ -537,11 +547,7 @@ close_row_menu (GtkPopover *popover,
     {
       gtk_widget_remove_css_class (row, "has-open-popup");
       g_object_set_data (G_OBJECT (row), "context-menu", NULL);
-      /* Keep popover alive until gtk_popover_popdown() finishes
-         cascade_popdown() after emitting "closed". */
-      g_idle_add_full (G_PRIORITY_HIGH_IDLE, release_object_idle,
-                       g_object_ref (popover), NULL);
-      gtk_widget_unparent (GTK_WIDGET (popover));
+      unparent_popover_later (popover);
       if (app != NULL && !app->preparing_close && !app->closing &&
           app->sidebar_search.pending && !sidebar_interaction_active ())
         {
@@ -2207,8 +2213,18 @@ on_input_changed (GtkTextBuffer *buffer,
   g_free (*draft);
   *draft = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
   app->chat->dirty = TRUE;
-  g_clear_handle_id (&app->draft_save_source, g_source_remove);
-  app->draft_save_source = g_timeout_add (750, save_drafts, NULL);
+  if (app->draft_save_source == 0)
+    {
+      app->draft_save_source = g_timeout_add (750, save_drafts, NULL);
+    }
+  else
+    {
+      GSource *source =
+          g_main_context_find_source_by_id (NULL, app->draft_save_source);
+      g_source_set_ready_time (source,
+                               g_get_monotonic_time () +
+                                   750 * G_TIME_SPAN_MILLISECOND);
+    }
   refresh_input (TRUE);
 }
 
@@ -2784,7 +2800,9 @@ activate (GtkApplication *gtk_app,
       return;
     }
 
-#ifdef GCHAT_APPIMAGE
+#if defined (GCHAT_APPIMAGE) || defined (__APPLE__)
+  /* Initialize GtkSourceView before rebinding bundled locale domains so its
+     internal bindtextdomain() call does not overwrite the bundle path later. */
   gtk_source_init ();
 #endif
   i18n_bind_bundle_domains ();
@@ -2810,7 +2828,7 @@ activate (GtkApplication *gtk_app,
   gtk_window_present (GTK_WINDOW (app->window));
   fit_input_height ();
 
-  if (app->api_key == NULL && model_count () == 2)
+  if (app->api_key == NULL && (app->models == NULL || app->models->len == 0))
     prompt_api_key ();
   schedule_update_check ();
 }
@@ -2907,7 +2925,8 @@ gchat_main (int     argc,
   g_autofree gchar *mode = config_get ("proxy_mode");
   g_autofree gchar *url = config_get ("proxy_url");
   app->session = proxy_session_new (mode, url);
-  md_set_proxy_resolver (soup_session_get_proxy_resolver (app->session));
+  md_set_proxy_resolver (soup_session_get_proxy_resolver (app->session),
+                         proxy_uses_system_mode (mode));
 
   /* Prevent GTK initialization from resetting the locale prepared by
      i18n_init(). */
@@ -2937,7 +2956,7 @@ app_clear (void)
       g_clear_object (&app->window);
     }
   g_clear_object (&app->session);
-  md_set_proxy_resolver (NULL);
+  md_set_proxy_resolver (NULL, FALSE);
   request_clear ();
   g_clear_object (&app->image_cancel);
   update_clear ();

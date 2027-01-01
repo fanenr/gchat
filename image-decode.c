@@ -10,6 +10,46 @@
 
 #include <string.h>
 
+const gchar *
+image_sniff_format (const guint8  *data,
+                    gsize          length,
+                    const gchar  **mime_out,
+                    const gchar  **ext_out)
+{
+  const gchar *format = NULL, *mime = NULL, *ext = NULL;
+  if (length >= 8 && memcmp (data, "\x89PNG\r\n\x1a\n", 8) == 0)
+    {
+      format = "png";
+      mime = "image/png";
+      ext = "png";
+    }
+  else if (length >= 3 && memcmp (data, "\xff\xd8\xff", 3) == 0)
+    {
+      format = "jpeg";
+      mime = "image/jpeg";
+      ext = "jpg";
+    }
+  else if (length >= 6 && (memcmp (data, "GIF87a", 6) == 0 ||
+                           memcmp (data, "GIF89a", 6) == 0))
+    {
+      format = "gif";
+      mime = "image/gif";
+      ext = "gif";
+    }
+  else if (length >= 12 && memcmp (data, "RIFF", 4) == 0 &&
+           memcmp (data + 8, "WEBP", 4) == 0)
+    {
+      format = "webp";
+      mime = "image/webp";
+      ext = "webp";
+    }
+  if (mime_out != NULL)
+    *mime_out = mime;
+  if (ext_out != NULL)
+    *ext_out = ext;
+  return format;
+}
+
 GBytes *
 image_read_stream (GInputStream  *stream,
                    GCancellable  *cancel,
@@ -122,29 +162,8 @@ decode_image_scaled (GBytes       *bytes,
                            _ ("Image exceeds the 8 MiB limit"));
       return NULL;
     }
-  const gchar *expected = NULL, *type = NULL;
-  if (length >= 8 && memcmp (data, "\x89PNG\r\n\x1a\n", 8) == 0)
-    {
-      expected = "png";
-      type = "image/png";
-    }
-  else if (length >= 3 && memcmp (data, "\xff\xd8\xff", 3) == 0)
-    {
-      expected = "jpeg";
-      type = "image/jpeg";
-    }
-  else if (length >= 6 && (memcmp (data, "GIF87a", 6) == 0 ||
-                           memcmp (data, "GIF89a", 6) == 0))
-    {
-      expected = "gif";
-      type = "image/gif";
-    }
-  else if (length >= 12 && memcmp (data, "RIFF", 4) == 0 &&
-           memcmp (data + 8, "WEBP", 4) == 0)
-    {
-      expected = "webp";
-      type = "image/webp";
-    }
+  const gchar *type = NULL;
+  const gchar *expected = image_sniff_format (data, length, &type, NULL);
   if (expected == NULL || !image_format_available (expected))
     {
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,

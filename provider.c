@@ -206,15 +206,6 @@ model_free (gpointer data)
   g_free (model);
 }
 
-static gboolean
-flag (JsonObject  *obj,
-      const gchar *name)
-{
-  JsonNode *node = json_object_get_member (obj, name);
-  return node != NULL && json_node_get_value_type (node) == G_TYPE_BOOLEAN &&
-         json_node_get_boolean (node);
-}
-
 /* Only the qualified ID and label are allocated. The catalog owns all
    other strings for the lifetime of the model list. */
 static void
@@ -253,8 +244,8 @@ load_provider (JsonObject *obj)
         model->alias = alias;
       model->name = g_strdup_printf ("%s / %s", name, model_label (model));
       model->key = key;
-      model->include_usage = flag (obj, "include_usage");
-      model->vision = flag (item, "vision");
+      model->include_usage = member_bool (obj, "include_usage");
+      model->vision = member_bool (item, "vision");
       model->efforts = parse_efforts (member_array (item, "reasoning_efforts"));
       JsonNode *limit = json_object_get_member (item, "context");
       if (limit != NULL && json_node_get_value_type (limit) == G_TYPE_INT64)

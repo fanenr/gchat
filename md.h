@@ -13,8 +13,11 @@ typedef void (*MdImageCallback) (GtkWidget  *widget,
 /* Apply the remote image policy to subsequently rendered Markdown. */
 void       md_set_auto_load_images       (gboolean         enabled);
 gboolean   md_get_auto_load_images       (void);
-/* Retain the resolver for future image requests. NULL means direct. */
-void       md_set_proxy_resolver         (GProxyResolver  *resolver);
+/* Retain the resolver for future image requests. NULL means direct. When
+   fresh_connections is TRUE, avoid pooling so system proxy/PAC changes
+   take effect immediately. */
+void       md_set_proxy_resolver         (GProxyResolver  *resolver,
+                                          gboolean         fresh_connections);
 
 /* Return TRUE when url is an HTTPS URL without userinfo. */
 gboolean   md_image_url_allowed          (const gchar     *url);
@@ -30,6 +33,9 @@ void       md_load_image_full_into       (GtkWidget       *widget,
                                           const gchar     *url,
                                           MdImageCallback  callback);
 
+/* Cancel any pending remote image load bound to widget. */
+void       md_cancel_image_load          (GtkWidget       *widget);
+
 /* Return a floating container for a remote image loaded on demand or
    automatically according to md_set_auto_load_images (). */
 GtkWidget *md_image_widget               (const gchar     *url,
@@ -41,6 +47,18 @@ void       md_watch_text_height          (GtkTextView *view);
 
 /* Select the full paragraph (logical line) on triple-click in view. */
 void       md_attach_paragraph_selection (GtkTextView *view);
+
+/* Return pixels-below-lines for line_start, honoring Markdown gap tags. */
+int        md_line_below_gap             (GtkTextView       *view,
+                                          const GtkTextIter *line_start);
+
+/* Scroll viewport when pointer_y leaves its vertical bounds during drag
+   selection, clamping to target (plus a small margin) when non-NULL.
+   Return the applied adjustment delta, or 0 if no scroll occurred. */
+double     md_viewport_scroll_edge       (GtkWidget *target,
+                                          GtkWidget *viewport,
+                                          double     pointer_y,
+                                          double     distance);
 
 /* Render Markdown into box: the body goes into one read-only text
    view, while code blocks and tables become separate widgets. */

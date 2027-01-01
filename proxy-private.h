@@ -10,14 +10,15 @@
 #include <libsoup/soup.h>
 
 /* Return a normalized owned URI, or NULL for invalid manual settings. */
-gchar       *proxy_uri         (const gchar *scheme,
-                                const gchar *host,
-                                gint         port);
-gchar       *proxy_parse       (const gchar *url);
+gchar       *proxy_uri              (const gchar *scheme,
+                                     const gchar *host,
+                                     gint         port);
+gchar       *proxy_parse            (const gchar *url);
+gboolean     proxy_uses_system_mode (const gchar *mode);
 
 /* Return an owned session. Invalid manual settings block network access. */
-SoupSession *proxy_session_new (const gchar *mode,
-                                const gchar *url);
+SoupSession *proxy_session_new      (const gchar *mode,
+                                     const gchar *url);
 
 #ifdef __APPLE__
 /* Borrow config and return an owned, NULL-terminated list of routes. */

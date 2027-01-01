@@ -295,6 +295,12 @@ route_resolver_class_init (RouteResolverClass *klass G_GNUC_UNUSED)
 {
 }
 
+gboolean
+proxy_uses_system_mode (const gchar *mode)
+{
+  return mode == NULL || g_str_equal (mode, "system");
+}
+
 /* A pooled connection would bypass changes to the system proxy or PAC. */
 static void
 fresh_connection (SoupSession *session G_GNUC_UNUSED,
@@ -310,7 +316,7 @@ proxy_session_new (const gchar *mode,
 {
   SoupSession *session = soup_session_new_with_options (
       "user-agent", "gchat/" GCHAT_VERSION, NULL);
-  gboolean system = mode == NULL || g_str_equal (mode, "system");
+  gboolean system = proxy_uses_system_mode (mode);
   if (system)
     {
       g_signal_connect (session, "request-queued",

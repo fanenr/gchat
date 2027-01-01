@@ -10,7 +10,6 @@
 #include "image-private.h"
 
 #include <adwaita.h>
-#include <libsoup/soup.h>
 #include <math.h>
 
 /* ---------- code rendering ---------- */
@@ -773,11 +772,28 @@ md_code_card (const gchar *lang,
 /* ---------- remote images ---------- */
 
 static GProxyResolver *image_resolver;
+static SoupSession *image_session;
+static gboolean image_fresh_connections;
 
 void
-md_set_proxy_resolver (GProxyResolver *resolver)
+md_set_proxy_resolver (GProxyResolver *resolver,
+                       gboolean        fresh_connections)
 {
   g_set_object (&image_resolver, resolver);
+  image_fresh_connections = fresh_connections;
+  g_clear_object (&image_session);
+}
+
+static SoupSession *
+ensure_image_session (void)
+{
+  if (image_session == NULL)
+    {
+      image_session = soup_session_new_with_options (
+          "user-agent", "gchat/" GCHAT_VERSION, NULL);
+      soup_session_set_proxy_resolver (image_session, image_resolver);
+    }
+  return image_session;
 }
 
 static void
@@ -787,8 +803,10 @@ image_request_free (gpointer data)
   g_clear_handle_id (&request->timeout, g_source_remove);
   g_weak_ref_clear (&request->widget);
   g_free (request->url);
-  g_clear_object (&request->resolver);
   g_clear_object (&request->cancel);
+  g_clear_object (&request->message);
+  g_clear_pointer (&request->buffer, g_byte_array_unref);
+  g_clear_pointer (&request->bytes, g_bytes_unref);
   g_free (request);
 }
 
@@ -811,36 +829,6 @@ md_image_url_allowed (const gchar *url)
          g_uri_get_userinfo (uri) == NULL;
 }
 
-/* Remote images use a separate session without API credentials. */
-static GdkPixbuf *
-load_remote_image (ImageRequest *request,
-                   GCancellable *cancel)
-{
-  g_autoptr (SoupSession) session = soup_session_new ();
-  g_autoptr (SoupMessage) message =
-      soup_message_new (SOUP_METHOD_GET, request->url);
-  if (message == NULL)
-    return NULL;
-  soup_session_set_proxy_resolver (session, request->resolver);
-  soup_session_set_timeout (session, 15);
-  soup_message_set_flags (message, SOUP_MESSAGE_NO_REDIRECT |
-                                       SOUP_MESSAGE_DO_NOT_USE_AUTH_CACHE);
-  g_autoptr (GInputStream) stream =
-      soup_session_send (session, message, cancel, NULL);
-  if (stream == NULL ||
-      !SOUP_STATUS_IS_SUCCESSFUL (soup_message_get_status (message)) ||
-      soup_message_headers_get_content_length (
-          soup_message_get_response_headers (message)) > IMAGE_MAX_SIZE)
-    {
-      return NULL;
-    }
-  g_autoptr (GBytes) bytes = image_read_stream (stream, cancel, NULL);
-  if (bytes == NULL)
-    return NULL;
-  return decode_image_scaled (bytes, IMAGE_REMOTE, request->max_width,
-                              request->max_height, NULL, NULL, NULL);
-}
-
 static MdImageLoader image_loader;
 
 void
@@ -850,17 +838,24 @@ md_set_image_loader (MdImageLoader loader)
 }
 
 static void
-image_load_thread (GTask        *task,
-                   gpointer      source G_GNUC_UNUSED,
-                   gpointer      task_data,
-                   GCancellable *cancel)
+image_decode_thread (GTask        *task,
+                     gpointer      source G_GNUC_UNUSED,
+                     gpointer      task_data,
+                     GCancellable *cancel)
 {
   ImageRequest *request = task_data;
   MdImageLoader loader = g_atomic_pointer_get (&image_loader);
-  GdkPixbuf *pixbuf =
-      loader != NULL
-          ? loader (request->url, cancel)
-          : load_remote_image (request, cancel);
+  GdkPixbuf *pixbuf = NULL;
+  if (loader != NULL)
+    {
+      pixbuf = loader (request->url, cancel);
+    }
+  else if (request->bytes != NULL && !g_cancellable_is_cancelled (cancel))
+    {
+      pixbuf = decode_image_scaled (request->bytes, IMAGE_REMOTE,
+                                    request->max_width, request->max_height,
+                                    NULL, NULL, NULL);
+    }
   g_task_return_pointer (task, pixbuf, g_object_unref);
 }
 
@@ -898,14 +893,10 @@ on_remote_picture_menu (GtkGestureClick *gesture G_GNUC_UNUSED,
 }
 
 static void
-image_loaded (GObject      *source G_GNUC_UNUSED,
-              GAsyncResult *result,
-              gpointer      data G_GNUC_UNUSED)
+image_finish_request (ImageRequest *request,
+                      GdkPixbuf    *pixbuf)
 {
-  GTask *task = G_TASK (result);
-  ImageRequest *request = g_task_get_task_data (task);
   g_clear_handle_id (&request->timeout, g_source_remove);
-  g_autoptr (GdkPixbuf) pixbuf = g_task_propagate_pointer (task, NULL);
   g_autoptr (GtkWidget) box = g_weak_ref_get (&request->widget);
   /* Ignore superseded requests, but let the active request handle timeout. */
   if (box == NULL ||
@@ -960,6 +951,98 @@ image_loaded (GObject      *source G_GNUC_UNUSED,
 }
 
 static void
+image_loaded (GObject      *source G_GNUC_UNUSED,
+              GAsyncResult *result,
+              gpointer      data G_GNUC_UNUSED)
+{
+  GTask *task = G_TASK (result);
+  ImageRequest *request = g_task_get_task_data (task);
+  g_autoptr (GdkPixbuf) pixbuf = g_task_propagate_pointer (task, NULL);
+  image_finish_request (request, pixbuf);
+}
+
+/* Consume request and decode its downloaded bytes on a worker thread. */
+static void
+image_start_decode (ImageRequest *request)
+{
+  g_autoptr (GTask) task =
+      g_task_new (NULL, request->cancel, image_loaded, NULL);
+  g_task_set_task_data (task, request, image_request_free);
+  g_task_run_in_thread (task, image_decode_thread);
+}
+
+static void image_read_chunk (ImageRequest *request,
+                              GInputStream *stream);
+
+static void
+image_read_chunk_cb (GObject      *source,
+                     GAsyncResult *result,
+                     gpointer      data)
+{
+  ImageRequest *request = data;
+  GInputStream *stream = G_INPUT_STREAM (source);
+  g_autoptr (GBytes) chunk =
+      g_input_stream_read_bytes_finish (stream, result, NULL);
+  if (chunk == NULL)
+    {
+      image_finish_request (request, NULL);
+      image_request_free (request);
+      return;
+    }
+  gsize len = 0;
+  const guint8 *bytes = g_bytes_get_data (chunk, &len);
+  if (len == 0)
+    {
+      request->bytes =
+          g_byte_array_free_to_bytes (g_steal_pointer (&request->buffer));
+      g_clear_object (&request->message);
+      image_start_decode (request);
+      return;
+    }
+  if (len > IMAGE_MAX_SIZE - request->buffer->len)
+    {
+      image_finish_request (request, NULL);
+      image_request_free (request);
+      return;
+    }
+  g_byte_array_append (request->buffer, bytes, (guint) len);
+  image_read_chunk (request, stream);
+}
+
+static void
+image_read_chunk (ImageRequest *request,
+                  GInputStream *stream)
+{
+  gsize remaining = IMAGE_MAX_SIZE - request->buffer->len;
+  gsize want = remaining >= 16384 ? 16384 : remaining + 1;
+  g_input_stream_read_bytes_async (stream, want, G_PRIORITY_DEFAULT,
+                                   request->cancel, image_read_chunk_cb,
+                                   request);
+}
+
+static void
+image_response_cb (GObject      *source,
+                   GAsyncResult *result,
+                   gpointer      data)
+{
+  ImageRequest *request = data;
+  g_autoptr (GInputStream) stream =
+      soup_session_send_finish (SOUP_SESSION (source), result, NULL);
+  if (stream == NULL ||
+      !SOUP_STATUS_IS_SUCCESSFUL (soup_message_get_status (request->message)) ||
+      soup_message_headers_get_content_length (
+          soup_message_get_response_headers (request->message)) >
+          IMAGE_MAX_SIZE)
+    {
+      image_finish_request (request, NULL);
+      image_request_free (request);
+      return;
+    }
+  request->buffer = g_byte_array_new ();
+  image_read_chunk (request, stream);
+}
+
+static void
 start_remote_image (GtkWidget       *widget,
                     const gchar     *url,
                     gint             max_width,
@@ -970,7 +1053,6 @@ start_remote_image (GtkWidget       *widget,
   ImageRequest *request = g_new0 (ImageRequest, 1);
   g_weak_ref_init (&request->widget, widget);
   request->url = g_strdup (url);
-  g_set_object (&request->resolver, image_resolver);
   request->cancel = g_object_ref (cancel);
   request->timeout = g_timeout_add_seconds (20, md_image_timed_out, request);
   request->max_width = max_width;
@@ -978,9 +1060,27 @@ start_remote_image (GtkWidget       *widget,
   request->callback = callback;
   g_object_set_data_full (G_OBJECT (widget), "image-cancel", cancel,
                           image_cancel);
-  g_autoptr (GTask) task = g_task_new (NULL, cancel, image_loaded, NULL);
-  g_task_set_task_data (task, request, image_request_free);
-  g_task_run_in_thread (task, image_load_thread);
+  if (g_atomic_pointer_get (&image_loader) != NULL)
+    {
+      image_start_decode (request);
+      return;
+    }
+  /* Remote images share an unauthenticated session without API credentials. */
+  request->message = soup_message_new (SOUP_METHOD_GET, url);
+  if (request->message == NULL)
+    {
+      image_finish_request (request, NULL);
+      image_request_free (request);
+      return;
+    }
+  SoupMessageFlags flags = SOUP_MESSAGE_NO_REDIRECT |
+                           SOUP_MESSAGE_DO_NOT_USE_AUTH_CACHE;
+  if (image_fresh_connections)
+    flags |= SOUP_MESSAGE_NEW_CONNECTION;
+  soup_message_set_flags (request->message, flags);
+  soup_session_send_async (ensure_image_session (), request->message,
+                           G_PRIORITY_DEFAULT, cancel, image_response_cb,
+                           request);
 }
 
 void
@@ -998,6 +1098,13 @@ md_load_image_full_into (GtkWidget       *widget,
 {
   start_remote_image (widget, url, IMAGE_VIEWER_MAX_SIDE,
                       IMAGE_VIEWER_MAX_SIDE, callback);
+}
+
+void
+md_cancel_image_load (GtkWidget *widget)
+{
+  if (widget != NULL)
+    g_object_set_data (G_OBJECT (widget), "image-cancel", NULL);
 }
 
 void
@@ -1109,9 +1216,13 @@ md_cell_set_markup (GtkLabel    *label,
                     const gchar *markup,
                     gboolean     header)
 {
+  if (!header)
+    {
+      gtk_label_set_markup (label, markup);
+      return;
+    }
   g_autofree gchar *text =
-      header ? g_strdup_printf ("<span weight=\"medium\">%s</span>", markup)
-             : g_strdup (markup);
+      g_strdup_printf ("<span weight=\"medium\">%s</span>", markup);
   gtk_label_set_markup (label, text);
 }
 

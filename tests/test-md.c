@@ -575,6 +575,29 @@ image_pixel_limit (void)
   g_assert_false (image_dimensions_valid (IMAGE_ATTACHMENT, 4001, 4000));
   g_assert_true (image_dimensions_valid (IMAGE_REMOTE, 8193, 1));
   g_assert_false (image_dimensions_valid (IMAGE_ATTACHMENT, 8193, 1));
+
+  const gchar *mime = NULL, *ext = NULL;
+  g_assert_cmpstr (
+      image_sniff_format ((const guint8 *) "\x89PNG\r\n\x1a\n", 8, &mime, &ext),
+      ==, "png");
+  g_assert_cmpstr (mime, ==, "image/png");
+  g_assert_cmpstr (ext, ==, "png");
+  g_assert_cmpstr (
+      image_sniff_format ((const guint8 *) "\xff\xd8\xff", 3, &mime, &ext), ==,
+      "jpeg");
+  g_assert_cmpstr (ext, ==, "jpg");
+  g_assert_cmpstr (
+      image_sniff_format ((const guint8 *) "GIF89a", 6, &mime, &ext), ==,
+      "gif");
+  g_assert_cmpstr (ext, ==, "gif");
+  g_assert_cmpstr (
+      image_sniff_format ((const guint8 *) "RIFF\0\0\0\0WEBP", 12, &mime, &ext),
+      ==, "webp");
+  g_assert_cmpstr (ext, ==, "webp");
+  g_assert_null (image_sniff_format ((const guint8 *) "RIFF\0\0\0\0", 8, &mime,
+                                     &ext));
+  g_assert_null (mime);
+  g_assert_null (ext);
 }
 
 static void
@@ -661,6 +684,13 @@ image_cancel_on_destroy (void)
   md_start_image_request (widget, "http://127.0.0.1:1/image.png");
   GCancellable *cancel = g_object_ref (
       g_object_get_data (G_OBJECT (widget), "image-cancel"));
+  md_cancel_image_load (widget);
+  g_assert_true (g_cancellable_is_cancelled (cancel));
+  g_assert_null (g_object_get_data (G_OBJECT (widget), "image-cancel"));
+  g_object_unref (cancel);
+
+  md_start_image_request (widget, "http://127.0.0.1:1/image.png");
+  cancel = g_object_ref (g_object_get_data (G_OBJECT (widget), "image-cancel"));
   g_object_unref (widget);
   g_assert_true (g_cancellable_is_cancelled (cancel));
   g_object_unref (cancel);
@@ -1453,6 +1483,91 @@ text_height_resize_settles (void)
   g_assert_null (g_object_get_data (G_OBJECT (view), "md-resize-pending"));
 }
 
+static GtkTextTag *
+find_item_tag (GtkTextIter *iter)
+{
+  GtkTextTag *found = NULL;
+  g_autoptr (GSList) tags = gtk_text_iter_get_tags (iter);
+  for (GSList *l = tags; l != NULL; l = l->next)
+    {
+      g_autofree gchar *name = NULL;
+      g_object_get (l->data, "name", &name, NULL);
+      if (name != NULL && g_str_has_prefix (name, "item"))
+        found = l->data;
+    }
+  return found;
+}
+
+static void
+refresh_fonts_tags (void)
+{
+  static const gchar *sample =
+      "1. outer\n\n"
+      "   > quoted inside list\n\n"
+      "   ```c\n"
+      "   int x;\n"
+      "   ```\n\n"
+      "   continuation after code\n";
+
+  g_autoptr (GtkWidget) box =
+      g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  md_render (GTK_BOX (box), sample);
+
+  GtkWidget *first_view = gtk_widget_get_first_child (box);
+  GtkTextBuffer *buf0 = gtk_text_view_get_buffer (GTK_TEXT_VIEW (first_view));
+  GtkTextIter line0;
+  gtk_text_buffer_get_start_iter (buf0, &line0);
+  GtkTextTag *old_item = find_item_tag (&line0);
+  g_assert_nonnull (old_item);
+  int old_margin = 0;
+  g_object_get (old_item, "left-margin", &old_margin, NULL);
+
+  g_autoptr (PangoFontDescription) large =
+      pango_font_description_from_string ("Sans 24");
+  for (GtkWidget *child = first_view; child != NULL;
+       child = gtk_widget_get_next_sibling (child))
+    {
+      if (GTK_IS_TEXT_VIEW (child))
+        {
+          pango_context_set_font_description (
+              gtk_widget_get_pango_context (child), large);
+        }
+    }
+  md_refresh_fonts (GTK_BOX (box));
+
+  /* The refreshed line gets a new tag; the original tag stays unmodified. */
+  gtk_text_buffer_get_start_iter (buf0, &line0);
+  GtkTextTag *new_item = find_item_tag (&line0);
+  g_assert_nonnull (new_item);
+  g_assert_true (new_item != old_item);
+  int preserved = 0, new_margin = 0;
+  g_object_get (old_item, "left-margin", &preserved, NULL);
+  g_object_get (new_item, "left-margin", &new_margin, NULL);
+  g_assert_cmpint (preserved, ==, old_margin);
+  g_assert_cmpint (new_margin, >, old_margin);
+
+  /* A list-nested quote updates its base to the refreshed item margin. */
+  GtkTextIter quote_line = line0;
+  g_assert_true (gtk_text_iter_forward_line (&quote_line));
+  int qdepth = 0, qbase = 0;
+  md_line_quote_info (&quote_line, &qdepth, &qbase);
+  g_assert_cmpint (qdepth, ==, 1);
+  g_assert_cmpint (qbase, ==, new_margin);
+
+  /* Continuation text after the code card tracks the updated item margin. */
+  GtkWidget *after_code =
+      gtk_widget_get_next_sibling (gtk_widget_get_next_sibling (first_view));
+  g_assert_true (GTK_IS_TEXT_VIEW (after_code));
+  GtkTextIter cont;
+  gtk_text_buffer_get_start_iter (
+      gtk_text_view_get_buffer (GTK_TEXT_VIEW (after_code)), &cont);
+  GtkTextTag *cont_item = find_item_tag (&cont);
+  g_assert_nonnull (cont_item);
+  int cont_margin = 0;
+  g_object_get (cont_item, "left-margin", &cont_margin, NULL);
+  g_assert_cmpint (cont_margin, ==, new_margin);
+}
+
 int
 main (int    argc,
       char **argv)
@@ -1630,5 +1745,6 @@ main (int    argc,
   g_test_add_func ("/markdown/stream/edge-cases", stream_edge_cases);
   g_test_add_func ("/markdown/text-height-resize-settles",
                    text_height_resize_settles);
+  g_test_add_func ("/markdown/refresh-fonts-tags", refresh_fonts_tags);
   return g_test_run ();
 }
