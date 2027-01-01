@@ -21,6 +21,13 @@
        密钥。DeepSeek 可能会对 API 用量收费。</p>
   </description>
   <launchable type="desktop-id">io.github.fanenr.gchat.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A conversation with a highlighted Python example</caption>
+      <caption xml:lang="zh-CN">包含 Python 代码高亮的会话</caption>
+      <image type="source" width="940" height="800">https://raw.githubusercontent.com/fanenr/gchat/master/assets/screenshots/chat-window.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1" />
   <url type="homepage">https://github.com/fanenr/gchat</url>
   <url type="bugtracker">https://github.com/fanenr/gchat/issues</url>
