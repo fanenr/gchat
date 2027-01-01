@@ -2489,6 +2489,8 @@ on_delete_message (GtkButton *button G_GNUC_UNUSED,
   invalidate_retry ();
   reset_token_estimate (app->chat);
   g_ptr_array_remove_index (app->chat->messages, index);
+  if (index < app->chat->extension_start)
+    app->chat->extension_start--;
   chat_dirty_messages (app->chat, index);
   if (app->chat->edit_from != G_MAXUINT)
     {
@@ -2547,6 +2549,7 @@ copy_context (Chat       *target,
 {
   target->system_prompt = g_strdup (source->system_prompt);
   guint count = target->messages->len;
+  target->extension_start = MIN (source->extension_start, count);
   if (source->summary_until <= count)
     {
       target->summary = g_strdup (source->summary);

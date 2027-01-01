@@ -133,13 +133,6 @@ wrap_chat_width (AdwBin *host)
   adw_bin_set_child (host, GTK_WIDGET (wrapper));
 }
 
-const Choice MODELS[2] = { { "deepseek-flash", "DeepSeek-Flash" },
-                           { "deepseek-v4-pro", "DeepSeek-V4-Pro" } };
-static const Choice EFFORTS[4] = { { "none", N_ ("Off") },
-                                   { "low", N_ ("Low") },
-                                   { "high", N_ ("High") },
-                                   { "max", N_ ("Max") } };
-
 App *app;
 
 void
@@ -194,7 +187,8 @@ find_choice (const Choice *table,
 gboolean
 web_tools_supported (void)
 {
-  return g_str_equal (app->model, "deepseek-flash");
+  const Model *model = model_lookup (app->model);
+  return model != NULL && model->web_tools;
 }
 
 gboolean
@@ -402,6 +396,7 @@ update_request_ui (void)
   gtk_widget_set_sensitive (app->context_menu, !busy);
   if (app->attach != NULL)
     gtk_widget_set_sensitive (app->attach, !busy);
+  refresh_providers_ui ();
   update_send_state ();
   refresh_context ();
 }
@@ -1474,8 +1469,6 @@ on_web_toggled (GtkToggleButton *button,
   refresh_context ();
 }
 
-static void refresh_choices (void);
-
 static void
 select_choice (gchar       **target,
                const gchar  *value)
@@ -1492,10 +1485,23 @@ void
 on_model_choice (GtkButton *button G_GNUC_UNUSED,
                  gpointer   value)
 {
+  if (request_busy ())
+    return;
   if (!g_str_equal (app->model, value))
     {
       for (guint i = 0; i < app->chats->len; i++)
-        reset_token_estimate (g_ptr_array_index (app->chats, i));
+        {
+          Chat *chat = g_ptr_array_index (app->chats, i);
+          guint count = chat->messages != NULL ? chat->messages->len
+                                               : chat->message_count;
+          if (chat->extension_start != count)
+            {
+              chat->extension_start = count;
+              chat->dirty = TRUE;
+            }
+          reset_token_estimate (chat);
+        }
+      invalidate_context_cache ();
     }
   select_choice (&app->model, value);
 }
@@ -1505,16 +1511,6 @@ on_effort_choice (GtkButton *button G_GNUC_UNUSED,
                   gpointer   value)
 {
   select_choice (&app->effort, value);
-}
-
-static const gchar *
-next_choice (const Choice *table,
-             guint         n,
-             const gchar  *value)
-{
-  const Choice *current = find_choice (table, n, value);
-  guint next = current != NULL ? ((guint) (current - table) + 1) % n : 0;
-  return table[next].value;
 }
 
 static GtkWidget *
@@ -1531,6 +1527,8 @@ section_title (const gchar *text,
   gtk_widget_set_hexpand (label, TRUE);
   gtk_box_append (GTK_BOX (row), label);
 
+  if (shortcut_key == NULL)
+    return row;
   g_autofree gchar *shortcut_text =
       g_strdup_printf ("%s+%s", shortcut_modifier_label (), shortcut_key);
   GtkWidget *shortcut = gtk_label_new (shortcut_text);
@@ -1540,11 +1538,55 @@ section_title (const gchar *text,
   return row;
 }
 
+typedef struct
+{
+  gchar     *id;
+  gchar     *name;
+  GtkWidget *button;
+  gboolean   has_active;
+} ChoiceProvider;
+
+typedef struct
+{
+  GtkWidget *search;
+  GtkWidget *rail_scroll;
+  GtkWidget *rail_sep;
+  GtkWidget *rail_box;
+  GtkWidget *model_scroll;
+  GtkWidget *model_box;
+  GtkWidget *active_row;
+
+  GPtrArray   *providers;
+  gchar       *selected_provider_id;
+  const gchar *first_match_ref;
+  guint        scroll_idle;
+} ChoicePicker;
+
+static void
+choice_provider_free (gpointer data)
+{
+  ChoiceProvider *provider = data;
+  g_free (provider->id);
+  g_free (provider->name);
+  g_free (provider);
+}
+
+static void
+choice_picker_free (gpointer data)
+{
+  ChoicePicker *picker = data;
+  g_clear_handle_id (&picker->scroll_idle, g_source_remove);
+  g_free (picker->selected_provider_id);
+  g_ptr_array_unref (picker->providers);
+  g_free (picker);
+}
+
 static GtkWidget *
-choice_row (const gchar *text,
-            GCallback    callback,
-            const gchar *value,
-            gboolean     active)
+choice_row_with_meta (const gchar *text,
+                      const gchar *meta,
+                      GCallback    callback,
+                      const gchar *value,
+                      gboolean     active)
 {
   GtkWidget *row = gtk_button_new ();
   gtk_widget_add_css_class (row, "flat");
@@ -1555,8 +1597,20 @@ choice_row (const gchar *text,
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
   GtkWidget *label = gtk_label_new (text);
   gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
   gtk_widget_set_hexpand (label, TRUE);
   gtk_box_append (GTK_BOX (box), label);
+
+  if (meta != NULL && *meta)
+    {
+      GtkWidget *badge = gtk_label_new (meta);
+      gtk_label_set_ellipsize (GTK_LABEL (badge), PANGO_ELLIPSIZE_END);
+      gtk_label_set_max_width_chars (GTK_LABEL (badge), 14);
+      gtk_widget_add_css_class (badge, "caption");
+      gtk_widget_add_css_class (badge, "dimmed");
+      gtk_widget_add_css_class (badge, "choice-item-provider");
+      gtk_box_append (GTK_BOX (box), badge);
+    }
 
   if (active)
     {
@@ -1570,6 +1624,169 @@ choice_row (const gchar *text,
   gtk_button_set_child (GTK_BUTTON (row), box);
   g_signal_connect (row, "clicked", callback, (gpointer) value);
   return row;
+}
+
+static GtkWidget *
+choice_row (const gchar *text,
+            GCallback    callback,
+            const gchar *value,
+            gboolean     active)
+{
+  return choice_row_with_meta (text, NULL, callback, value, active);
+}
+
+static gboolean
+scroll_choice_active_idle (gpointer data)
+{
+  ChoicePicker *picker = data;
+  picker->scroll_idle = 0;
+  if (picker->active_row == NULL || !gtk_widget_get_mapped (picker->active_row))
+    return G_SOURCE_REMOVE;
+  graphene_rect_t bounds;
+  if (!gtk_widget_compute_bounds (picker->active_row, picker->model_box,
+                                  &bounds))
+    {
+      return G_SOURCE_REMOVE;
+    }
+  GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (
+      GTK_SCROLLED_WINDOW (picker->model_scroll));
+  double page = gtk_adjustment_get_page_size (vadj);
+  if (page <= 0)
+    return G_SOURCE_REMOVE;
+  double top = bounds.origin.y;
+  double bottom = top + bounds.size.height;
+  double cur = gtk_adjustment_get_value (vadj);
+  if (top < cur)
+    gtk_adjustment_set_value (vadj, top);
+  else if (bottom > cur + page)
+    gtk_adjustment_set_value (vadj, bottom - page);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+update_choice_picker (ChoicePicker *picker)
+{
+  g_clear_handle_id (&picker->scroll_idle, g_source_remove);
+  const gchar *text = gtk_editable_get_text (GTK_EDITABLE (picker->search));
+  g_autofree gchar *query = g_utf8_casefold (text, -1);
+  g_strstrip (query);
+  gboolean searching = *query != '\0';
+
+  gtk_widget_set_visible (picker->rail_scroll, !searching);
+  gtk_widget_set_visible (picker->rail_sep, !searching);
+
+  for (guint i = 0; i < picker->providers->len; i++)
+    {
+      ChoiceProvider *provider = g_ptr_array_index (picker->providers, i);
+      if (g_strcmp0 (provider->id, picker->selected_provider_id) == 0)
+        gtk_widget_add_css_class (provider->button, "active");
+      else
+        gtk_widget_remove_css_class (provider->button, "active");
+    }
+
+  clear_box_children (GTK_BOX (picker->model_box));
+  picker->active_row = NULL;
+  picker->first_match_ref = NULL;
+
+  const Model *active = model_lookup (app->model);
+  gboolean any = FALSE;
+  for (guint i = 0; i < model_count (); i++)
+    {
+      const Model *item = model_at (i);
+      if (searching)
+        {
+          if (!model_matches_query (item, query))
+            continue;
+        }
+      else if (g_strcmp0 (item->provider_id,
+                          picker->selected_provider_id) != 0)
+        {
+          continue;
+        }
+      any = TRUE;
+      if (searching && picker->first_match_ref == NULL)
+        picker->first_match_ref = item->ref;
+      const gchar *label = model_label (item);
+      const gchar *meta = searching ? item->provider : NULL;
+      GtkWidget *row = choice_row_with_meta (label, meta,
+                                             G_CALLBACK (on_model_choice),
+                                             item->ref, item == active);
+      if (item->alias != NULL)
+        gtk_widget_set_tooltip_text (row, item->id);
+      if (item == active)
+        picker->active_row = row;
+      gtk_box_append (GTK_BOX (picker->model_box), row);
+    }
+
+  if (!any)
+    {
+      GtkWidget *empty = gtk_label_new (_ ("No matching models"));
+      gtk_widget_add_css_class (empty, "dimmed");
+      gtk_widget_add_css_class (empty, "choice-empty");
+      gtk_box_append (GTK_BOX (picker->model_box), empty);
+    }
+
+  GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (
+      GTK_SCROLLED_WINDOW (picker->model_scroll));
+  gtk_adjustment_set_value (vadj, 0);
+}
+
+static void
+on_choice_provider_clicked (GtkButton *button,
+                            gpointer   data)
+{
+  ChoicePicker *picker = data;
+  const gchar *id = g_object_get_data (G_OBJECT (button), "provider-id");
+  g_free (picker->selected_provider_id);
+  picker->selected_provider_id = g_strdup (id);
+  update_choice_picker (picker);
+}
+
+static void
+on_choice_search_changed (GtkEditable *editable G_GNUC_UNUSED,
+                          gpointer     data)
+{
+  update_choice_picker (data);
+}
+
+static void
+on_choice_search_activate (GtkSearchEntry *entry G_GNUC_UNUSED,
+                           gpointer        data)
+{
+  ChoicePicker *picker = data;
+  if (picker->first_match_ref != NULL)
+    on_model_choice (NULL, (gpointer) picker->first_match_ref);
+}
+
+static void
+on_choice_search_stop (GtkSearchEntry *entry G_GNUC_UNUSED,
+                       gpointer        data G_GNUC_UNUSED)
+{
+  gtk_popover_popdown (GTK_POPOVER (app->choice_popover));
+}
+
+static void
+on_choice_popover_show (GtkWidget *popover,
+                        gpointer   data G_GNUC_UNUSED)
+{
+  GtkWidget *child = gtk_popover_get_child (GTK_POPOVER (popover));
+  if (child == NULL)
+    return;
+  ChoicePicker *picker = g_object_get_data (G_OBJECT (child), "picker");
+  if (picker == NULL)
+    return;
+  const Model *active = model_lookup (app->model);
+  const gchar *provider_id = active != NULL ? active->provider_id
+                                            : model_at (0)->provider_id;
+  g_free (picker->selected_provider_id);
+  picker->selected_provider_id = g_strdup (provider_id);
+  if (gtk_editable_get_text (GTK_EDITABLE (picker->search))[0] != '\0')
+    gtk_editable_set_text (GTK_EDITABLE (picker->search), "");
+  else
+    update_choice_picker (picker);
+  if (picker->active_row != NULL)
+    picker->scroll_idle = g_idle_add (scroll_choice_active_idle, picker);
+  gtk_widget_grab_focus (picker->search);
 }
 
 static GtkWidget *
@@ -1588,28 +1805,12 @@ effort_segment (const gchar *text,
 }
 
 static void
-refresh_choices (void)
+append_effort_section (GtkWidget    *box,
+                       const Model  *model,
+                       const Choice *effort)
 {
-  const Choice *model = find_choice (MODELS, G_N_ELEMENTS (MODELS), app->model);
-  const Choice *effort =
-      find_choice (EFFORTS, G_N_ELEMENTS (EFFORTS), app->effort);
-  gtk_label_set_text (GTK_LABEL (app->chip_model), model->label);
-  gtk_label_set_text (GTK_LABEL (app->chip_effort), _ (effort->label));
-  gtk_widget_set_visible (app->web_toggle, web_tools_supported ());
-  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
-
-  gtk_box_append (GTK_BOX (box), section_title (_ ("Model"), "Shift+M"));
-  for (guint i = 0; i < G_N_ELEMENTS (MODELS); i++)
-    {
-      gtk_box_append (GTK_BOX (box),
-                      choice_row (MODELS[i].label,
-                                  G_CALLBACK (on_model_choice), MODELS[i].value,
-                                  g_str_equal (app->model, MODELS[i].value)));
-    }
-
   gtk_box_append (GTK_BOX (box),
                   gtk_separator_new (GTK_ORIENTATION_HORIZONTAL));
-
   gtk_box_append (GTK_BOX (box),
                   section_title (_ ("Reasoning level"), "Shift+T"));
   GtkWidget *segments = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
@@ -1617,12 +1818,171 @@ refresh_choices (void)
   gtk_widget_add_css_class (segments, "choice-segment-track");
   for (guint i = 0; i < G_N_ELEMENTS (EFFORTS); i++)
     {
-      gtk_box_append (GTK_BOX (segments),
-                      effort_segment (_ (EFFORTS[i].label), EFFORTS[i].value,
-                                      g_str_equal (app->effort,
-                                                   EFFORTS[i].value)));
+      if (!(model->efforts & (1u << i)))
+        continue;
+      const Choice *item = &EFFORTS[i];
+      gboolean active = item == effort;
+      GtkWidget *segment = effort_segment (_ (item->label), item->value,
+                                           active);
+      gtk_box_append (GTK_BOX (segments), segment);
     }
   gtk_box_append (GTK_BOX (box), segments);
+}
+
+static GtkWidget *
+build_multi_provider_picker (const Model *active)
+{
+  ChoicePicker *picker = g_new0 (ChoicePicker, 1);
+  picker->providers = g_ptr_array_new_with_free_func (choice_provider_free);
+  const gchar *initial = active != NULL ? active->provider_id
+                                        : model_at (0)->provider_id;
+  picker->selected_provider_id = g_strdup (initial);
+
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_size_request (box, 330, -1);
+  g_object_set_data_full (G_OBJECT (box), "picker", picker, choice_picker_free);
+
+  picker->search = gtk_search_entry_new ();
+  gtk_search_entry_set_placeholder_text (GTK_SEARCH_ENTRY (picker->search),
+                                         _ ("Search models"));
+  gtk_widget_add_css_class (picker->search, "choice-search");
+  g_signal_connect (picker->search, "changed",
+                    G_CALLBACK (on_choice_search_changed), picker);
+  g_signal_connect (picker->search, "activate",
+                    G_CALLBACK (on_choice_search_activate), picker);
+  g_signal_connect (picker->search, "stop-search",
+                    G_CALLBACK (on_choice_search_stop), NULL);
+  gtk_box_append (GTK_BOX (box), picker->search);
+
+  GtkWidget *panes = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  /* Block hexpand from bubbling out of the rail labels into the panes box. */
+  picker->rail_scroll = gtk_scrolled_window_new ();
+  g_object_set (picker->rail_scroll, "hscrollbar-policy", GTK_POLICY_NEVER,
+                "max-content-height", 280, "propagate-natural-height", TRUE,
+                "width-request", 120, "hexpand", FALSE, NULL);
+  gtk_widget_add_css_class (picker->rail_scroll, "choice-rail");
+  picker->rail_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (picker->rail_scroll),
+                                 picker->rail_box);
+
+  picker->rail_sep = gtk_separator_new (GTK_ORIENTATION_VERTICAL);
+  gtk_widget_add_css_class (picker->rail_sep, "choice-rail-sep");
+
+  picker->model_scroll = gtk_scrolled_window_new ();
+  g_object_set (picker->model_scroll, "hscrollbar-policy", GTK_POLICY_NEVER,
+                "min-content-width", 190, "max-content-height", 280,
+                "propagate-natural-height", TRUE, "hexpand", TRUE, NULL);
+  picker->model_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (picker->model_scroll),
+                                 picker->model_box);
+
+  const gchar *group_id = NULL;
+  for (guint i = 0; i < model_count (); i++)
+    {
+      const Model *item = model_at (i);
+      if (g_strcmp0 (group_id, item->provider_id) != 0)
+        {
+          group_id = item->provider_id;
+          ChoiceProvider *entry = g_new0 (ChoiceProvider, 1);
+          entry->id = g_strdup (item->provider_id);
+          entry->name = g_strdup (item->provider);
+          g_ptr_array_add (picker->providers, entry);
+        }
+      if (item == active && picker->providers->len > 0)
+        {
+          ChoiceProvider *cur = g_ptr_array_index (picker->providers,
+                                                   picker->providers->len - 1);
+          cur->has_active = TRUE;
+        }
+    }
+
+  for (guint i = 0; i < picker->providers->len; i++)
+    {
+      ChoiceProvider *entry = g_ptr_array_index (picker->providers, i);
+      GtkWidget *button = gtk_button_new ();
+      gtk_widget_add_css_class (button, "flat");
+      gtk_widget_add_css_class (button, "choice-provider");
+      gtk_widget_set_tooltip_text (button, entry->name);
+      GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+      GtkWidget *label = gtk_label_new (entry->name);
+      gtk_label_set_xalign (GTK_LABEL (label), 0);
+      gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
+      gtk_widget_set_hexpand (label, TRUE);
+      gtk_box_append (GTK_BOX (row), label);
+      if (entry->has_active)
+        {
+          GtkWidget *dot = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+          gtk_widget_set_size_request (dot, 6, 6);
+          gtk_widget_set_valign (dot, GTK_ALIGN_CENTER);
+          gtk_widget_add_css_class (dot, "choice-provider-dot");
+          gtk_box_append (GTK_BOX (row), dot);
+        }
+      gtk_button_set_child (GTK_BUTTON (button), row);
+      g_object_set_data (G_OBJECT (button), "provider-id", entry->id);
+      g_signal_connect (button, "clicked",
+                        G_CALLBACK (on_choice_provider_clicked), picker);
+      entry->button = button;
+      gtk_box_append (GTK_BOX (picker->rail_box), button);
+    }
+
+  gtk_box_append (GTK_BOX (panes), picker->rail_scroll);
+  gtk_box_append (GTK_BOX (panes), picker->rail_sep);
+  gtk_box_append (GTK_BOX (panes), picker->model_scroll);
+  gtk_box_append (GTK_BOX (box), panes);
+
+  update_choice_picker (picker);
+  return box;
+}
+
+void
+refresh_choices (void)
+{
+  const Model *model = model_lookup (app->model);
+  const Choice *effort = model_effort (model, app->effort);
+  gboolean adjustable = model_can_cycle_effort (model);
+  const gchar *label = model != NULL ? model_label (model)
+                                     : _ ("Select a model");
+  gtk_label_set_text (GTK_LABEL (app->chip_model), label);
+  const gchar *mod = shortcut_modifier_label ();
+  g_autofree gchar *keys = NULL;
+  if (adjustable)
+    {
+      keys = g_strdup_printf (
+          _ ("Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"), mod, mod);
+    }
+  else
+    {
+      keys = g_strdup_printf ("%s+Shift+M", mod);
+    }
+  g_autofree gchar *hint = NULL;
+  if (model != NULL && model->url != NULL)
+    hint = g_strdup_printf ("%s / %s\n%s", model->provider, model->id, keys);
+  gtk_widget_set_tooltip_text (app->model_chip, hint != NULL ? hint : keys);
+  gtk_widget_set_visible (app->chip_effort, effort != NULL);
+  if (effort != NULL)
+    gtk_label_set_text (GTK_LABEL (app->chip_effort), _ (effort->label));
+  gtk_widget_set_visible (app->web_toggle, web_tools_supported ());
+
+  GtkWidget *box;
+  if (app->models != NULL && app->models->len > 0)
+    {
+      box = build_multi_provider_picker (model);
+    }
+  else
+    {
+      box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+      gtk_box_append (GTK_BOX (box), section_title (_ ("Model"), "Shift+M"));
+      for (guint i = 0; i < model_count (); i++)
+        {
+          const Model *item = model_at (i);
+          gtk_box_append (GTK_BOX (box),
+                          choice_row (item->name, G_CALLBACK (on_model_choice),
+                                      item->ref, item == model));
+        }
+    }
+
+  if (adjustable)
+    append_effort_section (box, model, effort);
 
   gtk_popover_set_child (GTK_POPOVER (app->choice_popover), box);
 }
@@ -2087,11 +2447,9 @@ build_content (void)
   app->choice_popover =
       GTK_WIDGET (gtk_builder_get_object (builder, "choice_popover"));
   gtk_popover_set_offset (GTK_POPOVER (app->choice_popover), 0, -6);
+  g_signal_connect (app->choice_popover, "show",
+                    G_CALLBACK (on_choice_popover_show), NULL);
   app->model_chip = GTK_WIDGET (gtk_builder_get_object (builder, "model_chip"));
-  const gchar *mod = shortcut_modifier_label ();
-  g_autofree gchar *model_hint = g_strdup_printf (
-      _ ("Model (%s+Shift+M) · Reasoning level (%s+Shift+T)"), mod, mod);
-  gtk_widget_set_tooltip_text (app->model_chip, model_hint);
   app->chip_model = GTK_WIDGET (gtk_builder_get_object (builder, "chip_model"));
   app->chip_effort =
       GTK_WIDGET (gtk_builder_get_object (builder, "chip_effort"));
@@ -2166,7 +2524,7 @@ build_content (void)
   gtk_widget_set_size_request (app->input_frame, -1, INPUT_MIN_HEIGHT);
   gtk_accessible_update_property (
       GTK_ACCESSIBLE (app->input), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
-      _ ("Message DeepSeek. Enter to send, Shift+Enter for a new line"), -1);
+      _ ("Message. Enter to send, Shift+Enter for a new line"), -1);
   GtkEventController *keys = gtk_event_controller_key_new ();
   /* Handle shortcuts before GtkTextView's bubble-phase IM controller. */
   gtk_event_controller_set_propagation_phase (keys, GTK_PHASE_CAPTURE);
@@ -2237,7 +2595,7 @@ build_shell (void)
 {
   g_signal_connect (app->window, "notify::visible-dialog",
                     G_CALLBACK (on_visible_dialog_changed), NULL);
-  gtk_widget_set_size_request (app->window, 640, 480);
+  gtk_widget_set_size_request (app->window, 832, 600);
   GtkGesture *press = gtk_gesture_click_new ();
   gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (press), 0);
   GtkEventController *controller = GTK_EVENT_CONTROLLER (press);
@@ -2330,9 +2688,11 @@ on_cycle_model_action (GSimpleAction *action G_GNUC_UNUSED,
 {
   if (request_busy () || modal_open ())
     return;
-  on_model_choice (NULL,
-                   (gpointer) next_choice (MODELS, G_N_ELEMENTS (MODELS),
-                                           app->model));
+  guint i = 0;
+  while (i < model_count () && !g_str_equal (model_at (i)->ref, app->model))
+    i++;
+  guint next = i < model_count () ? (i + 1) % model_count () : 0;
+  on_model_choice (NULL, (gpointer) model_at (next)->ref);
 }
 
 static void
@@ -2340,11 +2700,15 @@ on_cycle_effort_action (GSimpleAction *action G_GNUC_UNUSED,
                         GVariant      *param G_GNUC_UNUSED,
                         gpointer       data G_GNUC_UNUSED)
 {
-  if (request_busy () || modal_open ())
+  const Model *model = model_lookup (app->model);
+  if (request_busy () || modal_open () || !model_can_cycle_effort (model))
     return;
-  on_effort_choice (NULL,
-                    (gpointer) next_choice (EFFORTS, G_N_ELEMENTS (EFFORTS),
-                                            app->effort));
+  const Choice *current = model_effort (model, app->effort);
+  guint index = (guint) (current - EFFORTS);
+  do
+    index = (index + 1) % EFFORT_COUNT;
+  while (!(model->efforts & (1u << index)));
+  on_effort_choice (NULL, (gpointer) EFFORTS[index].value);
 }
 
 static void
@@ -2446,7 +2810,7 @@ activate (GtkApplication *gtk_app,
   gtk_window_present (GTK_WINDOW (app->window));
   fit_input_height ();
 
-  if (app->api_key == NULL)
+  if (app->api_key == NULL && model_count () == 2)
     prompt_api_key ();
   schedule_update_check ();
 }
@@ -2510,12 +2874,15 @@ gchat_main (int     argc,
   app->context_keep_turns = load_context_keep_turns ();
   app->default_system_prompt = config_get ("default_system_prompt");
 
-  /* The configuration accepts only the supported options; an unknown value
-     falls back to the default. */
-  if (find_choice (MODELS, G_N_ELEMENTS (MODELS), app->model) == NULL)
+  load_providers ();
+  app->title_model = config_get ("title_model");
+  app->summary_model = config_get ("summary_model");
+  app->title_effort = config_get ("title_effort");
+  app->summary_effort = config_get ("summary_effort");
+  if (app->model == NULL || !*app->model)
     {
       g_free (app->model);
-      app->model = g_strdup (MODELS[0].value);
+      app->model = g_strdup (model_at (0)->ref);
     }
   if (find_choice (EFFORTS, G_N_ELEMENTS (EFFORTS), app->effort) == NULL)
     {
@@ -2579,6 +2946,12 @@ app_clear (void)
   g_free (app->model);
   g_free (app->effort);
   g_free (app->api_key);
+  g_free (app->title_model);
+  g_free (app->summary_model);
+  g_free (app->title_effort);
+  g_free (app->summary_effort);
+  g_clear_pointer (&app->models, g_ptr_array_unref);
+  g_clear_pointer (&app->providers, json_array_unref);
   g_free (app->default_system_prompt);
   g_free (app->kill_text);
   g_queue_clear_full (&app->pending_toasts, g_object_unref);

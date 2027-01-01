@@ -13,7 +13,7 @@ Adw.PreferencesDialog settings_dialog {
     icon-name: "emblem-system-symbolic";
 
     Adw.PreferencesGroup api_group {
-      title: "API";
+      title: "DeepSeek API";
 
       Adw.PasswordEntryRow key_row {
         title: _("API key");
@@ -79,6 +79,12 @@ Adw.PreferencesDialog settings_dialog {
         }
       }
     }
+  }
+
+  Adw.PreferencesPage providers_page {
+    name: "providers";
+    title: _("Models");
+    icon-name: "network-server-symbolic";
   }
 
   Adw.PreferencesPage {

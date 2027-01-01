@@ -14,6 +14,7 @@ This document summarizes the architecture, core contracts, packaging entry point
 | `selection.c` | Auto-follow scrolling, blank-area selection, and input box sizing |
 | `image-decode.c`, `image-cache.c`, `image-private.h` | Bounded image decoding, LRU caches, file/clipboard import, and previews |
 | `net.c` | HTTP/SSE streaming, worker-thread request encoding, context estimation, and compression |
+| `provider.c`, `provider-settings.c` | Provider catalog, endpoint validation, credential binding, model discovery, and task selection |
 | `proxy.c`, `proxy-private.h` | `SoupSession` management, proxy modes, macOS CFNetwork PAC evaluation, and connection test |
 | `settings.c` | Settings dialog, API key/prompt editors, theme/font CSS, and usage/balance view |
 | `update.c` | GitHub Releases update check, version comparison, and throttling |
@@ -31,22 +32,25 @@ This document summarizes the architecture, core contracts, packaging entry point
 
 - **Request lifecycle**: `net.c` tracks a single active phase (idle, encoding, compressing, or streaming), each guarded by a fresh `GCancellable`. Sidebar search and image import use independent cancellation tokens. On window close, `gchat` cancels in-flight requests, keeps any partial reply, and saves before exiting (save failure keeps the window open).
 - **Request assembly and persistence**: Requests send the effective system prompt, summary, unsummarized history, and current question in order; unsent drafts and saved reasoning stay local. User messages and new summaries commit to SQLite before sending. Regeneration replaces the previous reply only after output arrives. Requests with images encode a message snapshot on a `GTask` worker.
-- **SSE streaming**: `libsoup3` parses DeepSeek's `data:` JSON events until `[DONE]`. Output-limit truncation (`finish_reason = "length"`), errors, and user cancellation preserve partial output; errors with no output offer retry.
-- **Optional API features**: `latest_reminder` attaches local date, weekday, platform, and UI language (no location) when enabled. `deepseek-flash` supports server-side web/image search (`server_tool_calls` replay and citations) and automatic first-turn titles. `update.c` checks GitHub Releases silently at most once per 24 hours without sending the API key and rejects non-HTTPS redirects.
+- **SSE streaming**: `libsoup3` parses Chat Completions `data:` JSON events until `[DONE]`. Output-limit truncation (`finish_reason = "length"`), errors, and user cancellation preserve partial output; errors with no output offer retry.
+- **Provider routing**: Custom base URLs require HTTPS except on loopback; requests bind a single provider's credentials and disable redirects. Model discovery calls `GET /models`, and custom chat requests omit DeepSeek extensions while accepting `reasoning_content` or `reasoning`. Changing the global model advances each session's `extension_start` past existing messages without deleting local data.
+- **Reasoning levels**: Custom endpoints send `reasoning_effort` (or `reasoning.effort` on `openrouter.ai`); Off explicitly sends `none`. Chat uses the saved preference or falls back to the built-in default or lowest configured level without overwriting it. Titles and compression use their own preferences (single-level models are fixed); when unset or unsupported, separate DeepSeek requests disable thinking and custom requests omit the parameter.
+- **Titles**: When `deepseek-flash` serves both chat and titles with no title reasoning override, it uses native title generation. Otherwise, a separate non-streaming request sends up to 1,000 characters from each side of the first turn; late results are discarded if the title changes or the in-memory first-turn revision advances (surviving message eviction).
+- **Optional API features**: DeepSeek's `latest_reminder` attaches local date, weekday, platform, and UI language (no location) when enabled; `deepseek-flash` supports server-side web/image search (`server_tool_calls` replay and citations). `update.c` checks GitHub Releases silently at most once per 24 hours without sending the API key and rejects non-HTTPS redirects.
 - **Proxy routing**: `proxy.c` creates `SoupSession` instances per applied configuration (`disabled`, `system`, or `manual` HTTP/SOCKS5 without direct fallback); active requests keep their existing session. macOS evaluates inline and URL-based system PAC scripts via CFNetwork on a worker (GIO provides scheme, host, and port without path); Linux uses the default GIO resolver.
 
 ### Context management and usage
 
 - **System prompt**: Sessions inherit the default prompt, provide a custom prompt, or omit it; a nonempty prompt is always the first `system` message.
-- **Estimation and compression**: Input estimation counts the prompt, summary, active history, draft, and 1,024 tokens per image, calibrated from the session/model's latest `usage.prompt_tokens`. The progress ring tracks the compression threshold, not the model context limit. Manual or automatic compression runs a separate non-streaming `deepseek-flash` request (reasoning and web tools off) over older messages, images, and any prior summary while keeping recent turns verbatim.
+- **Estimation and compression**: Input estimation counts the prompt, summary, active history, draft, and 1,024 tokens per image, calibrated from the session/model's latest `usage.prompt_tokens`. The progress ring tracks the compression threshold, capped at 80% of a configured context window. Compression runs non-streaming on the selected model, batching older messages at message boundaries when its context window is known and committing only the final summary.
 - **Summary boundaries**: `summary_until` counts messages replaced in requests; `summary_position` places the **Context compressed** marker. Messages before the marker are read-only (copy and fork only). Forks inherit a summary only when they contain all covered messages.
-- **Usage and balance**: Chat requests set `stream_options.include_usage`. Assistant messages store per-reply snapshots; `usage_events` tracks independent per-request stats for session totals and **Settings → Usage**, alongside `GET /user/balance`.
+- **Usage and balance**: DeepSeek chat requests and opted-in custom providers set `stream_options.include_usage`. Assistant messages store per-reply snapshots; `usage_events` tracks independent per-request stats (`chat`, `title`, `summary`) for session totals and **Settings → Usage**, alongside DeepSeek's `GET /user/balance`.
 
 ### Markdown and media
 
 - **Rendering and streaming**: `md4c` parses CommonMark and GFM into `GtkTextView` prose, `GtkGrid` tables, and `GtkSourceView` code cards. Streaming advances on the GTK frame clock at UTF-8 boundaries, updating only the trailing block and reusing compatible widgets.
 - **Remote images and links**: HTTPS images outside tables load on demand unless auto-load is enabled; requests omit the API key and disallow redirects. External links allow only `http`, `https`, and `mailto`.
-- **Local attachments and viewer**: `deepseek-flash` accepts PNG, JPEG, and GIF (plus WebP with a `gdk-pixbuf` loader). Imports save originals by UUID, decode thumbnails on workers into bounded LRU caches, and load higher-resolution previews (up to 2,048 px on the long side) on demand in the full-window viewer.
+- **Local attachments and viewer**: Models with image input enabled accept PNG, JPEG, and GIF (plus WebP with a `gdk-pixbuf` loader). Imports save originals by UUID, decode thumbnails on workers into bounded LRU caches, and load higher-resolution previews (up to 2,048 px on the long side) on demand in the full-window viewer.
 
 | Scope | Limits |
 | --- | --- |
@@ -122,7 +126,7 @@ meson compile -C build linux-flatpak
 - LaTeX math (`$…$`) displays as raw text.
 - Text selection stays within a single GTK text widget and cannot span code blocks, tables, or multiple messages.
 - Syntax highlighting uses `GtkSourceView` IDs plus a fixed alias map; unknown languages render as plain text.
-- The SSE parser targets DeepSeek's JSON stream and `[DONE]` sentinel.
+- Streaming requires Chat Completions JSON events and `[DONE]`. Other API formats and client-side tool execution are not supported.
 - HTML entity decoding covers numeric entities and a fixed table of common named entities.
 - Drag-and-drop image import is not implemented.
 - Draft autosave uses a 750 ms debounce; a crash or `SIGKILL` loses uncommitted edits and in-flight stream output.

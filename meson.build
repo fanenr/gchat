@@ -80,6 +80,8 @@ app_core_sources = files(
   'chat-view.c',
   'image-cache.c',
   'net.c',
+  'provider.c',
+  'provider-settings.c',
   'proxy.c',
   'selection.c',
   'settings.c',

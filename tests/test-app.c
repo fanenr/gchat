@@ -587,6 +587,243 @@ web_stop (void)
 }
 
 static void
+provider_handler (SoupServer        *server G_GNUC_UNUSED,
+                  SoupServerMessage *msg,
+                  const gchar       *path,
+                  GHashTable        *query G_GNUC_UNUSED,
+                  gpointer           data G_GNUC_UNUSED)
+{
+  SoupMessageHeaders *headers = soup_server_message_get_request_headers (msg);
+  const gchar *auth = soup_message_headers_get_one (headers, "Authorization");
+  SoupMessageBody *body = soup_server_message_get_request_body (msg);
+  g_autoptr (JsonObject) root = parse_response (body->data, body->length);
+  g_assert_nonnull (root);
+  g_assert_false (json_object_has_member (root, "thinking"));
+  g_assert_false (json_object_has_member (root, "title"));
+  g_assert_false (json_object_has_member (root, "tools"));
+  g_assert_false (json_object_has_member (root, "stream_options"));
+  if (g_str_equal (member_string (root, "model"), "summary"))
+    g_assert_cmpstr (member_string (root, "reasoning_effort"), ==, "medium");
+  else if (g_str_equal (member_string (root, "model"), "title"))
+    g_assert_cmpstr (member_string (root, "reasoning_effort"), ==, "low");
+  else
+    g_assert_false (json_object_has_member (root, "reasoning_effort"));
+  if (g_strstr_len (body->data, body->length, "Question") == NULL)
+    {
+      g_assert_nonnull (g_strstr_len (body->data, body->length, "Answer"));
+      g_assert_nonnull (g_strstr_len (body->data, body->length,
+                                      "Prior summary"));
+    }
+  g_assert_null (g_strstr_len (body->data, body->length, "private"));
+  g_assert_null (g_strstr_len (body->data, body->length, "latest_reminder"));
+  soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
+  if (g_str_equal (path, "/v1/chat/completions"))
+    {
+      g_assert_null (auth);
+      g_assert_cmpstr (member_string (root, "model"), ==, "org/model");
+      g_assert_true (json_object_get_boolean_member (root, "stream"));
+      const gchar *sse =
+          "data: {\"choices\":[{\"delta\":{\"reasoning\":\"private\"}}]}\n\n"
+          "data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\n"
+          "data: [DONE]\n\n";
+      soup_server_message_set_response (msg, "text/event-stream",
+                                        SOUP_MEMORY_COPY, sse, strlen (sse));
+      return;
+    }
+  g_assert_cmpstr (path, ==, "/aux/chat/completions");
+  g_assert_cmpstr (auth, ==, "Bearer auxiliary");
+  g_assert_false (json_object_get_boolean_member (root, "stream"));
+  const gchar *model = member_string (root, "model");
+  g_assert_true (g_str_equal (model, "title") ||
+                 g_str_equal (model, "summary"));
+  g_autofree gchar *json = g_strdup_printf (
+      "{\"usage\":{\"prompt_tokens\":10},\"choices\":[{"
+      "\"finish_reason\":\"stop\","
+      "\"message\":{\"content\":\"%s\"}}]}", model);
+  soup_server_message_set_response (msg, "application/json", SOUP_MEMORY_COPY,
+                                    json, strlen (json));
+}
+
+static void
+provider_routing (void)
+{
+  g_assert_false (provider_valid ("http://example.com/v1", NULL));
+  g_assert_false (provider_valid ("https://user@host/v1", NULL));
+  g_assert_false (provider_valid ("https://host/v1?key=test", NULL));
+  g_assert_false (provider_valid ("https://host/v1", "a\rb"));
+  g_autoptr (SoupMessage) list = provider_request ("http://localhost/v1/",
+                                                   NULL, TRUE);
+  g_assert_cmpstr (g_uri_get_path (soup_message_get_uri (list)), ==,
+                   "/v1/models");
+  g_assert_true (soup_message_get_flags (list) & SOUP_MESSAGE_NO_REDIRECT);
+  if (!setup_ui ())
+    return;
+  g_autoptr (SoupServer) server = soup_server_new (NULL, NULL);
+  soup_server_add_handler (server, NULL, provider_handler, NULL, NULL);
+  if (!soup_server_listen_local (server, 0, 0, NULL))
+    {
+      g_test_skip ("localhost listen failed");
+      teardown ();
+      return;
+    }
+  GSList *uris = soup_server_get_uris (server);
+  g_autofree gchar *base = g_uri_to_string (uris->data);
+  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
+  g_autofree gchar *json = g_strdup_printf (
+      "{\"providers\":[{\"id\":\"36c2f455-f999-4251-99fc-373b337ac241\","
+      "\"name\":\"Chat\",\"base_url\":\"%sv1/\","
+      "\"models\":[{\"id\":\"org/model\",\"name\":\"Short\"}]},"
+      "{\"id\":\"8746aeb0-4fe8-46a9-b1ef-a346cc294748\",\"name\":\"Aux\","
+      "\"api_key\":\"auxiliary\",\"base_url\":\"%saux\","
+      "\"models\":[{\"id\":\"title\",\"reasoning_efforts\":[\"none\",\"low\"]},"
+      "{\"id\":\"summary\",\"context\":185,"
+      "\"reasoning_efforts\":[\"medium\",\"medium\",\"unknown\"]},"
+      "{\"id\":\"adjustable\",\"context\":1,"
+      "\"reasoning_efforts\":[\"low\",\"xhigh\"]}]},"
+      "{\"id\":\"75c47aec-6940-4450-a2be-a0067180852b\",\"name\":\"Router\","
+      "\"base_url\":\"https://openrouter.ai/api/v1\","
+      "\"models\":[{\"id\":\"fixed\",\"reasoning_efforts\":[\"max\"]},"
+      "{\"id\":\"off\",\"reasoning_efforts\":[\"none\"]}]}]}",
+      base, base);
+  g_autoptr (JsonObject) root = parse_response (json, -1);
+  g_autoptr (JsonArray) previous = config_providers ();
+  g_assert_true (config_set_providers (member_array (root, "providers")));
+  load_providers ();
+  g_assert_cmpuint (model_count (), ==, 8);
+  g_assert_cmpstr (model_label (model_at (2)), ==, "Short");
+  g_assert_cmpstr (model_label (model_at (3)), ==, "title");
+  g_assert_true (model_matches_query (model_at (2), "short"));
+  g_assert_true (model_matches_query (model_at (2), "org/model"));
+  g_assert_null (model_effort (model_at (2), "high"));
+  g_assert_false (model_can_cycle_effort (model_at (4)));
+  g_assert_true (model_can_cycle_effort (model_at (5)));
+  g_assert_cmpstr (model_effort (model_at (5), "high")->value, ==, "low");
+  g_assert_cmpstr (model_effort (model_at (5), "xhigh")->value, ==, "xhigh");
+  g_assert_cmpstr (model_effort (model_at (0), "xhigh")->value, ==, "high");
+  gsize len;
+  on_model_choice (NULL, (gpointer) model_at (5)->ref);
+  ContextPrefix prefix = { 0 };
+  app->auto_compact = TRUE;
+  app->context_keep_turns = 0;
+  g_assert_cmpuint (automatic_compression_boundary (prefix, 2, 0), ==, 0);
+  g_assert_cmpuint (automatic_compression_boundary (prefix, 2, 1), ==, 2);
+  app->auto_compact = FALSE;
+  g_autofree gchar *body = request_body (2, NULL, FALSE, &len, NULL);
+  g_autoptr (JsonObject) payload = parse_response (body, len);
+  g_assert_cmpstr (member_string (payload, "reasoning_effort"), ==, "low");
+  app->summary_effort = g_strdup ("high");
+  g_autofree gchar *fallback = summary_request_body (prefix, 2, &len, NULL);
+  g_assert_nonnull (fallback);
+  g_assert_null (strstr (fallback, "reasoning_effort"));
+  g_free (app->summary_effort);
+  app->summary_effort = g_strdup ("xhigh");
+  g_autofree gchar *selected = summary_request_body (prefix, 2, &len, NULL);
+  g_autoptr (JsonObject) summary = parse_response (selected, len);
+  g_assert_cmpstr (member_string (summary, "reasoning_effort"), ==, "xhigh");
+  on_model_choice (NULL, (gpointer) model_at (6)->ref);
+  g_autofree gchar *router = request_body (2, NULL, FALSE, &len, NULL);
+  g_autoptr (JsonObject) routed = parse_response (router, len);
+  JsonObject *reasoning = member_object (routed, "reasoning");
+  g_assert_cmpstr (member_string (reasoning, "effort"), ==, "max");
+  g_assert_false (json_object_has_member (routed, "reasoning_effort"));
+  on_model_choice (NULL, (gpointer) model_at (7)->ref);
+  g_autofree gchar *fixed = request_body (2, NULL, FALSE, &len, NULL);
+  g_autoptr (JsonObject) off = parse_response (fixed, len);
+  reasoning = member_object (off, "reasoning");
+  g_assert_cmpstr (member_string (reasoning, "effort"), ==, "none");
+  on_model_choice (NULL, (gpointer) model_at (3)->ref);
+  g_assert_true (model_can_cycle_effort (model_at (3)));
+  g_free (app->summary_effort);
+  app->summary_effort = g_strdup ("none");
+  g_autofree gchar *disabled = summary_request_body (prefix, 2, &len, NULL);
+  g_autoptr (JsonObject) explicit_off = parse_response (disabled, len);
+  g_assert_cmpstr (member_string (explicit_off, "reasoning_effort"), ==,
+                   "none");
+  g_assert_cmpstr (app->effort, ==, "high");
+  app->session = soup_session_new ();
+  app->api_key = g_strdup ("deepseek-only");
+  app->title_model = g_strdup (model_at (3)->ref);
+  app->title_effort = g_strdup ("low");
+  app->summary_model = g_strdup (model_at (4)->ref);
+  app->latest_reminder = app->web_enabled = app->auto_title = TRUE;
+  g_ptr_array_set_size (app->chat->messages, 0);
+  g_free (app->chat->title);
+  app->chat->title = g_strdup ("");
+  on_model_choice (NULL, (gpointer) model_at (2)->ref);
+  render_chat ();
+  GtkTextView *view = GTK_TEXT_VIEW (app->input);
+  gtk_text_buffer_set_text (gtk_text_view_get_buffer (view), "Question", -1);
+  send_message ();
+  gint64 limit = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
+  while (!g_str_equal (app->chat->title, "title") &&
+         g_get_monotonic_time () < limit)
+    {
+      g_main_context_iteration (NULL, FALSE);
+      g_usleep (1000);
+    }
+  g_assert_cmpstr (app->chat->title, ==, "title");
+  Message *reply = g_ptr_array_index (app->chat->messages, 1);
+  g_assert_cmpstr (reply->reasoning, ==, "private");
+  app->context_keep_turns = 0;
+  on_compress_clicked (NULL, NULL);
+  while (request_busy () && g_get_monotonic_time () < limit)
+    {
+      g_main_context_iteration (NULL, FALSE);
+      g_usleep (1000);
+    }
+  g_assert_cmpstr (app->chat->summary, ==, "summary");
+  UsageSummary totals;
+  g_assert_true (store_query_usage (app->db, 0, NULL, &totals, NULL, NULL));
+  g_assert_cmpint (totals.requests, ==, 3);
+  g_assert_cmpint (totals.summary_requests, ==, 2);
+
+  /* Finish each stream before dispatching its separate title response. */
+  for (guint i = 0; i < 2; i++)
+    {
+      Chat *chat = chat_new_empty ();
+      activate_new_chat (chat);
+      GtkTextBuffer *buffer = gtk_text_view_get_buffer (view);
+      gtk_text_buffer_set_text (buffer, "Question", -1);
+      send_message ();
+      limit = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
+      while (request_busy () && g_get_monotonic_time () < limit)
+        {
+          g_main_context_iteration (NULL, FALSE);
+          g_usleep (1000);
+        }
+      g_assert_false (request_busy ());
+      g_assert_cmpstr (chat->title, ==, "Question");
+      if (i == 0)
+        {
+          activate_new_chat (chat_new_empty ());
+          chat_unload_messages (chat);
+          g_assert_null (chat->messages);
+        }
+      else
+        {
+          prepare_reply_ui (1, TRUE);
+          request_begin (REQUEST_STREAMING);
+          g_string_append (app->reply.answer, "Replacement");
+          end_stream ();
+        }
+      /* A discarded title still records usage. */
+      do
+        {
+          g_main_context_iteration (NULL, FALSE);
+          g_usleep (1000);
+          g_assert_true (store_query_usage (app->db, 0, chat->id, &totals,
+                                            NULL, NULL));
+        }
+      while (totals.requests == 0 && g_get_monotonic_time () < limit);
+      g_assert_cmpint (totals.requests, ==, 1);
+      g_assert_cmpstr (chat->title, ==, i == 0 ? "title" : "Question");
+    }
+  g_assert_true (config_set_providers (previous));
+  soup_server_disconnect (server);
+  teardown ();
+}
+
+static void
 title_generation (void)
 {
   g_autofree gchar *short_line = short_title ("  第一行标题\n第二行  ");
@@ -605,6 +842,14 @@ title_generation (void)
   g_assert_nonnull (title_obj);
   g_assert_true (json_object_get_boolean_member (title_obj, "enabled"));
 
+  app->title_effort = g_strdup ("none");
+  g_autofree gchar *separate = request_body (1, NULL, TRUE, &len, &error);
+  g_assert_no_error (error);
+  g_autoptr (JsonObject) chat = parse_response (separate, len);
+  g_assert_false (json_object_has_member (chat, "title"));
+  g_assert_cmpstr (member_string (chat, "reasoning_effort"), ==, "high");
+  g_clear_pointer (&app->title_effort, g_free);
+
   g_autofree gchar *without_title =
       request_body (1, NULL, FALSE, &len, &error);
   g_assert_no_error (error);
@@ -614,6 +859,7 @@ title_generation (void)
 
   begin_reply (FALSE);
   app->reply.request_title = TRUE;
+  app->reply.initial_title = g_strdup (app->chat->title);
   run_sse_stream (
       "data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\n"
       "data: {\"choices\":[{\"finish_reason\":\"stop\","
@@ -777,6 +1023,15 @@ compression_rules (void)
   g_assert_nonnull (strstr (body, "question two"));
   g_assert_null (strstr (body, "question one"));
   g_assert_null (strstr (body, "question three"));
+  g_autoptr (JsonObject) defaults = parse_response (body, len);
+  g_assert_cmpstr (member_string (member_object (defaults, "thinking"), "type"),
+                   ==, "disabled");
+  app->summary_effort = g_strdup ("low");
+  g_autofree gchar *custom = summary_request_body (prefix, 4, &len, NULL);
+  g_autoptr (JsonObject) request = parse_response (custom, len);
+  g_assert_cmpstr (member_string (member_object (request, "thinking"), "type"),
+                   ==, "enabled");
+  g_assert_cmpstr (member_string (request, "reasoning_effort"), ==, "low");
 
   g_free (app->chat->draft);
   app->chat->draft = g_strdup ("not sent");
@@ -1061,6 +1316,7 @@ image_payload (void)
   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
   g_clear_error (&error);
 
+  app->summary_model = g_strdup ("deepseek-flash");
   ContextPrefix prefix = { 0 };
   g_autofree gchar *compaction = summary_request_body (prefix, 2, &len, &error);
   g_assert_no_error (error);
@@ -2956,6 +3212,9 @@ model_calibration_reset (void)
 {
   if (!setup_ui ())
     return;
+  Message *reply = g_ptr_array_index (app->chat->messages, 1);
+  reply->server_tool_calls = g_strdup ("[{}]");
+  reply->reasoning = g_strdup ("private reasoning");
   app->chat->usage_model = g_strdup (app->model);
   app->chat->estimated_tokens = 1000;
   app->chat->prompt_tokens = 1500;
@@ -2964,6 +3223,14 @@ model_calibration_reset (void)
   on_model_choice (NULL, "deepseek-v4-pro");
   on_model_choice (NULL, "deepseek-flash");
   g_assert_cmpint (calibrated_prompt (1000), ==, 1000);
+  g_assert_cmpuint (app->chat->extension_start, ==, 2);
+  gsize len;
+  g_autofree gchar *body = request_body (2, NULL, FALSE, &len, NULL);
+  g_assert_nonnull (strstr (body, "answer one"));
+  g_assert_null (strstr (body, "server_tool_calls"));
+  g_assert_null (strstr (body, "private reasoning"));
+  g_assert_nonnull (reply->server_tool_calls);
+  g_assert_nonnull (reply->reasoning);
   teardown ();
 }
 
@@ -3145,6 +3412,7 @@ main (int    argc,
   g_test_add_func ("/app/web/stream", web_stream);
   g_test_add_func ("/app/web/stop", web_stop);
   g_test_add_func ("/app/title-generation", title_generation);
+  g_test_add_func ("/app/provider-routing", provider_routing);
   g_test_add_func ("/app/payload-filters-reasoning", payload_filters_reasoning);
   g_test_add_func ("/app/context/payload", context_payload);
   g_test_add_func ("/app/context/compression-rules", compression_rules);

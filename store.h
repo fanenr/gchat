@@ -5,6 +5,7 @@
 #pragma once
 
 #include <glib.h>
+#include <json-glib/json-glib.h>
 #include <sqlite3.h>
 
 typedef enum
@@ -56,6 +57,7 @@ typedef struct
   guint      messages_dirty_from; /* Zero for new sessions, the first changed
                                      index on edit, G_MAXUINT when clean. */
   guint      message_count;       /* Message count in SQLite. */
+  guint64    first_turn_revision; /* Survives message eviction in memory. */
   guint64    last_used;           /* Monotonic access counter for LRU
                                      eviction. */
   gint64     created;             /* Store Unix milliseconds for sidebar
@@ -66,6 +68,7 @@ typedef struct
   gchar     *system_prompt;    /* Use NULL to inherit or "" to omit. */
   gchar     *summary;
   guint      summary_until;    /* Count original messages covered by summary. */
+  guint      extension_start;  /* Exclude older protocol extensions. */
   guint      summary_position; /* Count messages before the marker. */
 
   /* Keep the last measured and estimated input counts in memory only. */
@@ -79,7 +82,7 @@ typedef struct
   gint64       created; /* Store Unix milliseconds. */
   const gchar *chat_id; /* Borrowed conversation ID, or NULL. */
   const gchar *model;   /* Borrowed non-empty model ID. */
-  const gchar *kind;    /* Borrowed request kind: "chat" or "summary". */
+  const gchar *kind;    /* Borrowed request kind: chat, title or summary. */
 
   gint64       prompt_tokens;
   gint64       cache_hit_tokens;
@@ -205,6 +208,10 @@ void         store_cleanup_images (sqlite3           *db,
    do not delete the .lock file. */
 gint         store_lock           (const gchar       *path,
                                    GError           **error);
+
+/* Return an owned array of custom providers. */
+JsonArray   *config_providers     (void);
+gboolean     config_set_providers (JsonArray         *providers);
 
 /* Return an owned string, or NULL when the value is missing or empty. */
 gchar       *config_get           (const gchar       *name);

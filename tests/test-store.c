@@ -142,7 +142,7 @@ roundtrip (Fixture      *f,
            gconstpointer data G_GNUC_UNUSED)
 {
   g_autoptr (sqlite3) db = open_db (f);
-  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 1);
+  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 2);
   g_autoptr (GPtrArray) empty = load (db, NULL);
   g_assert_cmpuint (empty->len, ==, 0);
   GStatBuf st;
@@ -176,6 +176,7 @@ roundtrip (Fixture      *f,
   chat->summary_until = 2;
   chat->summary_position = 3;
   chat->usage_model = g_strdup ("deepseek-flash");
+  chat->extension_start = 2;
   chat->prompt_tokens = 5000;
 
   Chat *archived = add_chat (f, "archived");
@@ -196,6 +197,7 @@ roundtrip (Fixture      *f,
   g_assert_cmpuint (saved->edit_from, ==, 0);
   g_assert_cmpstr (saved->system_prompt, ==, chat->system_prompt);
   g_assert_cmpstr (saved->summary, ==, chat->summary);
+  g_assert_cmpuint (saved->extension_start, ==, 2);
   g_assert_cmpuint (saved->summary_until, ==, 2);
   g_assert_cmpuint (saved->summary_position, ==, 3);
   g_assert_null (saved->usage_model);
@@ -383,7 +385,7 @@ schema_rollback (Fixture      *f,
   g_assert_cmpint (scalar_int (reader, "SELECT count(*) FROM sqlite_schema"),
                    ==, 0);
   g_autoptr (sqlite3) opened = open_db (f);
-  g_assert_cmpint (scalar_int (opened, "PRAGMA user_version"), ==, 1);
+  g_assert_cmpint (scalar_int (opened, "PRAGMA user_version"), ==, 2);
 }
 
 static void
@@ -447,6 +449,27 @@ usage_events (Fixture      *f,
   add_chat (f, "c2");
   save (f, db, first->id);
 
+  /* Restore both schema differences before inserting the v1 usage rows. */
+  exec_sql (
+      db,
+      "ALTER TABLE chats DROP COLUMN extension_start;"
+      "DROP TABLE usage_events;"
+      "CREATE TABLE usage_events ("
+      " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+      " created INTEGER NOT NULL CHECK (created >= 0),"
+      " chat_id TEXT,"
+      " model TEXT NOT NULL CHECK (model <> ''),"
+      " kind TEXT NOT NULL CHECK (kind IN ('chat', 'summary')),"
+      " prompt_tokens INTEGER NOT NULL CHECK (prompt_tokens >= 0),"
+      " cache_hit_tokens INTEGER NOT NULL CHECK (cache_hit_tokens >= 0),"
+      " cache_miss_tokens INTEGER NOT NULL CHECK (cache_miss_tokens >= 0),"
+      " completion_tokens INTEGER NOT NULL CHECK (completion_tokens >= 0),"
+      " reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0)"
+      ") STRICT;"
+      "CREATE INDEX usage_events_created ON usage_events (created);"
+      "CREATE INDEX usage_events_chat_id ON usage_events (chat_id);"
+      "PRAGMA user_version = 1");
+
   const UsageRecord records[] = {
     { 1000, "c1", "deepseek-flash", "chat", 1000, 600, 400, 200, 50 },
     { 2000, "c1", "deepseek-flash", "summary", 500, 0, 500, 100, 0 },
@@ -459,6 +482,16 @@ usage_events (Fixture      *f,
       g_assert_true (store_record_usage (db, &records[i], &error));
       g_assert_no_error (error);
     }
+
+  /* Only the migrated table accepts title events. */
+  gint rc = sqlite3_exec (db, "UPDATE usage_events SET kind = 'title'",
+                          NULL, NULL, NULL);
+  g_assert_cmpint (rc, ==, SQLITE_CONSTRAINT);
+  g_assert_cmpint (sqlite3_extended_errcode (db), ==, SQLITE_CONSTRAINT_CHECK);
+  g_clear_pointer (&db, sqlite3_close);
+  db = open_db (f);
+  g_assert_cmpint (scalar_int (db, "PRAGMA user_version"), ==, 2);
+  g_assert_cmpint (scalar_int (db, "SELECT extension_start FROM chats"), ==, 0);
 
   /* Reject invalid usage records. */
   UsageRecord bad_kind = records[0];
@@ -531,6 +564,14 @@ usage_events (Fixture      *f,
   g_assert_no_error (error);
   g_assert_cmpint (totals.requests, ==, 4);
 
+  UsageRecord title = records[0];
+  title.kind = "title";
+  g_assert_true (store_record_usage (db, &title, &error));
+  g_assert_true (store_query_usage (db, 0, NULL, &totals, NULL, &error));
+  g_assert_cmpint (totals.requests, ==, 5);
+  g_assert_cmpint (totals.chat_requests, ==, 3);
+  g_assert_cmpint (totals.summary_requests, ==, 1);
+
   /* Clearing usage removes all events while keeping conversations intact. */
   g_assert_true (store_clear_usage (db, &error));
   g_assert_no_error (error);
@@ -550,13 +591,13 @@ unsupported_schema (Fixture      *f,
   exec_sql (raw, "CREATE TABLE contents (value INTEGER);"
                  " INSERT INTO contents VALUES (98)");
   if (newer)
-    exec_sql (raw, "PRAGMA user_version = 2");
+    exec_sql (raw, "PRAGMA user_version = 3");
   g_autoptr (GError) error = NULL;
   g_autoptr (sqlite3) db = store_open (f->path, &error);
   g_assert_null (db);
   gint code = newer ? G_IO_ERROR_NOT_SUPPORTED : G_IO_ERROR_INVALID_DATA;
   g_assert_error (error, G_IO_ERROR, code);
-  g_assert_cmpint (scalar_int (raw, "PRAGMA user_version"), ==, newer ? 2 : 0);
+  g_assert_cmpint (scalar_int (raw, "PRAGMA user_version"), ==, newer ? 3 : 0);
   g_assert_cmpint (scalar_int (raw, "SELECT value FROM contents"), ==, 98);
   g_assert_cmpint (scalar_int (raw, "SELECT count(*) FROM sqlite_schema"),
                    ==, 1);

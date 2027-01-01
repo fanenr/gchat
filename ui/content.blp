@@ -127,7 +127,7 @@ Adw.ToolbarView content {
         name: "empty";
 
         child: Adw.StatusPage empty_status {
-          title: _("Start a conversation with DeepSeek");
+          title: _("Start a conversation");
         };
       }
     }
@@ -225,7 +225,7 @@ Adw.ToolbarView content {
 
             [overlay]
             Gtk.Label placeholder {
-              label: _("Message DeepSeek");
+              label: _("Message");
               can-target: false;
               halign: start;
               valign: start;
@@ -533,6 +533,8 @@ Adw.ToolbarView content {
 
                   Gtk.Label chip_model {
                     valign: center;
+                    ellipsize: end;
+                    max-width-chars: 24;
                   }
 
                   Gtk.Label chip_effort {

@@ -131,6 +131,8 @@ void
 chat_dirty_messages (Chat  *chat,
                      guint  from)
 {
+  if (from < 2)
+    chat->first_turn_revision++;
   chat->messages_dirty_from = MIN (chat->messages_dirty_from, from);
   chat->dirty = TRUE;
 }
@@ -301,7 +303,30 @@ db_finish (sqlite3  *db,
   return FALSE;
 }
 
-#define SCHEMA_VERSION 1
+#define SCHEMA_VERSION 2
+
+static gboolean
+create_usage_table (sqlite3 *db,
+                    GError **error)
+{
+  return db_exec (
+      db,
+      "CREATE TABLE usage_events ("
+      " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+      " created INTEGER NOT NULL CHECK (created >= 0),"
+      " chat_id TEXT,"
+      " model TEXT NOT NULL CHECK (model <> ''),"
+      " kind TEXT NOT NULL CHECK (kind IN ('chat', 'summary', 'title')),"
+      " prompt_tokens INTEGER NOT NULL CHECK (prompt_tokens >= 0),"
+      " cache_hit_tokens INTEGER NOT NULL CHECK (cache_hit_tokens >= 0),"
+      " cache_miss_tokens INTEGER NOT NULL CHECK (cache_miss_tokens >= 0),"
+      " completion_tokens INTEGER NOT NULL CHECK (completion_tokens >= 0),"
+      " reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0)"
+      ") STRICT;"
+      "CREATE INDEX usage_events_created ON usage_events (created);"
+      "CREATE INDEX usage_events_chat_id ON usage_events (chat_id);",
+      error);
+}
 
 static gboolean
 ensure_schema (sqlite3 *db,
@@ -312,6 +337,21 @@ ensure_schema (sqlite3 *db,
     return FALSE;
   if (version == SCHEMA_VERSION)
     return TRUE;
+  if (version == 1)
+    {
+      return db_exec (db,
+                      "ALTER TABLE chats ADD COLUMN extension_start INTEGER"
+                      " NOT NULL DEFAULT 0 CHECK (extension_start >= 0);"
+                      "DROP INDEX usage_events_created;"
+                      "DROP INDEX usage_events_chat_id;"
+                      "ALTER TABLE usage_events RENAME TO old_usage;",
+                      error) &&
+             create_usage_table (db, error) &&
+             db_exec (db,
+                      "INSERT INTO usage_events SELECT * FROM old_usage;"
+                      "DROP TABLE old_usage; PRAGMA user_version = 2",
+                      error);
+    }
   if (version != 0)
     {
       g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
@@ -348,7 +388,9 @@ ensure_schema (sqlite3 *db,
       " edit_from INTEGER, edit_text TEXT NOT NULL, edit_images TEXT,"
       " system_prompt TEXT, summary TEXT,"
       " summary_until INTEGER NOT NULL DEFAULT 0 CHECK (summary_until >= 0),"
-      " summary_position INTEGER CHECK (summary_position > 0)"
+      " summary_position INTEGER CHECK (summary_position > 0),"
+      " extension_start INTEGER NOT NULL DEFAULT 0"
+      " CHECK (extension_start >= 0)"
       ") STRICT;"
       "CREATE TABLE messages ("
       " chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,"
@@ -382,22 +424,8 @@ ensure_schema (sqlite3 *db,
       " model TEXT NOT NULL, effort TEXT NOT NULL"
       ") STRICT;"
       "INSERT INTO session_state VALUES (1, NULL, '', '');"
-      "CREATE TABLE usage_events ("
-      " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-      " created INTEGER NOT NULL CHECK (created >= 0),"
-      " chat_id TEXT,"
-      " model TEXT NOT NULL CHECK (model <> ''),"
-      " kind TEXT NOT NULL CHECK (kind IN ('chat', 'summary')),"
-      " prompt_tokens INTEGER NOT NULL CHECK (prompt_tokens >= 0),"
-      " cache_hit_tokens INTEGER NOT NULL CHECK (cache_hit_tokens >= 0),"
-      " cache_miss_tokens INTEGER NOT NULL CHECK (cache_miss_tokens >= 0),"
-      " completion_tokens INTEGER NOT NULL CHECK (completion_tokens >= 0),"
-      " reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0)"
-      ") STRICT;"
-      "CREATE INDEX usage_events_created ON usage_events (created);"
-      "CREATE INDEX usage_events_chat_id ON usage_events (chat_id);"
       "PRAGMA user_version = " G_STRINGIFY (SCHEMA_VERSION),
-      error);
+      error) && create_usage_table (db, error);
 }
 
 sqlite3 *
@@ -613,7 +641,7 @@ read_chat (sqlite3      *db,
   const gchar *draft = column_text (stmt, 4);
   const gchar *edit_text = column_text (stmt, 7);
   g_autoptr (Chat) chat = g_new0 (Chat, 1);
-  gint64 count, until;
+  gint64 count, until, boundary;
   if (id == NULL || !*id || title == NULL || draft == NULL ||
       edit_text == NULL || !read_nonneg_int64 (stmt, 2, &chat->created) ||
       !read_boolean (stmt, 3, &chat->pinned) ||
@@ -622,11 +650,13 @@ read_chat (sqlite3      *db,
       !read_optional_text (stmt, 9, &chat->system_prompt) ||
       !read_optional_text (stmt, 10, &chat->summary) ||
       !read_nonneg_int64 (stmt, 11, &until) ||
-      !read_nonneg_int64 (stmt, 13, &count) || count > G_MAXUINT)
+      !read_nonneg_int64 (stmt, 13, &count) || count > G_MAXUINT ||
+      !read_nonneg_int64 (stmt, 14, &boundary) || boundary > count)
     {
       return NULL;
     }
 
+  chat->extension_start = (guint) boundary;
   if (chat->summary != NULL)
     {
       gint64 position;
@@ -702,7 +732,8 @@ store_load (sqlite3  *db,
       db, "SELECT c.id, c.title, c.created, c.pinned, c.draft, c.draft_images,"
           " c.edit_from, c.edit_text, c.edit_images, c.system_prompt,"
           " c.summary, c.summary_until, c.summary_position,"
-          " (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id)"
+          " (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id),"
+          " c.extension_start"
           " FROM chats c ORDER BY c.rowid",
       error);
   if (rows == NULL)
@@ -1022,6 +1053,8 @@ write_chat (sqlite3_stmt *stmt,
       (rc = bind_text (stmt, 10, chat->system_prompt)) != SQLITE_OK ||
       (rc = bind_text (stmt, 11, chat->summary)) != SQLITE_OK ||
       (rc = sqlite3_bind_int64 (stmt, 12, chat->summary_until)) != SQLITE_OK ||
+      (rc = sqlite3_bind_int64 (stmt, 14, chat->extension_start)) !=
+          SQLITE_OK ||
       (rc = chat->summary == NULL
                 ? sqlite3_bind_null (stmt, 13)
                 : sqlite3_bind_int64 (stmt, 13, chat->summary_position)) !=
@@ -1054,8 +1087,9 @@ write_changes (sqlite3     *db,
           upsert = db_prepare (
               db, "INSERT INTO chats (id, title, created, pinned, draft,"
                   " draft_images, edit_from, edit_text, edit_images,"
-                  " system_prompt, summary, summary_until, summary_position)"
-                  " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                  " system_prompt, summary, summary_until, summary_position,"
+                  " extension_start)"
+                  " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                   " ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
                   " created=excluded.created, pinned=excluded.pinned,"
                   " draft=excluded.draft,"
@@ -1066,7 +1100,8 @@ write_changes (sqlite3     *db,
                   " system_prompt=excluded.system_prompt,"
                   " summary=excluded.summary,"
                   " summary_until=excluded.summary_until,"
-                  " summary_position=excluded.summary_position",
+                  " summary_position=excluded.summary_position,"
+                  " extension_start=excluded.extension_start",
               error);
         }
       if (upsert == NULL || !write_chat (upsert, chat, error))
@@ -1236,7 +1271,8 @@ store_record_usage (sqlite3           *db,
       record->model == NULL || !*record->model ||
       !g_utf8_validate (record->model, -1, NULL) ||
       (g_strcmp0 (record->kind, "chat") != 0 &&
-       g_strcmp0 (record->kind, "summary") != 0) ||
+       g_strcmp0 (record->kind, "summary") != 0 &&
+       g_strcmp0 (record->kind, "title") != 0) ||
       record->prompt_tokens < 0 || record->cache_hit_tokens < 0 ||
       record->cache_miss_tokens < 0 || record->completion_tokens < 0 ||
       record->reasoning_tokens < 0)
@@ -1598,8 +1634,8 @@ write_config (const gchar *path,
   return TRUE;
 }
 
-gchar *
-config_get (const gchar *name)
+static JsonObject *
+config_root (void)
 {
   g_autofree gchar *path = store_config_path ();
   GStatBuf st;
@@ -1630,7 +1666,25 @@ config_get (const gchar *name)
       obj = json_node_get_object (root);
       config_cache_store (path, &st, obj);
     }
-  if (!string_member_valid (obj, name))
+  return obj;
+}
+
+JsonArray *
+config_providers (void)
+{
+  JsonObject *obj = config_root ();
+  JsonNode *node = obj != NULL ? json_object_get_member (obj, "providers")
+                               : NULL;
+  if (node != NULL && JSON_NODE_HOLDS_ARRAY (node))
+    return json_node_dup_array (node);
+  return json_array_new ();
+}
+
+gchar *
+config_get (const gchar *name)
+{
+  JsonObject *obj = config_root ();
+  if (obj == NULL || !string_member_valid (obj, name))
     return NULL;
   const gchar *value = json_object_get_string_member (obj, name);
   return *value ? g_strdup (value) : NULL;
@@ -1643,11 +1697,12 @@ config_set (const gchar *name,
   return config_set_pair (name, value, NULL, NULL);
 }
 
-gboolean
-config_set_pair (const gchar *name,
-                 const gchar *value,
-                 const gchar *other,
-                 const gchar *second)
+static gboolean
+config_write (const gchar *name,
+              const gchar *value,
+              const gchar *other,
+              const gchar *second,
+              JsonArray   *providers)
 {
   g_autofree gchar *path = store_config_path ();
   g_autoptr (JsonObject) root = NULL;
@@ -1664,8 +1719,18 @@ config_set_pair (const gchar *name,
           JsonObject *old = json_node_get_object (node);
           g_autoptr (GList) members = json_object_get_members (old);
           GList *it = members;
-          while (it != NULL && string_member_valid (old, it->data))
-            it = it->next;
+          while (it != NULL)
+            {
+              const gchar *key = it->data;
+              JsonNode *item = json_object_get_member (old, key);
+              if (!string_member_valid (old, key) &&
+                  !(g_str_equal (key, "providers") &&
+                    JSON_NODE_HOLDS_ARRAY (item)))
+                {
+                  break;
+                }
+              it = it->next;
+            }
           if (it == NULL)
             root = json_object_ref (old);
         }
@@ -1682,8 +1747,31 @@ config_set_pair (const gchar *name,
       return FALSE;
     }
 
-  json_object_set_string_member (root, name, value != NULL ? value : "");
+  if (providers != NULL)
+    {
+      json_object_set_array_member (root, "providers",
+                                    json_array_ref (providers));
+    }
+  else
+    {
+      json_object_set_string_member (root, name, value != NULL ? value : "");
+    }
   if (other != NULL)
     json_object_set_string_member (root, other, second != NULL ? second : "");
   return write_config (path, g_steal_pointer (&root));
+}
+
+gboolean
+config_set_pair (const gchar *name,
+                 const gchar *value,
+                 const gchar *other,
+                 const gchar *second)
+{
+  return config_write (name, value, other, second, NULL);
+}
+
+gboolean
+config_set_providers (JsonArray *providers)
+{
+  return config_write (NULL, NULL, NULL, NULL, providers);
 }

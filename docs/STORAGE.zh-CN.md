@@ -11,7 +11,7 @@
 | `session.db` | `~/.local/share/gchat/` | 会话、消息、草稿、提示词、摘要、当前会话、模型、推理级别与用量记录 |
 | `attachments/` | `~/.local/share/gchat/attachments/` | 以 UUID 命名的图片文件 |
 | `session.db.lock` | `~/.local/share/gchat/session.db.lock` | 单实例进程锁 |
-| `config.json` | `~/.config/gchat/` | API 密钥与偏好设置 |
+| `config.json` | `~/.config/gchat/` | API 密钥、服务商与偏好设置 |
 
 - `XDG_DATA_HOME` 与 `XDG_CONFIG_HOME` 覆盖基准目录。在 Linux 上，Flatpak 与原生构建共用这些路径和进程锁。
 - 文件权限为 `0600`，目录权限为 `0700`，内容不加密。
@@ -19,11 +19,14 @@
 
 ## 配置文件（`config.json`）
 
-`config.json` 是键值均为字符串的扁平 JSON 对象。更新时合并已有键值并原子替换；原文件格式无效或含非字符串值时写入失败且不修改原文件。
+`config.json` 除 `providers` 数组外均使用字符串值。写入时合并已有键值并原子替换文件。JSON 格式无效或顶层值类型不受支持时拒绝写入。
 
 | 键 | 取值 / 默认值 |
 | --- | --- |
 | `api_key` | DeepSeek API 密钥（环境变量 `DEEPSEEK_API_KEY` 优先） |
+| `providers` | 自定义服务商数组：`id`（UUID）、`name`、`base_url`、`api_key`、`include_usage` 及 `models`（`id`、可选 `name`、`vision`、`context` token 数或 `0`、可选 `reasoning_efforts` 数组，取值 `none`/`low`/`medium`/`high`/`xhigh`/`max`） |
+| `title_model`、`summary_model` | 模型引用（内置为裸 ID，自定义为 `UUID/模型 ID`）；缺省或留空时跟随对话模型 |
+| `title_effort`、`summary_effort` | `none`、`low`、`medium`、`high`、`xhigh` 或 `max`（单档模型固定优先）；缺省、留空或不支持时使用任务默认值 |
 | `proxy_mode` | `"disabled"`、`"system"`（默认）或 `"manual"` |
 | `proxy_url` | 带端口的手动代理 URI（如 `http://127.0.0.1:7890`、`socks5://[::1]:1080`），不含凭据、路径、查询或片段；切换模式时保留 |
 | `theme` | `"system"`（默认）、`"light"` 或 `"dark"` |
@@ -33,7 +36,7 @@
 | `auto_load_images` | `"true"` 或 `"false"`（默认 `"false"`） |
 | `check_updates` | `"true"`（默认）或 `"false"` |
 | `last_update_check` | 上次成功检查更新的非负 Unix 秒级时间戳 |
-| `latest_reminder` | `"true"` 或 `"false"`（默认 `"false"`）；随新消息发送日期、星期、平台与语言 |
+| `latest_reminder` | `"true"` 或 `"false"`（默认 `"false"`）；随新消息向 DeepSeek 发送日期、星期、平台与语言 |
 | `confirm_delete_chat` | `"true"`（默认）或 `"false"` |
 | `default_system_prompt` | 多行文本；为空或缺失时禁用 |
 | `auto_compact` | `"true"` 或 `"false"`（默认 `"false"`） |
@@ -44,7 +47,7 @@
 
 ## 数据库结构
 
-[`store.c`](../store.c) 定义四张 SQLite `STRICT` 表，`PRAGMA user_version` 当前为 `1`。
+[`store.c`](../store.c) 定义四张 SQLite `STRICT` 表，`PRAGMA user_version` 当前为 `2`（版本 `1` 在同一事务中迁移，添加 `extension_start` 并重建 `usage_events`，保留已有记录）。
 
 ### `chats`
 
@@ -57,6 +60,7 @@
 | `system_prompt` | `NULL` 继承、`""` 省略、非空文本自定义 |
 | `summary`、`summary_until` | 可选摘要文本及其替代的消息数（无摘要时为 `NULL` 和 `0`） |
 | `summary_position` | 摘要标记之前的消息数（无摘要时为 `NULL`） |
+| `extension_start` | 允许回传协议扩展的首条消息索引（默认 `0`） |
 
 ### `messages`
 
@@ -75,7 +79,7 @@
 
 ### `session_state`
 
-单行表（`id = 1`），记录 `current_id`（引用 `chats.id` 的外键，仅无会话时为 `NULL`）、`model` 和 `effort`。
+单行表（`id = 1`），记录 `current_id`（引用 `chats.id` 的外键，仅无会话时为 `NULL`）、`model`（模型引用）和 `effort`。
 
 ### `usage_events`
 
@@ -86,7 +90,7 @@
 | `id` | 自增整数主键 |
 | `created` | 非负 Unix 毫秒时间戳（建有索引） |
 | `chat_id` | 可选的会话 ID，无外键约束（建有索引） |
-| `model`、`kind` | 非空模型 ID；`"chat"` 或 `"summary"` |
+| `model`、`kind` | 模型引用；`"chat"`、`"title"` 或 `"summary"` |
 | `prompt_tokens`、`cache_hit_tokens`、`cache_miss_tokens`、`completion_tokens`、`reasoning_tokens` | 非负整数 token 计数 |
 
 ## 生命周期与事务

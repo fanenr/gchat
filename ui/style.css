@@ -335,6 +335,44 @@ popover.choice-popover separator {
   margin: 6px 4px;
   background: alpha(@window_fg_color, .08);
 }
+popover.choice-popover separator.choice-rail-sep {
+  margin: 2px 6px;
+}
+.choice-search {
+  min-height: 30px;
+}
+.choice-provider {
+  min-height: 26px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  color: alpha(@window_fg_color, .72);
+}
+.choice-provider:hover {
+  color: @window_fg_color;
+  background: alpha(@window_fg_color, .06);
+}
+.choice-provider.active {
+  color: @window_fg_color;
+  background: alpha(@window_fg_color, .09);
+}
+popover.choice-popover .choice-provider label {
+  font-size: 13px;
+  font-weight: normal;
+}
+popover.choice-popover .choice-provider.active label {
+  font-weight: 600;
+}
+.choice-provider-dot {
+  border-radius: 999px;
+  background: @accent_color;
+}
+.choice-empty {
+  padding: 20px 8px;
+  font-size: 13px;
+}
+.choice-item-provider {
+  font-size: 11px;
+}
 .choice-item {
   min-height: 24px;
   padding: 4px 10px;
@@ -364,12 +402,20 @@ popover.choice-popover .choice-item.active label { font-weight: 500; }
   color: @window_fg_color;
   background: alpha(@window_fg_color, .07);
 }
-.choice-segment.active {
+.choice-segment.active, .choice-segment:checked {
   background: alpha(@accent_color, .18);
   color: @accent_color;
   box-shadow: inset 0 0 0 1px alpha(@accent_color, .22);
 }
-.choice-segment.active:hover { background: alpha(@accent_color, .24); }
+.choice-segment.active:hover, .choice-segment:checked:hover {
+  background: alpha(@accent_color, .24);
+}
+button.effort-toggle {
+  min-height: 24px;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 500;
+}
 popover.choice-popover .choice-segment label {
   font-size: 13px;
   font-weight: normal;

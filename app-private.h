@@ -12,8 +12,9 @@
 #include <json-glib/json-glib.h>
 #include <libsoup/soup.h>
 
-#define API_URL "https://api.deepseek.com/chat/completions"
-#define BALANCE_URL "https://api.deepseek.com/user/balance"
+#define DEEPSEEK_URL "https://api.deepseek.com"
+#define API_URL DEEPSEEK_URL "/chat/completions"
+#define BALANCE_URL DEEPSEEK_URL "/user/balance"
 #define UPDATE_URL "https://api.github.com/repos/fanenr/gchat/releases/latest"
 
 #define CHAT_BAR_FADE_MS 1200
@@ -36,7 +37,35 @@
 #define CONTEXT_DEFAULT_KEEP_TURNS 2
 #define CONTEXT_MAX_KEEP_TURNS 100
 #define SUMMARY_MAX_TOKENS 4096
-#define SUMMARY_MODEL "deepseek-flash"
+
+typedef enum
+{
+  EFFORT_OFF,
+  EFFORT_LOW,
+  EFFORT_MEDIUM,
+  EFFORT_HIGH,
+  EFFORT_XHIGH,
+  EFFORT_MAX,
+  EFFORT_COUNT
+} Effort;
+
+typedef struct
+{
+  const gchar *ref;
+  const gchar *id;
+  const gchar *alias; /* Optional local display name. */
+  const gchar *name;  /* Include the provider for usage and task summaries. */
+  const gchar *provider;
+  const gchar *provider_id;
+  const gchar *url; /* NULL for the built-in DeepSeek endpoint. */
+  const gchar *key;
+  gboolean     vision;
+  gboolean     include_usage;
+  gboolean     web_tools;
+  gboolean     native_title;
+  guint        context;
+  guint        efforts; /* Bitset indexed by Effort. */
+} Model;
 
 /* Share stored values and UI names with the picker, the chip, and startup
    validation. */
@@ -94,7 +123,7 @@ typedef struct
   Message     *msg;
   MdStream    *stream;
   GString     *answer, *reasoning;
-  gchar       *title, *usage_model;
+  gchar       *title, *usage_model, *initial_title;
   UsageRecord  usage;
   gboolean     has_usage, request_title, committed;
   guint        base;
@@ -233,6 +262,10 @@ typedef struct
   Chat         *chat; /* Borrowed from chats. */
 
   gchar        *model, *effort, *api_key;
+  gchar        *title_model, *summary_model;
+  gchar        *title_effort, *summary_effort;
+  JsonArray    *providers;
+  GPtrArray    *models;
 
   gchar        *default_system_prompt;
   guint         context_threshold, context_keep_turns;
@@ -312,8 +345,10 @@ typedef struct
   GCancellable *cancel;
   Message      *extra;
   gchar        *chat_id;
+  gchar        *model;
   guint         turns;
   guint         until;
+  guint         target;
 } Compression;
 
 typedef enum
@@ -402,9 +437,30 @@ typedef struct
 #define CHAT_RESIDENT_LIMIT 4
 
 extern App *app;
-extern const Choice MODELS[2];
 extern const Choice LANGUAGES[3];
+extern const Choice EFFORTS[EFFORT_COUNT];
 extern const FontSetting FONT_SETTINGS[2];
+
+/* provider.c. Model lookups borrow from the current catalog. */
+const Model  *model_lookup             (const gchar *ref);
+const Choice *model_effort             (const Model *model,
+                                        const gchar *preferred);
+gboolean      model_can_cycle_effort   (const Model *model);
+const gchar  *model_label              (const Model *model);
+const Model  *model_at                 (guint        index);
+guint         model_count              (void);
+gboolean      model_matches_query      (const Model *model,
+                                        const gchar *query);
+void          load_providers           (void);
+gboolean      provider_valid           (const gchar *url,
+                                        const gchar *key);
+/* Return an owned message with credentials bound to this endpoint. */
+SoupMessage  *provider_request         (const gchar *url,
+                                        const gchar *key,
+                                        gboolean     list);
+void          setup_providers          (GtkBuilder  *builder);
+void          refresh_providers_ui     (void);
+void          refresh_choices          (void);
 
 /* app.c */
 void          app_clear                (void);
@@ -766,6 +822,8 @@ guint         usage_percent                  (gint64 part,
                                               gint64 total);
 
 /* settings.c */
+void               settings_toast             (GtkWidget   *source,
+                                               const gchar *message);
 void               apply_theme                (const gchar *name);
 void               fetch_balance_url          (UsagePageState *page,
                                                const gchar    *url);

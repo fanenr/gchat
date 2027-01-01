@@ -11,8 +11,7 @@
 
 #include <string.h>
 
-static void settings_toast (GtkWidget   *source,
-                            const gchar *message);
+static void show_settings (gboolean providers);
 
 /* ---------- API key ---------- */
 
@@ -35,6 +34,11 @@ on_key_response (AdwAlertDialog *dialog G_GNUC_UNUSED,
                  const gchar    *response,
                  gpointer        data)
 {
+  if (g_str_equal (response, "providers"))
+    {
+      show_settings (TRUE);
+      return;
+    }
   if (!g_str_equal (response, "save"))
     return;
   if (save_api_key (gtk_editable_get_text (GTK_EDITABLE (data))))
@@ -57,7 +61,8 @@ prompt_api_key (void)
   adw_alert_dialog_set_extra_child (ADW_ALERT_DIALOG (dialog), entry);
   adw_dialog_set_focus (dialog, entry);
   adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog), "cancel",
-                                  _ ("Later"), "save", _ ("Save"), NULL);
+                                  _ ("Later"), "providers", _ ("Models"),
+                                  "save", _ ("Save"), NULL);
   adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "save",
                                             ADW_RESPONSE_SUGGESTED);
   adw_alert_dialog_set_default_response (ADW_ALERT_DIALOG (dialog), "save");
@@ -579,7 +584,7 @@ apply_theme (const gchar *name)
   adw_style_manager_set_color_scheme (adw_style_manager_get_default (), scheme);
 }
 
-static void
+void
 settings_toast (GtkWidget   *source,
                 const gchar *message)
 {
@@ -1826,8 +1831,10 @@ refresh_usage_page (UsagePageState *page)
       g_autofree gchar *chat_num = format_int64_grouped (totals.chat_requests);
       g_autofree gchar *sum_num =
           format_int64_grouped (totals.summary_requests);
-      g_autofree gchar *sub =
-          g_strdup_printf (_ ("%s chat · %s comp."), chat_num, sum_num);
+      g_autofree gchar *titles = format_int64_grouped (
+          totals.requests - totals.chat_requests - totals.summary_requests);
+      g_autofree gchar *sub = g_strdup_printf (
+          _ ("%s chat · %s comp. · %s title"), chat_num, sum_num, titles);
       gtk_label_set_text (page->usage_requests_sub, sub);
     }
   else
@@ -2353,6 +2360,12 @@ void
 on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
                      gpointer   data G_GNUC_UNUSED)
 {
+  show_settings (FALSE);
+}
+
+static void
+show_settings (gboolean providers)
+{
   if (request_locks_input ())
     return;
   g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource (
@@ -2381,6 +2394,7 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
       adw_preferences_group_set_description (api_group, source);
     }
   setup_proxy_settings (builder);
+  setup_providers (builder);
 
   setup_combo_preference (builder, "theme", THEMES, G_N_ELEMENTS (THEMES),
                           G_CALLBACK (on_theme_selected));
@@ -2422,5 +2436,10 @@ on_settings_clicked (GtkButton *button G_GNUC_UNUSED,
   adw_action_row_set_subtitle (session, session_path);
   g_autofree gchar *config_path = store_config_path ();
   adw_action_row_set_subtitle (config, config_path);
+  if (providers)
+    {
+      adw_preferences_dialog_set_visible_page_name (
+          ADW_PREFERENCES_DIALOG (dialog), "providers");
+    }
   adw_dialog_present (dialog, app->window);
 }

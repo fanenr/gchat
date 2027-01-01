@@ -14,6 +14,7 @@
 | `selection.c` | 自动跟随滚动、空白区选区与输入框自适应高度 |
 | `image-decode.c`、`image-cache.c`、`image-private.h` | 限量图片解码、LRU 缓存、文件/剪贴板导入与预览 |
 | `net.c` | HTTP/SSE 流式读取、工作线程请求编码、上下文估算与压缩 |
+| `provider.c`、`provider-settings.c` | 服务商目录、地址校验、密钥绑定、模型发现与任务选择 |
 | `proxy.c`、`proxy-private.h` | `SoupSession` 管理、代理模式、macOS CFNetwork PAC 解析与连接测试 |
 | `settings.c` | 设置弹窗、API 密钥与提示词编辑、主题/字体 CSS 与用量/余额页 |
 | `update.c` | GitHub Releases 更新检查、版本比较与节流 |
@@ -31,22 +32,25 @@
 
 - **请求生命周期**：`net.c` 用单一阶段状态（空闲、编码、压缩、流式输出）配合独立 `GCancellable` 管理当前请求；侧栏搜索和图片导入各自使用独立取消令牌。关闭窗口时取消进行中的请求、保留已收到内容并保存会话（保存失败时保持窗口打开）。
 - **请求组装与持久化**：请求按系统提示词、摘要、未覆盖历史和当前提问的顺序组装；未发送草稿与已保存推理内容仅留本地。发出请求前先提交用户消息与新摘要；重新生成在收到首段输出后才替换原回复。含图片的请求由 `GTask` 工作线程基于消息快照编码。
-- **SSE 流式读取**：`libsoup3` 解析 DeepSeek 的 `data:` JSON 事件直至 `[DONE]`。输出截断（`finish_reason = "length"`）、异常中断与用户停止均保留已收内容；无输出时报错提供重试。
-- **可选接口特性**：开启 `latest_reminder` 后随新消息发送本地日期、星期、平台与界面语言（不含位置）。`deepseek-flash` 支持服务端联网/搜图（回传 `server_tool_calls` 并展示引用）及首轮自动标题。`update.c` 每 24 小时静默检查一次 GitHub Releases，不发送 API 密钥，拒绝非 HTTPS 重定向。
+- **SSE 流式读取**：`libsoup3` 解析 Chat Completions 的 `data:` JSON 事件直至 `[DONE]`。输出截断（`finish_reason = "length"`）、异常中断与用户停止均保留已收内容；无输出时报错提供重试。
+- **服务商路由**：除本机回环地址外，自定义基础地址须使用 HTTPS；请求绑定单一服务商密钥并禁用重定向。模型发现调用 `GET /models`；自定义对话请求省略 DeepSeek 扩展，响应支持 `reasoning_content` 或 `reasoning`。切换全局模型时，各会话的 `extension_start` 移至现有消息末尾，保留本地数据。
+- **推理级别**：自定义接口发送 `reasoning_effort`（`openrouter.ai` 使用 `reasoning.effort`）；「关闭」显式发送 `none`。对话优先使用已保存级别，否则回退至内置默认值或已配置的最低档，且不覆盖原偏好。标题与压缩使用各自偏好（单档模型固定优先）；未指定或不支持时，独立的 DeepSeek 请求关闭推理，自定义请求省略该参数。
+- **标题生成**：对话与标题均使用 `deepseek-flash` 且未指定标题推理级别时，启用原生标题生成；否则发送独立的非流式请求（首轮提问与回复各取前 1,000 字符）。若标题已变更或内存中的首轮版本号递增（跨消息卸载保留），则忽略迟到结果。
+- **可选接口特性**：DeepSeek 官方接口开启 `latest_reminder` 后随新消息发送本地日期、星期、平台与界面语言（不含位置）；`deepseek-flash` 支持服务端联网/搜图（回传 `server_tool_calls` 并展示引用）。`update.c` 每 24 小时静默检查一次 GitHub Releases，不发送 API 密钥，拒绝非 HTTPS 重定向。
 - **代理路由**：`proxy.c` 按已应用的代理配置（`disabled`、`system` 或不回退直连的 `manual` HTTP/SOCKS5）创建 `SoupSession`，进行中的请求沿用原会话。macOS 通过 CFNetwork 在工作线程执行内联或 URL 形式的系统 PAC（GIO 仅提供协议、主机与端口，不含路径）；Linux 使用 GIO 默认解析器。
 
 ### 上下文管理与用量
 
 - **系统提示词**：会话可继承默认提示词、自定义或省略；非空提示词始终作为首条 `system` 消息。
-- **估算与压缩**：输入估算涵盖提示词、摘要、有效历史、草稿与图片（每张按 1,024 token 计），并按当前会话和模型最近一次 `usage.prompt_tokens` 校准。圆环反映相对压缩阈值的进度，而非模型上限。手动或自动压缩通过独立非流式 `deepseek-flash` 请求（关闭推理与联网）汇总早期消息、图片和旧摘要，保留最近轮次原文。
+- **估算与压缩**：输入估算涵盖提示词、摘要、有效历史、草稿与图片（每张按 1,024 token 计），并按当前会话和模型最近一次 `usage.prompt_tokens` 校准。圆环反映相对压缩阈值的进度，已配置上下文窗口时阈值上限为窗口的 80%。压缩使用所选模型的非流式接口；已知窗口大小时按消息边界分批滚动汇总，仅在全部完成后提交最终摘要。
 - **摘要边界**：`summary_until` 记录摘要替代的消息数，`summary_position` 决定「上下文已压缩」标记位置。标记之前的消息仅可复制和分叉；分叉会话须包含摘要覆盖的全部消息才继承摘要。
-- **用量与余额**：聊天请求开启 `stream_options.include_usage`。助手消息保存单条用量快照，`usage_events` 独立记录每次请求以汇总会话与「设置 → 用量」统计，并异步查询 `GET /user/balance`。
+- **用量与余额**：DeepSeek 官方接口及已开启该选项的自定义服务商在流式对话中发送 `stream_options.include_usage`。助手消息保存单条用量快照，`usage_events` 独立记录每次请求（`chat`、`title`、`summary`）以汇总会话与「设置 → 用量」统计，并异步查询 DeepSeek 的 `GET /user/balance`。
 
 ### Markdown 与媒体
 
 - **渲染与流式更新**：`md4c` 将 CommonMark 与 GFM 渲染为 `GtkTextView` 正文、`GtkGrid` 表格与 `GtkSourceView` 代码卡片。流式输出按 GTK 帧时钟以 UTF-8 字符边界推进，仅更新末尾块并复用兼容控件。
 - **远程图片与链接**：表格外的 HTTPS 图片默认按需加载，开启自动加载后直接获取；请求不带 API 密钥且不跟随重定向。外部链接仅允许 `http`、`https` 与 `mailto`。
-- **本地附件与预览**：`deepseek-flash` 支持 PNG、JPEG、GIF（安装对应 `gdk-pixbuf` 加载器后支持 WebP）。导入以 UUID 保存原图，工作线程解码缩略图并存入有界 LRU 缓存；全窗口预览按需异步加载高清版本（长边上限 2,048 像素）。
+- **本地附件与预览**：启用图片输入的模型支持 PNG、JPEG、GIF（安装对应 `gdk-pixbuf` 加载器后支持 WebP）。导入以 UUID 保存原图，工作线程解码缩略图并存入有界 LRU 缓存；全窗口预览按需异步加载高清版本（长边上限 2,048 像素）。
 
 | 范围 | 限制 |
 | --- | --- |
@@ -122,7 +126,7 @@ meson compile -C build linux-flatpak
 - LaTeX 公式（`$…$`）按源码文本显示。
 - 文本选区限于单个 GTK 文本控件内，不能跨越代码块、表格或多条消息。
 - 语法高亮按 `GtkSourceView` 语言 ID 及固定别名表匹配，未知语言按纯文本显示。
-- SSE 解析器面向 DeepSeek 的 JSON 数据流与 `[DONE]` 结束标记。
+- 流式响应要求 Chat Completions JSON 事件与 `[DONE]` 结束标记。不支持其他 API 格式或客户端工具执行。
 - HTML 实体解码仅支持数字实体与常见命名实体表。
 - 暂不支持拖放导入图片。
 - 草稿自动保存有 750 ms 防抖，崩溃或 `SIGKILL` 会丢失未提交草稿与未完成的流式输出。
