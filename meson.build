@@ -93,7 +93,7 @@ if host_machine.system() == 'darwin'
   app_deps += dependency('appleframeworks', modules: ['CFNetwork'])
 endif
 
-gchat = executable('gchat',
+executable('gchat',
   ['main.c', 'store.c', resources] + app_core_sources + md_sources,
   dependencies: app_deps + [i18n_dep],
   link_depends: translations,
@@ -119,7 +119,7 @@ if (build_machine.system() == 'darwin' and host_machine.system() == 'darwin' and
   bundle_config = configuration_data()
   bundle_config.set('APP_ID', app_id)
   bundle_config.set('VERSION', meson.project_version())
-  bundle_info = configure_file(
+  configure_file(
     input: 'packaging/macos/Info.plist.in',
     output: 'gchat-Info.plist',
     configuration: bundle_config,
